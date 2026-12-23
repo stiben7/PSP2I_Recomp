@@ -68,8 +68,7 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 
 ### Fonts
 
-* **Game font** setting: **Improved** (default) or **Original** (the PSP's own font, untouched). Applies the next time the game starts, because the game caches every letter it draws.
-* The improved text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (I use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
+* The game's text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (I use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
 * **Sharp HD text**: each letter the game draws is matched and redrawn at 4x from the font's distance field. Text stays crisp at any render resolution.
 * **Re-spaced text**: the English patch places letters by its own width table. Words keep the game's layout but are re-divided by the new font's real letter widths, so nothing overlaps or drifts.
 * Fixed symbols that stayed low-res: `&`, `j` (letters hanging left of the pen), and `%` and other symbols wider than the game's 20-pixel letter cell, which are now narrowed slightly to fit.

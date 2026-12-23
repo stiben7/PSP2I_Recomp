@@ -52,7 +52,6 @@ static struct {
     int glow;                         /* strength in percent, 0 off */
     int sh_obj, sh_con, ao;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
-    int font_orig;                    /* game text in the PSP's own font (read at start only) */
 } C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1 };
 
 static menu_state *M;
@@ -96,7 +95,6 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "texture_dump"))) C.dump = strncmp(v, "on", 2) == 0;
     else if ((v = val(l, "hd_ui"))) C.hdui = strncmp(v, "off", 3) != 0;
     else if ((v = val(l, "hd_movies"))) C.movies_hd = !strncmp(v, "on", 2);
-    else if ((v = val(l, "game_font"))) C.font_orig = !strncmp(v, "original", 8);
     else if ((v = val(l, "pin_threads"))) C.pin = strncmp(v, "off", 3) != 0;
     else if ((v = val(l, "overlay"))) C.osd = !strncmp(v, "full", 4) ? 2 : !strncmp(v, "off", 3) ? 0 : 1;
     else if ((v = val(l, "overlay_size"))) C.osd_size = atoi(v);
@@ -136,7 +134,7 @@ void ui_ini_write(FILE *f) {
             C.ao == 2 ? "high" : C.ao ? "low" : "off");
     fprintf(f, "glow=%d\n", C.glow);
     fprintf(f, "gpu_vertex=%s\nui_theme=%s\ntexture_dump=%s\nhd_ui=%s\n", C.gpuv ? "on" : "off", C.theme ? "classic" : "infinity", C.dump ? "on" : "off", C.hdui ? "on" : "off");
-    fprintf(f, "game_font=%s\nhd_movies=%s\n", C.font_orig ? "original" : "improved", C.movies_hd ? "on" : "off");
+    fprintf(f, "hd_movies=%s\n", C.movies_hd ? "on" : "off");
     fprintf(f, "overlay=%s\noverlay_size=%d\noverlay_opacity=%d\noverlay_pos=%.4f,%.4f\n",
             C.osd == 2 ? "full" : C.osd ? "compact" : "off", C.osd_size, C.osd_alpha, (double)C.osd_x, (double)C.osd_y);
     fprintf(f, "settings_button=%s\nsettings_button_size=%d\nsettings_button_opacity=%d\nsettings_button_pos=%.4f,%.4f\n",
@@ -169,7 +167,6 @@ void ui_apply_all(void) {
 int ui_gpu_vertex(void) { return C.gpuv; }
 int ui_texture_dump(void) { return C.dump; }
 int ui_hd_ui(void) { return C.hdui; }
-int ui_font_original(void) { return C.font_orig; }
 int ui_hd_movies(void) { return C.movies_hd; }
 
 void ui_init(menu_state *m) {
@@ -184,7 +181,7 @@ enum { T_GRAPHICS, T_PERF, T_CONTROLS, T_UI, T_AUDIO, T_CHEATS, T_MODS, T_N };
 static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "INTERFACE", "AUDIO", "CHEATS", "MODS" };
 
 enum { K_CHOICE, K_SLIDER, K_ACTION };
-enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_FONT, I_MOVIE, I_DUMP,
+enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_COG, I_COG_SIZE, I_COMBO,
        I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX };
@@ -204,7 +201,6 @@ static const item TAB0[] = {
     { I_TEXF, K_CHOICE, "Texture filtering", "Game: as the PSP draws it", 0, 0, 0 },
     { I_DRAWD, K_CHOICE, "Draw distance", "Far keeps distant scenery and enemies drawn", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
-    { I_FONT, K_CHOICE, "Game font", "Improved: sharp modern text. Original: the PSP font. Applies the next time the game starts", 0, 0, 0 },
     { I_MOVIE, K_CHOICE, "HD movies", "Upscaled cutscenes from the movies folder. Off: the original movies", 0, 0, 0 },
     { I_DUMP, K_CHOICE, "Dump new textures", "Saves textures the HD pack lacks to TEXTURES/NPJH50332/new", 0, 0, 0 },
 };
@@ -238,7 +234,7 @@ static const item TAB3[] = {
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
 };
 static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, NULL, NULL };
-static const int TAB_LEN[T_N] = { 15, 4, 7, 7, 3, 0, 0 };
+static const int TAB_LEN[T_N] = { 14, 4, 7, 7, 3, 0, 0 };
 
 static int choice_count(int id) {
     switch (id) {
@@ -272,7 +268,6 @@ static int get_val(int id) {
     case I_DRAWD: return C.drawd;
     case I_DUMP: return C.dump;
     case I_HDUI: return C.hdui;
-    case I_FONT: return !C.font_orig;
     case I_MOVIE: return C.movies_hd;
     case I_FPS: return M->fps >= 60 ? 1 : 0;
     case I_STEP: return C.step_fixed;
@@ -314,7 +309,6 @@ static void set_val(int id, int v) {
     case I_TEXF: C.texf = clampi(v, 0, 2); gl_ge_set_tex_filter(C.texf); break;
     case I_DRAWD: C.drawd = v != 0; break;
     case I_DUMP: C.dump = v != 0; texpack_set_dump(C.dump, NULL); break;
-    case I_FONT: C.font_orig = v == 0; break;
     case I_MOVIE: C.movies_hd = v != 0; movie_hd_set(C.movies_hd); break;
     case I_HDUI: C.hdui = v != 0; texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed(); break;
     case I_FPS: M->fps = v ? 60 : 30; g_fx |= MFX_FPS_CHANGED; return;
@@ -358,7 +352,6 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
     case I_THEME: snprintf(b, n, "%s", v ? "Classic" : "Infinity"); return;
-    case I_FONT: snprintf(b, n, "%s", v ? "Improved" : "Original"); return;
     case I_OSD: snprintf(b, n, "%s", OSD_N[v]); return;
     case I_TOUCH: case I_COG: snprintf(b, n, "%s", MODE_N[v]); return;
     case I_TOUCH_COLOR: {

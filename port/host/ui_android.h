@@ -14,7 +14,6 @@ int  ui_ini_line(const char *line);           /* 1 = a UI setting, consumed */
 int  ui_ini_owns(const char *line);           /* 1 = written by ui_ini_write */
 void ui_ini_write(FILE *f);
 void ui_apply_all(void);
-int ui_font_original(void);   /* the saved "Game font" choice: 1 = the PSP font */
 int ui_hd_ui(void);
 int ui_hd_movies(void);        /* the saved "HD movies" choice */          /* the saved "HD UI" choice */
 int ui_texture_dump(void);   /* the saved "Dump new textures" choice */
