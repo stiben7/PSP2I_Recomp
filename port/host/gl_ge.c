@@ -254,6 +254,12 @@ static GLint  u_xdst, u_xsrc, u_xrng, u_xtex, u_xsc;
 static GLuint g_samp[16];
 static int g_samp_mip;   /* only while binding an HD replacement (it has mipmaps) */
 static int g_tex_rep;    /* the last texture_view() result is an HD replacement */
+static uint32_t g_tex_recol;   /* 0x1RRGGBB: the last texture_view() texture is drawn as added light in that colour */
+/* the same two, by GL texture name: draws are queued and set up later, after other textures were looked up */
+#define FX_TEX_N 65536
+static uint32_t g_fx_recol[FX_TEX_N]; static uint16_t g_fx_boost[FX_TEX_N];
+static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_recol[t] = 0; g_fx_boost[t] = 0; } }
+static float g_tex_boost;   /* the last texture_view() texture's effect colour boost (hdui/boost.txt), 0 if none */
 static uint32_t g_vb_pos;
 
 #define IP_K 3
@@ -300,6 +306,7 @@ typedef struct {
     uint32_t hdw, hdh, hdser;
     uint32_t fgen; int texty;   /* HD text: glyph generation it was composed with; it holds text */
     int charsel;                /* the character select screen's backdrop */
+    uint32_t dhash;             /* the pack's data hash, when it was looked up */
 } tex_entry;
 extern uint32_t texpack_last_data;
 /* the grey backdrop of the character select screen ("Continue", "Toggle character display"): only that
@@ -439,6 +446,8 @@ GLSL_HEADER
 "void main() {\n"
 "  vec4 c = v_c;\n"
 "  if (misc.x != 0u) { o_c = c; return; }\n"
+"  if (misc.z != 0u) c.rgb *= min(float(misc.z) / 100.0, 1.0 / max(max(c.r, c.g), max(c.b, 0.001)));\n"
+"  if (misc.w != 0u) c.rgb = vec3(float((misc.w >> 16) & 255u), float((misc.w >> 8) & 255u), float(misc.w & 255u)) / 255.0 * max(max(c.r, c.g), c.b);\n"
 "  if (tf.x != 0u) {\n"
 "    vec4 t = texture(T, v_uv);\n"
 "    vec3 rgb; float a = c.a;\n"
@@ -645,7 +654,7 @@ static void twin_free(rt_entry *t) {
     twin_flush();
     for (int k = 0; k < IP_K; k++) {
         if (t->fbo2[k]) glDeleteFramebuffers(1, &t->fbo2[k]);
-        if (t->tex2[k]) glDeleteTextures(1, &t->tex2[k]);
+        if (t->tex2[k]) { fx_forget(t->tex2[k]); glDeleteTextures(1, &t->tex2[k]); }
         t->fbo2[k] = t->tex2[k] = 0;
         t->depth_rb2[k] = 0;
     }
@@ -654,7 +663,7 @@ static void twin_free(rt_entry *t) {
 static void rt_free(rt_entry *t) {
     twin_free(t);
     if (t->fbo) glDeleteFramebuffers(1, &t->fbo);
-    if (t->tex) glDeleteTextures(1, &t->tex);
+    if (t->tex) { fx_forget(t->tex); glDeleteTextures(1, &t->tex); }
     memset(t, 0, sizeof *t);
 }
 
@@ -827,7 +836,7 @@ static int twin_get(rt_entry *t) {
         if (t->fbo2[k]) continue;
         t->tex2[k] = new_texture(t->sw, t->sh);
         t->fbo2[k] = new_fbo(t->tex2[k]);
-        if (!t->fbo2[k]) { if (t->tex2[k]) glDeleteTextures(1, &t->tex2[k]); t->tex2[k] = 0; return 0; }
+        if (!t->fbo2[k]) { if (t->tex2[k]) { fx_forget(t->tex2[k]); glDeleteTextures(1, &t->tex2[k]); } t->tex2[k] = 0; return 0; }
         t->depth_rb2[k] = 0;
         n_twin_new++;
         twin_copy(t, k);
@@ -843,7 +852,7 @@ static void twin_sync(rt_entry *t) {
 static int res_ready(uint32_t w, uint32_t h) {
     if (g_res_fbo && g_res_w >= w && g_res_h >= h) return 1;
     if (g_res_fbo) glDeleteFramebuffers(1, &g_res_fbo);
-    if (g_res_tex) glDeleteTextures(1, &g_res_tex);
+    if (g_res_tex) { fx_forget(g_res_tex); glDeleteTextures(1, &g_res_tex); }
     g_res_w = w > g_res_w ? w : g_res_w; g_res_h = h > g_res_h ? h : g_res_h;
     g_res_tex = new_texture(g_res_w, g_res_h);
     g_res_fbo = new_fbo(g_res_tex);
@@ -878,7 +887,7 @@ static rt_entry *rt_get(uint32_t off, uint32_t stride, int fmt, uint32_t rows) {
         t->sw = (uint32_t)rs_px(t->w); t->sh = (uint32_t)rs_px(t->h);
         t->tex = new_texture(t->sw, t->sh);
         t->fbo = new_fbo(t->tex);
-        if (!t->fbo) { if (t->tex) glDeleteTextures(1, &t->tex); memset(t, 0, sizeof *t); return NULL; }
+        if (!t->fbo) { if (t->tex) { fx_forget(t->tex); glDeleteTextures(1, &t->tex); } memset(t, 0, sizeof *t); return NULL; }
         t->used = 1;
         t->rows = rows;
         FILE *tr = trace_out();
@@ -1016,7 +1025,7 @@ static tex_entry *tex_replacement(const psp_gpu_state *st) {
     const unsigned gen = g_tex_source_gen ? g_tex_source_gen() : 0;
     if (gen != g_rep_seen_gen) {
         twin_flush();
-        for (int i = 0; i < REP_CACHE; i++) { if (g_rep_tex[i].tex) glDeleteTextures(1, &g_rep_tex[i].tex); g_rep_tex[i].tex = 0; g_rep_tex[i].img = NULL; }
+        for (int i = 0; i < REP_CACHE; i++) { if (g_rep_tex[i].tex) { fx_forget(g_rep_tex[i].tex); glDeleteTextures(1, &g_rep_tex[i].tex); } g_rep_tex[i].tex = 0; g_rep_tex[i].img = NULL; }
         g_rep_seen_gen = gen;
     }
     static tex_entry e;
@@ -1053,7 +1062,7 @@ static void pack_evict(void) {
         twin_flush();
         /* drop the texture and make cache entries that point at it look the texture up again */
         for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == g_pack_gl[lru]) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
-        glDeleteTextures(1, &g_pack_gl[lru]);
+        { fx_forget(g_pack_gl[lru]); glDeleteTextures(1, &g_pack_gl[lru]); }
         g_pack_gl[lru] = 0;
         g_pack_total -= g_pack_bytes[lru];
         g_pack_bytes[lru] = 0;
@@ -1094,6 +1103,50 @@ static GLuint pack_gl(int i) {
     return t;
 }
 
+/* Index maps (texpack_is_index): painted with the live palette into a GL texture per (image, palette),
+   so the game's recolours (costume colours) keep working on HD textures. Least recently used go first. */
+#define IDX_CACHE 192
+static struct { int ent; uint64_t pal; GLuint tex; uint64_t use; } g_idx[IDX_CACHE];
+static uint64_t g_idx_clock, n_idx_paint;
+static void idx_drop_all(void) {
+    for (int i = 0; i < IDX_CACHE; i++) if (g_idx[i].tex) { { fx_forget(g_idx[i].tex); glDeleteTextures(1, &g_idx[i].tex); } g_idx[i].tex = 0; }
+}
+static GLuint idx_gl(int ent) {
+    uint32_t pal[256];
+    psp_gpu_palette256(pal);
+    uint64_t ph = 0xCBF29CE484222325ull;
+    for (int i = 0; i < 256; i++) ph = (ph ^ pal[i]) * 1099511628211ull;
+    int slot = -1;
+    for (int i = 0; i < IDX_CACHE; i++) {
+        if (g_idx[i].tex && g_idx[i].ent == ent && g_idx[i].pal == ph) { g_idx[i].use = ++g_idx_clock; return g_idx[i].tex; }
+        if (slot < 0 && !g_idx[i].tex) slot = i;   /* the first free slot */
+    }
+    if (slot < 0) { slot = 0; for (int i = 1; i < IDX_CACHE; i++) if (g_idx[i].use < g_idx[slot].use) slot = i; }
+    int w = 0, h = 0;
+    uint8_t *ix = texpack_load_index(ent, &w, &h);
+    if (!ix) return 0;
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
+    if (!px) { texpack_free(ix); return 0; }
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = pal[ix[i]];
+    texpack_free(ix);
+    twin_flush();
+    if (g_idx[slot].tex) {
+        const GLuint old = g_idx[slot].tex;
+        for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == old) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
+        { fx_forget(g_idx[slot].tex); glDeleteTextures(1, &g_idx[slot].tex); }
+    }
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    free(px);
+    g_idx[slot].ent = ent; g_idx[slot].pal = ph; g_idx[slot].tex = t; g_idx[slot].use = ++g_idx_clock;
+    if (n_idx_paint++ < 8) fprintf(stderr, "texpack: index map %s painted with the live palette\n", texpack_path(ent));
+    return t;
+}
+
 static volatile int g_tex_relook;
 static uint64_t n_font_hd, n_font_ns;
 /* the HD UI or HD text setting changed: every texture is looked up again on its next use */
@@ -1106,10 +1159,11 @@ static void pack_reload_now(void) {
     twin_flush();
     for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used) { if (g_tex[k].rep && g_tex[k].rep != g_tex[k].hd) g_tex[k].rep = 0; g_tex[k].hash = ~0ull; g_tex[k].check_frame = 0; }
     if (g_pack_gl) {
-        for (int i = 0; i < g_pack_n; i++) if (g_pack_gl[i]) glDeleteTextures(1, &g_pack_gl[i]);
+        for (int i = 0; i < g_pack_n; i++) if (g_pack_gl[i]) { fx_forget(g_pack_gl[i]); glDeleteTextures(1, &g_pack_gl[i]); }
         free(g_pack_gl); free(g_pack_bad); free(g_pack_use); free(g_pack_bytes);
         g_pack_gl = NULL; g_pack_bad = NULL; g_pack_use = NULL; g_pack_bytes = NULL;
     }
+    idx_drop_all();
     g_pack_total = 0; g_pack_n = 0;
     const int n = texpack_reload();
     fprintf(stderr, "texpack: reloaded (%d keys, %d images)\n", n, texpack_count());
@@ -1144,7 +1198,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
             for (int i = 1; i < MAX_TEX; i++) if (g_tex[i].last_use < e->last_use) e = &g_tex[i];
         }
         const int evicted = e->used;
-        if (e->used && (e->w != st->tex_w || e->h != st->tex_h)) { twin_flush(); glDeleteTextures(1, &e->tex); e->tex = 0; }
+        if (e->used && (e->w != st->tex_w || e->h != st->tex_h)) { twin_flush(); { fx_forget(e->tex); glDeleteTextures(1, &e->tex); } e->tex = 0; }
         if (!e->tex) e->tex = new_texture(st->tex_w, st->tex_h);
         e->key = st->tex_key; e->w = st->tex_w; e->h = st->tex_h; e->used = 1; e->texty = 0;
         if (evicted) tex_index_rebuild(); else tex_index_add((int)(e - g_tex));
@@ -1155,8 +1209,9 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
     if (texpack_loaded() || (texpack_dumping() && !from_vram)) {
         const int ent = texpack_find_current();
         e->charsel = texpack_last_data == CHARSEL_BACKDROP;
+        e->dhash = texpack_last_data;
         dump = ent < 0 && !from_vram && texpack_dumping();
-        const GLuint r = pack_gl(ent);
+        const GLuint r = texpack_is_index(ent) ? idx_gl(ent) : pack_gl(ent);
         if (r) {
             e->rep = r;
             e->hash = h; e->check_frame = f; e->last_use = ++g_use;
@@ -1210,7 +1265,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
             const uint32_t w4 = st->tex_w * FONT_HD_SCALE, h4 = st->tex_h * FONT_HD_SCALE;
             int fresh = 0;
             if (!e->hd || e->hdw != w4 || e->hdh != h4) {
-                if (e->hd) glDeleteTextures(1, &e->hd);
+                if (e->hd) { fx_forget(e->hd); glDeleteTextures(1, &e->hd); }
                 glGenTextures(1, &e->hd);
                 glBindTexture(GL_TEXTURE_2D, e->hd);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w4, (GLsizei)h4, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -1354,7 +1409,7 @@ static int g_tex_self;
 static GLuint scratch_copy(const rt_entry *t, uint32_t y0, uint32_t y1) {
     if (!g_scratch || g_scratch_w != t->sw || g_scratch_h != t->sh) {
         if (g_scratch_fbo) glDeleteFramebuffers(1, &g_scratch_fbo);
-        if (g_scratch) glDeleteTextures(1, &g_scratch);
+        if (g_scratch) { fx_forget(g_scratch); glDeleteTextures(1, &g_scratch); }
         g_scratch = new_texture(t->sw, t->sh);
         g_scratch_fbo = new_fbo(g_scratch);
         g_scratch_w = t->sw; g_scratch_h = t->sh;
@@ -1375,7 +1430,7 @@ static GLuint scratch_copy2(rt_entry *t, int k, uint32_t y0, uint32_t y1) {
     twin_flush();
     if (!g_scratch2[k] || g_scratch2_w[k] != t->sw || g_scratch2_h[k] != t->sh) {
         if (g_scratch2_fbo[k]) glDeleteFramebuffers(1, &g_scratch2_fbo[k]);
-        if (g_scratch2[k]) glDeleteTextures(1, &g_scratch2[k]);
+        if (g_scratch2[k]) { fx_forget(g_scratch2[k]); glDeleteTextures(1, &g_scratch2[k]); }
         g_scratch2[k] = new_texture(t->sw, t->sh);
         g_scratch2_fbo[k] = new_fbo(g_scratch2[k]);
         g_scratch2_w[k] = t->sw; g_scratch2_h[k] = t->sh;
@@ -1422,7 +1477,7 @@ static GLuint movie_texture(const psp_gpu_state *st) {
         const int tw = (int)(((int64_t)fw * st->tex_w + pw - 1) / pw), th = (int)(((int64_t)fh * st->tex_h + ph - 1) / ph);
         twin_flush();
         if (!g_movie_tex || tw != g_movie_tw || th != g_movie_th) {
-            if (g_movie_tex) glDeleteTextures(1, &g_movie_tex);
+            if (g_movie_tex) { fx_forget(g_movie_tex); glDeleteTextures(1, &g_movie_tex); }
             glGenTextures(1, &g_movie_tex);
             glBindTexture(GL_TEXTURE_2D, g_movie_tex);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -1438,6 +1493,8 @@ static GLuint movie_texture(const psp_gpu_state *st) {
 
 static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float scale[2]) {
     g_tex_rep = 0;
+    g_tex_boost = 0.0f;
+    g_tex_recol = 0;
     {
         const GLuint mt = movie_texture(st);
         if (mt) {
@@ -1483,6 +1540,12 @@ static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float
     tex_entry *e = tex_get(st);
     scale[0] = 1.0f / (float)st->tex_w;
     scale[1] = 1.0f / (float)st->tex_h;
+    g_tex_boost = e ? texpack_boost(e->dhash) : 0.0f;
+    g_tex_recol = e ? texpack_recolour(e->dhash) : 0;
+    {
+        const GLuint tn = e ? (e->rep ? e->rep : e->tex) : 0;
+        if (tn && tn < FX_TEX_N) { g_fx_recol[tn] = g_tex_recol; g_fx_boost[tn] = (uint16_t)(g_tex_boost * 100.0f); }
+    }
     g_tex_rep = e && e->rep ? (e->rep == e->hd ? 2 : 1) : 0;   /* 2: filtered, no mipmaps */
     return e ? (e->rep ? e->rep : e->tex) : 0;
 }
@@ -1706,6 +1769,9 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
     int approx = 0;
     apply_blend(st, &approx);
     if (approx) n_approx++;
+    const uint32_t recol = tex && tex < FX_TEX_N && st->tex && st->blend && !st->clear ? g_fx_recol[tex] : 0;
+    const uint32_t boost = tex && tex < FX_TEX_N && st->tex && !recol ? g_fx_boost[tex] : 0;
+    if (recol && st->beq != 0) glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);   /* subtracted light: added instead */
     apply_depth(st, d != NULL);
 
     glUseProgram(p->prog);
@@ -1714,7 +1780,7 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
                 (float)((st->env >> 16) & 0xFF) / 255.0f, 0.0f);
     glUniform4ui(p->tf, (GLuint)(st->tex != 0), (GLuint)st->tfunc, (GLuint)st->trgba, (GLuint)st->tdbl);
     glUniform4ui(p->at, (GLuint)(st->atest && !st->clear), (GLuint)st->afunc, st->aref, st->amask);
-    glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear), 0, 0);
+    glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear), (GLuint)boost, (GLuint)recol);
     glUniform4f(p->fogc, (float)(st->fog_color & 0xFF) / 255.0f, (float)((st->fog_color >> 8) & 0xFF) / 255.0f,
                 (float)((st->fog_color >> 16) & 0xFF) / 255.0f, 0.0f);
     glActiveTexture(GL_TEXTURE0);
@@ -2742,7 +2808,7 @@ int gl_ge_present_movie(uint32_t addr, int x, int y, int vw, int vh, int cw, int
     glActiveTexture(GL_TEXTURE0);
     if (px) {
         if (!g_mshow_tex || fw != g_mshow_w || fh != g_mshow_h) {
-            if (g_mshow_tex) glDeleteTextures(1, &g_mshow_tex);
+            if (g_mshow_tex) { fx_forget(g_mshow_tex); glDeleteTextures(1, &g_mshow_tex); }
             glGenTextures(1, &g_mshow_tex);
             glBindTexture(GL_TEXTURE_2D, g_mshow_tex);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fw, fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -2828,7 +2894,7 @@ int gl_ge_show_scaled(uint32_t addr, uint32_t stride, int fmt, const uint32_t *l
     }
     glActiveTexture(GL_TEXTURE0);
     if (!g_ltex || g_ltex_w != w || g_ltex_h != h) {
-        if (g_ltex) glDeleteTextures(1, &g_ltex);
+        if (g_ltex) { fx_forget(g_ltex); glDeleteTextures(1, &g_ltex); }
         g_ltex = new_texture((uint32_t)w, (uint32_t)h);
         g_ltex_w = w; g_ltex_h = h;
     }
@@ -2891,7 +2957,7 @@ int gl_draw_overlay(const uint32_t *px, int w, int h, int x, int y, int vw, int 
     static int tw, th;
     if (!blit_ready()) return -1;
     if (!tex || tw != w || th != h) {
-        if (tex) glDeleteTextures(1, &tex);
+        if (tex) { fx_forget(tex); glDeleteTextures(1, &tex); }
         tex = new_texture((uint32_t)w, (uint32_t)h);
         tw = w; th = h;
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -2920,7 +2986,7 @@ int gl_blit_frame(const uint32_t *px, int w, int h, int x, int y, int vw, int vh
     tl_flush();
     if (!blit_ready()) return -1;
     if (!g_btex || g_btex_w != w || g_btex_h != h) {
-        if (g_btex) glDeleteTextures(1, &g_btex);
+        if (g_btex) { fx_forget(g_btex); glDeleteTextures(1, &g_btex); }
         g_btex = new_texture((uint32_t)w, (uint32_t)h);
         g_btex_w = w; g_btex_h = h;
 #ifdef PSP2I_GLES

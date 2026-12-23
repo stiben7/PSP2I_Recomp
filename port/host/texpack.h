@@ -16,6 +16,13 @@ int texpack_find_current(void);
 /* Decodes the entry's image to RGBA8 (caller frees with texpack_free); NULL if it will not load. */
 uint8_t *texpack_load(int entry, int *w, int *h);
 void texpack_free(uint8_t *px);
+/* Entries whose file ends in ".idx.png": palette indexes (one byte a pixel), painted with the live palette. */
+int texpack_is_index(int entry);
+/* The colour boost for draws using the texture with this data hash (hdui/boost.txt), 0 if none. */
+float texpack_boost(uint32_t data_hash);
+/* 0x1RRGGBB: draw that texture as added light in this colour (hdui/boost.txt); 0 if none. */
+uint32_t texpack_recolour(uint32_t data_hash);
+uint8_t *texpack_load_index(int entry, int *w, int *h);
 const char *texpack_path(int entry);
 int texpack_count(void);
 void texpack_report(void *file);

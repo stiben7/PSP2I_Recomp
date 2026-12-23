@@ -77,7 +77,18 @@ static int path_index(const char *p) {
     return g_path[g_npath] ? g_npath++ : -1;
 }
 
+/* Keys whose middle word is 0x52000RRR ("R", rows) match a paletted texture by the hash of its first RRR
+   rows only, any palette: for textures shorter than the power-of-two size the GE is given, whose last
+   rows hold whatever follows them in memory (the 64x96 costume textures). */
+static uint16_t g_rows[8];
+static int g_nrows;
 static void key_add(uint64_t k, int path, int layer) {
+    if ((k >> 56) == 0x52) {
+        const uint16_t r = (uint16_t)((k >> 32) & 0xFFF);
+        int have = 0;
+        for (int i = 0; i < g_nrows; i++) have |= g_rows[i] == r;
+        if (!have && g_nrows < 8) g_rows[g_nrows++] = r;
+    }
     if (g_nkey >= TP_SLOTS / 2) return;
     uint32_t s = slot_of(k);
     while (g_slot[s].path && g_slot[s].key != k) s = (s + 1) & (TP_SLOTS - 1);
@@ -165,8 +176,41 @@ static void open_mods(void) {
     pthread_mutex_unlock(&g_modmx);
 }
 
+/* Effect colour boost: <pack>/hdui/boost.txt, lines "<data hash, 8 hex> <gain> [RRGGBB]". Draws using one of these
+   textures have their tint raised by up to <gain>, keeping its hue and never past full strength (the game's
+   element colours for weapon slashes are dim: fire is 148,0,35). With RRGGBB the texture is drawn as added
+   light in that colour, at the strength of the game's own tint, even where the game subtracts it (the light
+   element's sparkle takes blue away from the scene, which looks black). '#' starts a comment. */
+#define MAX_BOOST 64
+static uint32_t g_boost_hash[MAX_BOOST], g_boost_col[MAX_BOOST]; static float g_boost_gain[MAX_BOOST]; static int g_nboost;
+static void boost_load(const char *dir) {
+    g_nboost = 0;
+    char p[1200], line[256];
+    snprintf(p, sizeof p, "%s/hdui/boost.txt", dir);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f) && g_nboost < MAX_BOOST) {
+        unsigned h, col = 0; float g;
+        if (line[0] == '#') continue;
+        const int n = sscanf(line, "%8x %f %6x", &h, &g, &col);
+        if (n < 2 || (g <= 1.0f && n < 3)) continue;
+        g_boost_hash[g_nboost] = h; g_boost_gain[g_nboost] = g; g_boost_col[g_nboost] = n == 3 ? (col | 0x1000000u) : 0; g_nboost++;
+    }
+    fclose(f);
+    fprintf(stderr, "texpack: %d effect textures get a colour boost\n", g_nboost);
+}
+uint32_t texpack_recolour(uint32_t data_hash) {
+    for (int i = 0; i < g_nboost; i++) if (g_boost_hash[i] == data_hash) return g_boost_col[i];
+    return 0;
+}
+float texpack_boost(uint32_t data_hash) {
+    for (int i = 0; i < g_nboost; i++) if (g_boost_hash[i] == data_hash) return g_boost_gain[i];
+    return 0.0f;
+}
+
 int texpack_open(const char *dir) {
     char p[1200];
+    boost_load(dir);
     snprintf(p, sizeof p, "%s/textures.ini", dir);
     const int bad = parse_ini(p, "", 0);
     if (bad < 0) {   /* no main pack: the HD layer (hdui/) can be installed on its own */
@@ -190,6 +234,7 @@ int texpack_open(const char *dir) {
    Path indices stay the same; newly listed images are appended. Call on the thread that looks textures up. */
 int texpack_reload(void) {
     memset(g_slot, 0, sizeof g_slot);
+    g_nrows = 0;
     g_nkey = g_nkey_hdui = 0;
     if (!g_dir[0]) { open_mods(); return g_nkey; }
     char d[1024];
@@ -261,6 +306,19 @@ int texpack_find_current(void) {
             return r;
         }
     }
+    if (pal && t.bufw <= t.w)
+        for (int i = 0; i < g_nrows; i++) {
+            const uint32_t rows = g_rows[i];
+            if (rows >= t.h) continue;
+            const size_t n = (size_t)t.bpp_bits * t.bufw * rows / 8;
+            const uint32_t h2 = g_xxh32_data ? XXH32(t.data, n, 0xBACD7814u) : (uint32_t)XXH64(t.data, n, 0xBACD7814u);
+            const int r = key_find(((uint64_t)(0x52000000u | rows) << 32) | h2);
+            if (r >= 0) {
+                static int nlog;
+                if (nlog++ < 8) fprintf(stderr, "texpack: first %u rows %08x -> %s\n", rows, h2, g_path[r]);
+                return r;
+            }
+        }
     g_misses++;
     g_miss_valid = 1;
     if (!g_dump) {   /* debug: what was hashed, to compare against the pack offline */
@@ -289,6 +347,24 @@ uint8_t *texpack_load(int entry, int *w, int *h) {
 }
 
 void texpack_free(uint8_t *px) { stbi_image_free(px); }
+
+/* Index maps: an entry whose file ends in ".idx.png" is a greyscale image of palette indexes, painted
+   with the palette the game uses at that moment, so recoloured textures keep their colours. */
+int texpack_is_index(int entry) {
+    if (entry < 0 || entry >= g_npath) return 0;
+    const size_t n = strlen(g_path[entry]);
+    return n > 8 && !strcmp(g_path[entry] + n - 8, ".idx.png");
+}
+uint8_t *texpack_load_index(int entry, int *w, int *h) {
+    if (entry < 0 || entry >= g_npath) return NULL;
+    char p[2400];
+    if (g_path[entry][0] == '/') snprintf(p, sizeof p, "%s", g_path[entry]);
+    else snprintf(p, sizeof p, "%s/%s", g_dir, g_path[entry]);
+    int n = 0;
+    uint8_t *px = stbi_load(p, w, h, &n, 1);
+    if (!px) fprintf(stderr, "texpack: cannot load %s (%s)\n", p, stbi_failure_reason());
+    return px;
+}
 
 static void *dump_main(void *arg) {
     (void)arg;
