@@ -14,9 +14,11 @@ AI-generated code and suggestions are reviewed, tested, and integrated as part o
 
 ## Android edition (this fork)
 
-This fork adds an Android build tuned for handhelds, tested on an AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740), plus optional graphics upgrades, a new interface, cheats, mods and an optional HD texture layer. Every new graphics effect is optional and can be turned off in the settings panel.
+In my fork I made an Android build tuned for handhelds, which I test on my AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740). I added optional graphics upgrades, a new interface, cheats, mods and an optional HD texture layer. Every graphics effect I added is optional and can be turned off in the settings panel.
 
-> Only the Android build has been tested with these changes. The shared renderer code (`port/host/gl_ge.c`) is also used by the macOS and Linux builds, which have not been rebuilt or tested yet.
+> **AI disclosure:** I built this Android edition with the help of AI tools: **Claude Code** for code, reverse engineering and debugging; **SeedVR2** for upscaling portraits and textures; and **Codex (ChatGPT)** for enhancing the enemy portraits. I review and test every change on my own device.
+
+> I have only tested the Android build with these changes. The shared renderer code (`port/host/gl_ge.c`) is also used by the macOS and Linux builds, which I have not rebuilt or tested yet.
 
 ### Graphics
 
@@ -67,7 +69,7 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 ### Fonts
 
 * **Game font** setting: **Improved** (default) or **Original** (the PSP's own font, untouched). Applies the next time the game starts, because the game caches every letter it draws.
-* The improved text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (we use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
+* The improved text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (I use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
 * **Sharp HD text**: each letter the game draws is matched and redrawn at 4x from the font's distance field. Text stays crisp at any render resolution.
 * **Re-spaced text**: the English patch places letters by its own width table. Words keep the game's layout but are re-divided by the new font's real letter widths, so nothing overlaps or drifts.
 * Fixed symbols that stayed low-res: `&`, `j` (letters hanging left of the pen), and `%` and other symbols wider than the game's 20-pixel letter cell, which are now narrowed slightly to fit.
@@ -83,7 +85,7 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 git clone --recursive -b android-fixes https://github.com/stiben7/PSP2I_Recomp.git
 ```
 
-The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds this fork's runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
+The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds my runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
 
 ### Other fixes
 
@@ -97,7 +99,7 @@ The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stibe
 The APK contains **no textures**. HD textures are an optional install, in two parts that can be used together:
 
 1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
-2. **This fork's HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
+2. **My HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
 
 **Install**
 
@@ -121,7 +123,7 @@ PPSSPP's folders work too: `/storage/emulated/0/PSP/TEXTURES/NPJH50332/hdui/`. R
 | Part | Count | How |
 |---|---|---|
 | Menus, HUD sheets, icons, button prompts | all UI sheets except the title logo | redrawn by hand as vectors |
-| Enemy and boss portraits | 213 of 224 | enhanced with ChatGPT and checked against each enemy's 3D model, or SEGA's original art where it exists |
+| Enemy and boss portraits | 213 of 224 | enhanced with Codex (ChatGPT) and checked against each enemy's 3D model, or SEGA's original art where it exists |
 | Character portraits | 273 of 284 (431 files) | SeedVR2 4x |
 | Weapon portraits | 919 (1,626 texture keys) | SeedVR2 4x |
 | Costumes, faces, accessories, salon and dressing-room 3D textures | 3,179 files | SeedVR2 4x |
