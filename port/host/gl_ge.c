@@ -1989,9 +1989,13 @@ static int text_respace(const psp_gpu_state *st, const psp_gpu_vertex *v, int nv
             float run = 0;
             for (int m = w0; m < k - 1; m++) run += adv[line[m]];
             const float span = pen[l] - pen[f];
-            if (run > 0 && span > 0) {
+            /* the difference is shared out equally between the gaps, not in proportion to the
+               advances: the ink keeps its width, so scaling took the most space from wide letters
+               and left a thin gap after w or h and a wide one after i or l */
+            if (run > 0 && span > 0 && k - 1 > w0) {
+                const float extra = (span - run) / (float)(k - 1 - w0);
                 float c = 0;
-                for (int m = w0; m < k; m++) { nx[line[m]] = pen[f] + span * c / run; c += adv[line[m]]; }
+                for (int m = w0; m < k; m++) { nx[line[m]] = pen[f] + c + extra * (float)(m - w0); c += adv[line[m]]; }
             }
             w0 = k;
         }

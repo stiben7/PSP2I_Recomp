@@ -31,7 +31,7 @@ typedef struct {
     uint8_t *lv;         /* w x h coverage levels 0..15, as the game drew them */
     uint8_t *hi;         /* (w*S) x (h*S) sharp coverage 0..255 */
     float adv;           /* host font: the letter's own advance in PSP pixels (0: unknown) */
-    int pen_dx;          /* host font: ink left minus pen position, PSP pixels */
+    float pen_dx;        /* host font: ink left minus pen position, PSP pixels */
 } glyph;
 
 static glyph g_gl[MAX_GLYPH];
@@ -168,7 +168,9 @@ static float narrow_k(const stbtt_fontinfo *fi, int gi, float sc) {
     for (int i = 0; i < 8; i++) {
         int x0, y0, x1, y1;
         stbtt_GetGlyphBitmapBox(fi, gi, sc * k, sc, &x0, &y0, &x1, &y1);
-        const int room = g_cell_w - g_pen_x - (x0 > 0 ? x0 : 0) - 3, w = x1 - x0;   /* the game shows ~18 of the 20 */
+        const int cell = g_cell_w - g_pen_x - (x0 > 0 ? x0 : 0), w = x1 - x0;
+        if (i == 0 && w <= cell) return k;   /* fits the cell (W is 20 of 20): as the font draws it */
+        const int room = cell - 3;           /* wider than the cell (%): the game shows ~18 of the 20 */
         if (w <= room || w <= 0 || room <= 2) return k;
         k *= ((float)room - 0.6f) / (float)w;
     }
@@ -215,12 +217,36 @@ static int host_glyph(uint32_t code, psp_pgf_glyph *g, uint8_t *px, size_t cap) 
 static void host_apply(void) { psp_font_set_host(g_have_user ? host_glyph : NULL); }
 
 /* keep a glyph: its pixels as the game drew them and its sharp copy (box: BW wide, glyph-bitmap space) */
-static void learn(uint64_t hash, int w, int h, const uint8_t *lv, int pw, int ix0, int iy0, uint8_t *box, int BW, float adv, int pen_dx) {
-    glyph g = { hash, w, h, (uint8_t *)malloc((size_t)w * h), (uint8_t *)malloc((size_t)w * S * h * S), adv, pen_dx };
+static void learn(uint64_t hash, int w, int h, const uint8_t *lv, int pw, int ix0, int iy0, uint8_t *box, int BW, float adv, float ink_c) {
+    glyph g = { hash, w, h, (uint8_t *)malloc((size_t)w * h), (uint8_t *)malloc((size_t)w * S * h * S), adv, 0 };
     if (!g.lv || !g.hi) { free(g.lv); free(g.hi); free(box); return; }
     for (int y = 0; y < h; y++) memcpy(g.lv + (size_t)y * w, lv + (size_t)(iy0 + y) * pw + ix0, (size_t)w);
-    for (int y = 0; y < h * S; y++) memcpy(g.hi + (size_t)y * w * S, box + (size_t)(iy0 * S + y) * BW + ix0 * S, (size_t)w * S);
+    /* the sharp copy is centred on the game's own letter before it is cut to that letter's box: drawn
+       from the font's pen it could sit up to 3 px off the game's ink, and the cut then clipped one side */
+    int dx = 0;
+    if (adv > 0) {
+        double gm = 0, gx = 0, hm = 0, hx = 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) { const int c = lv[(size_t)(iy0 + y) * pw + ix0 + x]; gm += c; gx += c * (x + 0.5); }
+        for (int y = 0; y < h * S; y++)
+            for (int x = 0; x < BW; x++) { const int c = box[(size_t)(iy0 * S + y) * BW + x]; hm += c; hx += c * (x + 0.5); }
+        if (gm > 0 && hm > 0) dx = (int)lround(hx / hm - (ix0 + gx / gm) * S);   /* HD px the sharp ink sits right of the game's */
+    }
+    for (int y = 0; y < h * S; y++)
+        for (int x = 0; x < w * S; x++) {
+            const int sx = ix0 * S + x + dx;
+            g.hi[(size_t)y * w * S + x] = sx >= 0 && sx < BW ? box[(size_t)(iy0 * S + y) * BW + sx] : 0;
+        }
     free(box);
+    /* the pen sits where the sharp copy's ink centre, as shown, is the font's own ink centre from the
+       pen (ink_c): a whole-pixel offset from the game's blurred letter put 2-px letters (i, l, I) up to
+       a pixel left of their place, a thin gap before them and a wide one after */
+    if (adv > 0) {
+        double m = 0, mx = 0;
+        for (int y = 0; y < h * S; y++)
+            for (int x = 0; x < w * S; x++) { const int c = g.hi[(size_t)y * w * S + x]; m += c; mx += c * (x + 0.5); }
+        if (m > 0) g.pen_dx = ink_c - (float)(mx / m / S);
+    }
 
     pthread_mutex_lock(&g_mx);
     if (find_glyph(hash, w, h) < 0 && g_ngl < MAX_GLYPH) {
@@ -343,7 +369,9 @@ static void on_glyph(uint32_t buf, uint32_t bpl, int fmt, int bw, int bh, int x0
         stbtt_GetGlyphHMetrics(fi, gi, &hadv, &hlsb);
         float a = (code == ' ' && fi == &g_user && g_space_user > 0) ? g_space_user : (float)hadv * hsc;
         if (fi == &g_user) a += g_track_user;
-        learn(hash, w, h, lv, pg->w, ix0, iy0, box, BW, a, (lx0 > 0 ? lx0 : 0) + ix0);
+        int gx0, gy0, gx1, gy1;
+        stbtt_GetGlyphBox(fi, gi, &gx0, &gy0, &gx1, &gy1);
+        learn(hash, w, h, lv, pg->w, ix0, iy0, box, BW, a, (float)(gx0 + gx1) * 0.5f * hx);
         return;
     }
     fi = NULL;
@@ -425,7 +453,7 @@ int font_hd_sprite_letter(uint32_t addr, float u0, float v0, float u1, float v1,
             if (cx < u0 || cx >= u1 || cy < v0 || cy >= v1) continue;
             const glyph *g = &g_gl[q->gi];
             if (g->adv <= 0) break;
-            *pen_u = (float)(q->x - g->pen_dx);
+            *pen_u = (float)q->x - g->pen_dx;
             *adv = g->adv;
             found = 1;
             break;
@@ -486,10 +514,14 @@ static int search_rect(const uint8_t *L, int tw, int th, uint64_t *R, uint8_t *d
                        one matched pixel for pixel is that letter even when its neighbour in the sheet touches
                        it (the salon's "&" sits against a "c/o" sign and stayed low-res) */
                     const int lone = w * h < 64;
+                    /* a one-stroke letter (I, i, l) is so thin that the faint edge of its neighbour touches it:
+                       there only a strong touch rules it out (the arch of an h beside its stem), or those letters
+                       stayed blown-up low-res, thick with a soft right edge */
+                    const int side = w <= 3 ? 6 : 1;
                     for (int r = y - 1; r <= y + h && ok && lone; r++) {
                         if (r < 0 || r >= th) continue;
-                        if (x > 0 && L[(size_t)r * tw + x - 1]) ok = 0;
-                        if (x + w < tw && L[(size_t)r * tw + x + w]) ok = 0;
+                        if (x > 0 && L[(size_t)r * tw + x - 1] >= side) ok = 0;
+                        if (x + w < tw && L[(size_t)r * tw + x + w] >= side) ok = 0;
                     }
                     for (int q = x; q < x + w && ok && lone; q++) {
                         if (y > 0 && L[(size_t)(y - 1) * tw + q]) ok = 0;
