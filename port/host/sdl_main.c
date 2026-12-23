@@ -29,6 +29,7 @@
 #include "font_hd.h"
 #include "textlog.h"
 #include "dlc_text.h"
+#include "pa_colour.h"
 #endif
 
 #include <math.h>
@@ -1039,6 +1040,7 @@ int main(int argc, char **argv) {
     mods_init(g_base);
     textlog_init(g_base);
     dlc_text_init(g_base);
+    pa_colour_init(g_base);
     gl_ge_set_gpu_vertex(ui_gpu_vertex());
     {   /* HD texture pack (PPSSPP format): the game folder first, then PPSSPP's own folders */
         char d[1200];
