@@ -384,7 +384,11 @@ static void sh_frame(void) {
     else if (g_sh_eager > 0) g_sh_eager = g_sh_top ? g_sh_eager - 1 : 60;
     g_sh_top = 0;
     sh_light_heading();
-    if (g_sh_mode && g_sh_obj) ob_frame();
+    /* menus clear the depth a second time before their windows: that is not a new picture for the scenery.
+       Counting it as one made every object look missing every other frame, and their shadows went away. */
+    static uint64_t ob_last = ~0ull;
+    const uint64_t fno = frame_no();
+    if (g_sh_mode && g_sh_obj && fno != ob_last) { ob_last = fno; ob_frame(); }
     cap_frame();
     g_sh_n = 0; g_sh_done = 0; g_sh_full = 0; g_sh_nv = g_sh_ni = g_sh_nia = 0; g_sh_nseg = 0; g_sh_n0 = g_sh_nseg0 = 0; g_sh_nrun = g_sh_nrun0 = 0; g_sh_t = NULL; g_shv_n = 0; g_sh_posed = 0;
     /* compile when the setting is switched on, not when the first character comes into view */
