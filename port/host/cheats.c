@@ -419,7 +419,28 @@ static int parse(const char *path, int pack) {
 static uint32_t at(uint32_t a) { return 0x08800000u + (a & 0x0FFFFFFFu); }
 static int valid(uint32_t a, uint32_t n) { return a >= 0x08800000u && a < 0x0C000000u && n <= 0x0C000000u - a; }
 
+/* The player character's record (race, gender, ..., EXP +0x70, meseta +0x74) is on the game's heap, which this
+   build lays out differently from PPSSPP. Cheats written for PPSSPP use three places for it; the game keeps a
+   pointer to the record's block at 0x08ED5010 (record at +0x4A0), so writes there are moved to the real one. */
+static uint32_t reloc(uint32_t a) {
+    static const struct { uint32_t at, len; } ppsspp[] = {
+        { 0x0910CB60u, 0x78u },   /* with data install */
+        { 0x09104860u, 0x78u },   /* without */
+        { 0x09111160u, 0x01u },   /* "v2" race cheats: race byte only (other cheats use this area for other data) */
+    };
+    for (size_t i = 0; i < sizeof ppsspp / sizeof ppsspp[0]; i++) {
+        if (a < ppsspp[i].at || a >= ppsspp[i].at + ppsspp[i].len) continue;
+        const uint32_t blk = psp_read32(0x08ED5010u);
+        if (blk < 0x08FE3000u || blk >= 0x09CE3100u) return 0;        /* no character loaded */
+        const uint32_t rec = blk + 0x4A0u;
+        if (psp_read8(rec) > 4 || psp_read8(rec + 1) > 1) return 0;   /* not the record: write nothing */
+        return rec + (a - ppsspp[i].at);
+    }
+    return a;
+}
+
 static void put(uint32_t a, int size, uint32_t v) {
+    if (a >= 0x09000000u && !(a = reloc(a))) return;
     if (!valid(a, (uint32_t)size)) return;
     if (a < CODE_HI && a + (uint32_t)size > CODE_LO) {
         const uint32_t w = a & ~3u;
@@ -434,7 +455,7 @@ static void put(uint32_t a, int size, uint32_t v) {
     }
     if (size == 1) psp_write8(a, (uint8_t)v); else if (size == 2) psp_write16(a, (uint16_t)v); else psp_write32(a, v);
 }
-static uint32_t get(uint32_t a, int size) { return size == 1 ? psp_read8(a) : size == 2 ? psp_read16(a) : psp_read32(a); }
+static uint32_t get(uint32_t a, int size) { if (a >= 0x09000000u && !(a = reloc(a))) return 0; return size == 1 ? psp_read8(a) : size == 2 ? psp_read16(a) : psp_read32(a); }
 
 /* MODE_RUN: as PPSSPP does it. MODE_CHECK: 0 if it changes code this build cannot change.
    MODE_RESTORE: puts the program's own words back. MODE_SAME: 1 if every write is the original word. */
