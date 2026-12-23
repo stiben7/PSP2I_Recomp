@@ -180,11 +180,15 @@ static void open_mods(void) {
    textures have their tint raised by up to <gain>, keeping its hue and never past full strength (the game's
    element colours for weapon slashes are dim: fire is 148,0,35). With RRGGBB the texture is drawn as added
    light in that colour, at the strength of the game's own tint, even where the game subtracts it (the light
-   element's sparkle takes blue away from the scene, which looks black). '#' starts a comment. */
+   element's sparkle takes blue away from the scene, which looks black). A line "<hash> tint RRGGBB RRGGBB"
+   swaps one game tint for another on that texture only (the swing trail is shared by every element; ice's
+   deep blue becomes a lighter blue), at the game's own strength; two per texture. '#' starts a comment. */
 #define MAX_BOOST 64
 static uint32_t g_boost_hash[MAX_BOOST], g_boost_col[MAX_BOOST]; static float g_boost_gain[MAX_BOOST]; static int g_nboost;
+#define MAX_MAP 32
+static uint32_t g_map_hash[MAX_MAP], g_map_from[MAX_MAP], g_map_to[MAX_MAP]; static int g_nmap;
 static void boost_load(const char *dir) {
-    g_nboost = 0;
+    g_nboost = 0; g_nmap = 0;
     char p[1200], line[256];
     snprintf(p, sizeof p, "%s/hdui/boost.txt", dir);
     FILE *f = fopen(p, "r");
@@ -192,12 +196,23 @@ static void boost_load(const char *dir) {
     while (fgets(line, sizeof line, f) && g_nboost < MAX_BOOST) {
         unsigned h, col = 0; float g;
         if (line[0] == '#') continue;
+        unsigned from, to;
+        if (sscanf(line, "%8x tint %6x %6x", &h, &from, &to) == 3) {
+            if (g_nmap < MAX_MAP) { g_map_hash[g_nmap] = h; g_map_from[g_nmap] = from | 0x1000000u; g_map_to[g_nmap] = to; g_nmap++; }
+            continue;
+        }
         const int n = sscanf(line, "%8x %f %6x", &h, &g, &col);
         if (n < 2 || (g <= 1.0f && n < 3)) continue;
         g_boost_hash[g_nboost] = h; g_boost_gain[g_nboost] = g; g_boost_col[g_nboost] = n == 3 ? (col | 0x1000000u) : 0; g_nboost++;
     }
     fclose(f);
-    fprintf(stderr, "texpack: %d effect textures get a colour boost\n", g_nboost);
+    fprintf(stderr, "texpack: %d effect textures get a colour boost, %d tint swaps\n", g_nboost, g_nmap);
+}
+int texpack_tintmap(uint32_t data_hash, uint32_t m[4]) {
+    int k = 0;
+    m[0] = m[1] = m[2] = m[3] = 0;
+    for (int i = 0; i < g_nmap && k < 2; i++) if (g_map_hash[i] == data_hash) { m[2 * k] = g_map_from[i]; m[2 * k + 1] = g_map_to[i]; k++; }
+    return k;
 }
 uint32_t texpack_recolour(uint32_t data_hash) {
     for (int i = 0; i < g_nboost; i++) if (g_boost_hash[i] == data_hash) return g_boost_col[i];

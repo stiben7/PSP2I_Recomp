@@ -257,8 +257,8 @@ static int g_tex_rep;    /* the last texture_view() result is an HD replacement 
 static uint32_t g_tex_recol;   /* 0x1RRGGBB: the last texture_view() texture is drawn as added light in that colour */
 /* the same two, by GL texture name: draws are queued and set up later, after other textures were looked up */
 #define FX_TEX_N 65536
-static uint32_t g_fx_recol[FX_TEX_N]; static uint16_t g_fx_boost[FX_TEX_N];
-static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_recol[t] = 0; g_fx_boost[t] = 0; } }
+static uint32_t g_fx_recol[FX_TEX_N], g_fx_map[FX_TEX_N][4]; static uint16_t g_fx_boost[FX_TEX_N];
+static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_recol[t] = 0; g_fx_boost[t] = 0; memset(g_fx_map[t], 0, sizeof g_fx_map[t]); } }
 static float g_tex_boost;   /* the last texture_view() texture's effect colour boost (hdui/boost.txt), 0 if none */
 static uint32_t g_vb_pos;
 
@@ -439,13 +439,21 @@ GLSL_HEADER
 
 static const char *FS_SRC =
 GLSL_HEADER
-"uniform vec4 env; uniform uvec4 tf; uniform uvec4 at; uniform uvec4 misc; uniform vec4 fogc;\n"
+"uniform vec4 env; uniform uvec4 tf; uniform uvec4 at; uniform uvec4 misc; uniform vec4 fogc; uniform uvec4 fxm;\n"
+"vec3 rgb8(uint v) { return vec3(float((v >> 16) & 255u), float((v >> 8) & 255u), float(v & 255u)) / 255.0; }\n"
+"vec3 swap_tint(vec3 c, uint from, uint to) {\n"
+"  if (from == 0u) return c;\n"
+"  vec3 f = rgb8(from); float mc = max(max(c.r, c.g), c.b), mf = max(max(f.r, f.g), f.b);\n"
+"  if (mc < 0.02 || mf < 0.02 || distance(c / mc, f / mf) > 0.15) return c;\n"
+"  return min(rgb8(to) * (mc / mf), vec3(1.0));\n"
+"}\n"
 "uniform sampler2D T;\n"
 "uniform vec4 CL;\n"
 "in vec2 v_uv; in vec4 v_c; in float v_f; in vec3 v_n; in vec3 v_p; out vec4 o_c;\n"
 "void main() {\n"
 "  vec4 c = v_c;\n"
 "  if (misc.x != 0u) { o_c = c; return; }\n"
+"  if (fxm.x != 0u) { c.rgb = swap_tint(c.rgb, fxm.x, fxm.y); c.rgb = swap_tint(c.rgb, fxm.z, fxm.w); }\n"
 "  if (misc.z != 0u) c.rgb *= min(float(misc.z) / 100.0, 1.0 / max(max(c.r, c.g), max(c.b, 0.001)));\n"
 "  if (misc.w != 0u) c.rgb = vec3(float((misc.w >> 16) & 255u), float((misc.w >> 8) & 255u), float(misc.w & 255u)) / 255.0 * max(max(c.r, c.g), c.b);\n"
 "  if (tf.x != 0u) {\n"
@@ -1544,7 +1552,7 @@ static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float
     g_tex_recol = e ? texpack_recolour(e->dhash) : 0;
     {
         const GLuint tn = e ? (e->rep ? e->rep : e->tex) : 0;
-        if (tn && tn < FX_TEX_N) { g_fx_recol[tn] = g_tex_recol; g_fx_boost[tn] = (uint16_t)(g_tex_boost * 100.0f); }
+        if (tn && tn < FX_TEX_N) { g_fx_recol[tn] = g_tex_recol; g_fx_boost[tn] = (uint16_t)(g_tex_boost * 100.0f); texpack_tintmap(e->dhash, g_fx_map[tn]); }
     }
     g_tex_rep = e && e->rep ? (e->rep == e->hd ? 2 : 1) : 0;   /* 2: filtered, no mipmaps */
     return e ? (e->rep ? e->rep : e->tex) : 0;
@@ -1689,7 +1697,7 @@ static int rt_resolve_copy(rt_entry *r) {
     return newer;
 }
 
-typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc; } draw_prog;
+typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc, fxm; } draw_prog;
 static draw_prog g_dp, g_tlp;
 static GLint  u_tl_u, u_tl_li, u_tl_cl;
 
@@ -1781,6 +1789,11 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
     glUniform4ui(p->tf, (GLuint)(st->tex != 0), (GLuint)st->tfunc, (GLuint)st->trgba, (GLuint)st->tdbl);
     glUniform4ui(p->at, (GLuint)(st->atest && !st->clear), (GLuint)st->afunc, st->aref, st->amask);
     glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear), (GLuint)boost, (GLuint)recol);
+    {
+        static const uint32_t none[4];
+        const uint32_t *m = tex && tex < FX_TEX_N && st->tex && !recol ? g_fx_map[tex] : none;
+        glUniform4ui(p->fxm, m[0], m[1], m[2], m[3]);
+    }
     glUniform4f(p->fogc, (float)(st->fog_color & 0xFF) / 255.0f, (float)((st->fog_color >> 8) & 0xFF) / 255.0f,
                 (float)((st->fog_color >> 16) & 0xFF) / 255.0f, 0.0f);
     glActiveTexture(GL_TEXTURE0);
@@ -3133,6 +3146,7 @@ static void prog_uniforms(draw_prog *p) {
     p->at = glGetUniformLocation(p->prog, "at");
     p->misc = glGetUniformLocation(p->prog, "misc");
     p->fogc = glGetUniformLocation(p->prog, "fogc");
+    p->fxm = glGetUniformLocation(p->prog, "fxm");
     glUseProgram(p->prog);
     glUniform1i(glGetUniformLocation(p->prog, "T"), 0);
 }
