@@ -2,7 +2,8 @@
      mod.ini              name=, author=, version=, description= (all optional)
      textures.ini + PNGs  a texture pack in the PPSSPP format (also in a textures folder)
      files/PSP_GAME/...   files that replace the disc's own
-     cheats.ini           codes in the CWCheat format, all on while the mod is on */
+     cheats.ini           codes in the CWCheat format, all on while the mod is on
+     boost.txt            effect colours (port/host/texpack.c); photon_arts=element in mod.ini: Photon Art colours */
 #ifndef PSP2I_MODS_H
 #define PSP2I_MODS_H
 #include <stdio.h>

@@ -22,6 +22,8 @@ int texpack_is_index(int entry);
 float texpack_boost(uint32_t data_hash);
 /* 0x1RRGGBB: draw that texture as added light in this colour (hdui/boost.txt); 0 if none. */
 uint32_t texpack_recolour(uint32_t data_hash);
+/* boost.txt files of the mods that are on, read after <pack>/hdui/boost.txt (port/host/mods.c); paths are kept */
+void texpack_set_boost_files(const char *const *files, int n);
 /* tint swaps for that texture: m = {from0|0x1000000, to0, from1|0x1000000, to1}; returns how many (hdui/boost.txt) */
 int texpack_tintmap(uint32_t data_hash, uint32_t m[4]);
 uint8_t *texpack_load_index(int entry, int *w, int *h);

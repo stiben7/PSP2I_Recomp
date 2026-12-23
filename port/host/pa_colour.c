@@ -1,4 +1,5 @@
-/* Photon Art colour by weapon element: an optional modification (psp2i.ini pa_element_colours=on).
+/* Photon Art colour by weapon element: an optional modification, on with a mod whose mod.ini has
+ * photon_arts=element (the Boost Photon Colors mod), or pa_element_colours=on in psp2i.ini.
  *
  * The game colours a Photon Art by its level: the art's effect data names a colour per tier of 10 levels,
  * looked up in a 16-entry RGB table at 0x08E988A4 by 0x08AB4F98 (tiers are entries 5-7: blue, red, yellow).
@@ -22,7 +23,7 @@
 #define CHR_WEAPON 0x2B0u
 #define WEP_ELEMENT 0x3Cu
 
-static int g_on, g_logged;
+static int g_ini, g_mod, g_on, g_logged;
 /* bright enough for a Photon Art, the hue of each element as the game draws its swings */
 static const uint8_t ELEMENT_RGB[7][3] = {
     { 0, 0, 0 },           /* none: not used */
@@ -39,11 +40,13 @@ void pa_colour_init(const char *base) {
     snprintf(p, sizeof p, "%s/psp2i.ini", base);
     FILE *f = fopen(p, "r");
     if (f) {
-        while (fgets(line, sizeof line, f)) if (!strncmp(line, "pa_element_colours=", 19)) g_on = !strncmp(line + 19, "on", 2);
+        while (fgets(line, sizeof line, f)) if (!strncmp(line, "pa_element_colours=", 19)) g_ini = !strncmp(line + 19, "on", 2);
         fclose(f);
     }
+    g_on = g_ini || g_mod;
     fprintf(stderr, "photon arts: colour by %s\n", g_on ? "weapon element (modification)" : "level (as the game)");
 }
+void pa_colour_set_mod(int on) { g_mod = on != 0; g_on = g_ini || g_mod; }
 
 uint32_t pa_colour(uint32_t col, uint32_t chr) {
     if (!g_on || !col || chr < 0x08800000u || chr >= 0x0A000000u) return col;

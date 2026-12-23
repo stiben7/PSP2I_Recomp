@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "cheats.h"
+#include "pa_colour.h"
 #include "texpack.h"
 
 int psp_io_has_disc_image(void);
@@ -18,8 +19,8 @@ void gl_ge_reload_pack(void);
 #define MAX_MODS 64
 typedef struct {
     char dir[128], name[96], hint[200];
-    char tex[1200], codes[1200], files[1200];   /* "" if it has none */
-    int on, at_start, pack;
+    char tex[1200], codes[1200], files[1200], boost[1200];   /* "" if it has none */
+    int on, at_start, pack, pa_element;   /* pa_element: photon_arts=element in mod.ini */
 } mod;
 static mod g_mod[MAX_MODS];
 static int g_n;
@@ -52,11 +53,13 @@ static void read_about(mod *m) {
             else if (!strcasecmp(k, "author")) snprintf(author, sizeof author, "%s", v);
             else if (!strcasecmp(k, "version")) snprintf(ver, sizeof ver, "%s", v);
             else if (!strcasecmp(k, "description")) snprintf(desc, sizeof desc, "%s", v);
+            else if (!strcasecmp(k, "photon_arts")) m->pa_element = !strcasecmp(v, "element");
         }
         fclose(f);
     }
     char what[64] = "";
-    snprintf(what, sizeof what, "%s%s%s", m->tex[0] ? "textures, " : "", m->files[0] ? "game files, " : "", m->codes[0] ? "codes, " : "");
+    snprintf(what, sizeof what, "%s%s%s%s", m->tex[0] ? "textures, " : "", m->files[0] ? "game files, " : "", m->codes[0] ? "codes, " : "",
+             m->boost[0] || m->pa_element ? "effect colours, " : "");
     const size_t n = strlen(what);
     if (n) { what[n - 2] = 0; what[0] = (char)toupper((unsigned char)what[0]); }
     else snprintf(what, sizeof what, "Nothing usable in this folder");
@@ -106,6 +109,18 @@ static void textures(void) {
     texpack_set_mods(dirs, n);
 }
 
+/* effect colours: boost.txt lists (port/host/texpack.c) and Photon Arts by weapon element (port/host/pa_colour.c) */
+static void colours(void) {
+    const char *files[MAX_MODS];
+    int n = 0, pa = 0;
+    for (int i = 0; i < g_n; i++) if (g_mod[i].on) {
+        if (g_mod[i].boost[0]) files[n++] = g_mod[i].boost;
+        pa |= g_mod[i].pa_element;
+    }
+    texpack_set_boost_files(files, n);
+    pa_colour_set_mod(pa);
+}
+
 static void readme(void) {
     char p[1200];
     snprintf(p, sizeof p, "%s/README.txt", g_root);
@@ -119,7 +134,9 @@ static void readme(void) {
           "  textures.ini + PNGs  a texture pack in the PPSSPP format; it goes on top of the main HD pack\n"
           "                       (a folder named textures works too)\n"
           "  files/PSP_GAME/...   files that replace the ones on the disc, in the same folders\n"
-          "  cheats.ini           codes in the CWCheat format; all of them are on while the mod is on\n\n"
+          "  cheats.ini           codes in the CWCheat format; all of them are on while the mod is on\n"
+          "  boost.txt            effect colours: \"<texture hash> <gain> [RRGGBB]\" or \"<hash> tint RRGGBB RRGGBB\"\n"
+          "  photon_arts=element  (in mod.ini) Photon Arts take the colour of the weapon's element\n\n"
           "When two mods change the same thing, the one later in the alphabet wins.\n", f);
     fclose(f);
 }
@@ -147,6 +164,8 @@ void mods_init(const char *base) {
         snprintf(q, sizeof q, "%s/files", p);
         if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", q);
         else { snprintf(q, sizeof q, "%s/PSP_GAME", p); if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", p); }
+        snprintf(q, sizeof q, "%s/boost.txt", p);
+        if (exists(q)) snprintf(m->boost, sizeof m->boost, "%.1199s", q);
         static const char *const CODES[] = { "cheats.ini", "NPJH50332.ini" };
         for (int k = 0; k < 2 && !m->codes[0]; k++) { snprintf(q, sizeof q, "%s/%s", p, CODES[k]); if (exists(q)) snprintf(m->codes, sizeof m->codes, "%.1199s", q); }
         read_about(m);
@@ -166,6 +185,7 @@ void mods_init(const char *base) {
     }
     if (g_nfile) { psp_io_set_redirect(redirect); fprintf(stderr, "mods: %d disc files replaced\n", g_nfile); }
     textures();
+    colours();
 }
 
 void mods_load_codes(void) {
@@ -185,7 +205,9 @@ void mods_set(int i, int on) {
     if (m->on == (on != 0)) return;
     m->on = on != 0;
     cheats_pack_enable(m->pack, m->on);
-    if (m->tex[0]) { textures(); gl_ge_reload_pack(); }
+    if (m->boost[0] || m->pa_element) colours();
+    if (m->tex[0]) textures();
+    if (m->tex[0] || m->boost[0]) gl_ge_reload_pack();
 }
 
 int mods_ini_owns(const char *l) { return !strncmp(l, "mod=", 4); }
