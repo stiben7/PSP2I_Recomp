@@ -53,6 +53,8 @@ add_library(main SHARED
     ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c
     ${PORT}/host/movie_hd.c
     ${PORT}/host/font_hd.c
+    ${PORT}/host/textlog.c
+    ${PORT}/host/dlc_text.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})
 target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split

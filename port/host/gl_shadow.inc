@@ -493,7 +493,7 @@ static sh_vert  g_ob_kv[OB_KEEP_V];
 static uint32_t g_ob_ki[OB_KEEP_I];
 static int      g_ob_kn;
 static uint32_t g_ob_knv, g_ob_kni;
-static uint64_t n_ob_absent;
+static uint64_t n_ob_absent, n_sh_menu;
 static float g_sh_up[3] = { 0, 1, 0 }, g_sh_L[3] = { 0.30f, 0.85f, 0.43f };
 /* floor heights under the round decals, measured along the map's up from the camera: this frame, the one before */
 static float g_gr[2][16];
@@ -888,6 +888,9 @@ static void sh_note_object(const GLint *li, const psp_gpu_state *st) {
     /* drawn straight onto the screen in units of its own: a panel of the status display, not scenery */
     if (ax[0][0] > 0.99999f && ax[1][1] > 0.99999f && fabsf(sc[0] - sc[2]) > 0.01f * sc[2]) return;
     const float t[3] = { m[3], m[7], m[11] };
+    /* placed at the camera itself: the menu's panels and lists, drawn as a flat scene on top. Nothing in the
+       room can be there; taken for scenery, its rows cast stripes onto the floor. */
+    if (fabsf(t[2]) < 0.01f) { n_sh_menu++; return; }
     if (fabsf(ax[1][0]) <= 0.02f) ob_origin((const float (*)[3])ax, t, sc[1], ni);
     const uint8_t *src = g_tlb_v + B.base;
     const int fp = (li[4 * PSP_TL_I_LAYOUT0 + 2] >> 7) & 3, po = li[4 * PSP_TL_I_LAYOUT2], cs = fp == 3 ? 4 : fp;

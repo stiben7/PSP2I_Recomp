@@ -27,6 +27,8 @@
 #include "texpack.h"
 #include "movie_hd.h"
 #include "font_hd.h"
+#include "textlog.h"
+#include "dlc_text.h"
 #endif
 
 #include <math.h>
@@ -1035,6 +1037,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "gl: render scale %s (%d rows)\n", menu_render_scale_name(g_rscale), menu_render_scale_rows(g_rscale));
 #ifdef SDL_PLATFORM_ANDROID
     mods_init(g_base);
+    textlog_init(g_base);
+    dlc_text_init(g_base);
     gl_ge_set_gpu_vertex(ui_gpu_vertex());
     {   /* HD texture pack (PPSSPP format): the game folder first, then PPSSPP's own folders */
         char d[1200];
