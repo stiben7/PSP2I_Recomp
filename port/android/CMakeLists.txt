@@ -56,6 +56,7 @@ add_library(main SHARED
     ${PORT}/host/textlog.c
     ${PORT}/host/dlc_text.c
     ${PORT}/host/pa_colour.c
+    ${PORT}/host/target_lock.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})
 target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split

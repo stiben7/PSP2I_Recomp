@@ -121,6 +121,7 @@ void psp_unimplemented(uint32_t addr, const char *what) {
 #ifdef SDL_PLATFORM_ANDROID
 #include "cheats.h"
 #include "mods.h"
+#include "target_lock.h"
 #endif
 #include "audio_out.inc"
 
@@ -665,7 +666,7 @@ static void on_vblank(void) {
         if (ui_is_open()) { ax = ay = rx = ry = 128; }
         if (!g_menu.rs_on) rx = ry = 128;
         cheats_tick(game);
-        psp_ctrl_set(game, ax, ay);
+        psp_ctrl_set(ui_is_open() ? game : target_lock_buttons(game), ax, ay);   /* L target lock: Hold or Toggle */
         camera_set_stick(rx, ry);
         {   /* the right stick turns the character only where the field camera is not running */
             static uint64_t last_calls; static int quiet;

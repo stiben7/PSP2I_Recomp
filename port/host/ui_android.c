@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include "cheats.h"
 #include "mods.h"
+#include "target_lock.h"
 #include <string.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -46,6 +47,7 @@ static struct {
     float cog_x, cog_y;               /* centre, 0..1 */
     int touch_mode;                   /* 0 off, 1 auto (hidden with a gamepad), 2 on */
     int combo;                        /* Select + Start opens the panel */
+    int lock_toggle;                  /* L target lock: 0 hold (the game's way), 1 press to lock, press again to unlock */
     int dump, hdui;                   /* dump new textures; HD UI (menus, icons, text) */
     int shadows;                      /* 0 off (the game's round ones), 1 low, 2 high */
     int char_light;                   /* 0 off, 1 soft, 2 full */
@@ -107,6 +109,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "touch_controls"))) C.touch_mode = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "on", 2) ? 2 : 1;
     else if ((v = val(l, "touch"))) { if (!strncmp(v, "off", 3)) C.touch_mode = 0; }   /* the older key */
     else if ((v = val(l, "menu_combo"))) C.combo = strncmp(v, "off", 3) != 0;
+    else if ((v = val(l, "target_lock"))) { C.lock_toggle = !strncmp(v, "toggle", 6); target_lock_set_toggle(C.lock_toggle); }
     else return 0;
     return 1;
 }
@@ -114,7 +117,7 @@ int ui_ini_line(const char *l) {
 static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "contact_shadows=", "ambient_occlusion=", "glow=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "game_font=", "hd_movies=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "settings_button=", "settings_button_size=", "settings_button_opacity=",
-                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=" };
+                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=" };
 int ui_ini_owns(const char *line) {
     if (cheats_ini_owns(line) || mods_ini_owns(line)) return 1;
     for (size_t k = 0; k < sizeof OWNED / sizeof OWNED[0]; k++) if (!strncmp(line, OWNED[k], strlen(OWNED[k]))) return 1;
@@ -142,6 +145,7 @@ void ui_ini_write(FILE *f) {
             (double)C.cog_x, (double)C.cog_y);
     fprintf(f, "touch_controls=%s\nmenu_combo=%s\n", C.touch_mode == 0 ? "off" : C.touch_mode == 1 ? "auto" : "on",
             C.combo ? "on" : "off");
+    fprintf(f, "target_lock=%s\n", C.lock_toggle ? "toggle" : "hold");
     cheats_ini_write(f);
     mods_ini_write(f);
 }
@@ -183,7 +187,7 @@ static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "
 enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
-       I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_COG, I_COG_SIZE, I_COMBO,
+       I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_COG, I_COG_SIZE, I_COMBO,
        I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
@@ -217,6 +221,7 @@ static const item TAB2[] = {
     { I_SWAP, K_CHOICE, "Swap Circle and Cross", NULL, 0, 0, 0 },
     { I_RS_ON, K_CHOICE, "Right stick camera", NULL, 0, 0, 0 },
     { I_RS_SPEED, K_CHOICE, "Camera speed", NULL, 0, 0, 0 },
+    { I_LOCK, K_CHOICE, "L target lock", "Hold: locked while L is held.  Toggle: press L to lock, press again to unlock", 0, 0, 0 },
     { I_COMBO, K_CHOICE, "Open with Select + Start", "Hold both for half a second", 0, 0, 0 },
 };
 static const item TAB_UI[] = {
@@ -286,6 +291,7 @@ static int get_val(int id) {
     case I_COG: return C.cog;
     case I_COG_SIZE: return C.cog_size;
     case I_COMBO: return C.combo;
+    case I_LOCK: return C.lock_toggle;
     case I_VOL_MASTER: return M->vol[VOL_MASTER] * 10;
     case I_VOL_MUSIC: return M->vol[VOL_MUSIC] * 10;
     case I_VOL_SFX: return M->vol[VOL_SFX] * 10;
@@ -328,6 +334,7 @@ static void set_val(int id, int v) {
     case I_COG: C.cog = clampi(v, 0, 2); break;
     case I_COG_SIZE: C.cog_size = clampi(v, 60, 160); break;
     case I_COMBO: C.combo = v != 0; break;
+    case I_LOCK: C.lock_toggle = v != 0; target_lock_set_toggle(C.lock_toggle); break;
     case I_VOL_MASTER: M->vol[VOL_MASTER] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
     case I_VOL_MUSIC: M->vol[VOL_MUSIC] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
     case I_VOL_SFX: M->vol[VOL_SFX] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
@@ -351,6 +358,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_FPS: snprintf(b, n, "%s FPS", FPS_N[v]); return;
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
+    case I_LOCK: snprintf(b, n, "%s", v ? "Toggle" : "Hold"); return;
     case I_THEME: snprintf(b, n, "%s", v ? "Classic" : "Infinity"); return;
     case I_OSD: snprintf(b, n, "%s", OSD_N[v]); return;
     case I_TOUCH: case I_COG: snprintf(b, n, "%s", MODE_N[v]); return;
