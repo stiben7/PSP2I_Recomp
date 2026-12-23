@@ -22,7 +22,13 @@ In my fork I made an Android build tuned for handhelds, which I test on my AYN O
 
 ### Graphics
 
-<!-- INGAME_SHOTS -->
+Same spot on my Odin 2 Portal, effects off and then on (real shadows High, ambient occlusion High, character lighting Full, glow 50%):
+
+![Effects off and on](docs/android/effects_full.jpg)
+
+Closer look: the tree throws a soft leafy shadow, my character casts a real shadow instead of the round blob, and the blade glows.
+
+![Effects off and on, close-up](docs/android/effects_zoom.jpg)
 
 All of these are in **Settings → Graphics** and can be switched while playing:
 
@@ -58,7 +64,19 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 
 ### Interface
 
-<!-- UI_SHOTS -->
+Same screens with **HD UI** off and on:
+
+**Menu icons and labels**
+![Menu icons](docs/android/ui_menu.jpg)
+
+**HP / PP bar**
+![HP bar](docs/android/ui_hpbar.jpg)
+
+**Action palette**
+![Palette](docs/android/ui_palette.jpg)
+
+**Weapon information, pages 1 to 3**
+![Weapon information](docs/android/ui_weapon_info.jpg)
 
 * **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
 * **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
