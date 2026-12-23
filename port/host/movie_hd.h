@@ -5,6 +5,7 @@
 
 /* Reads <dir>/movies.ini ("<movie id> = file.mp4"); the MP4s live in the same folder. */
 void movie_hd_init(const char *dir);
+void movie_hd_set(int on);   /* the "HD movies" setting, from the next movie on */
 
 /* From the game's H.264 decoder: a movie starts, an access unit arrives, the movie ends. */
 void movie_hd_open(void);

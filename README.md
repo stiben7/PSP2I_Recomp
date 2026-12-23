@@ -31,7 +31,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Character lighting** (Off / Soft / Full): Full also shades the characters themselves.
 * **Glow** (0–100 slider): bloom around blades, spells, lamps and screens.
 * **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
-* **HD movies**: an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound.
+* **HD movies** (off by default): an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound. The first upscales looked worse than the originals, so the original cutscenes play unless you switch this on.
 
 Rendering fixes:
 
@@ -66,7 +66,8 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 
 ### Fonts
 
-* The game's text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (we use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
+* **Game font** setting: **Improved** (default) or **Original** (the PSP's own font, untouched). Applies the next time the game starts, because the game caches every letter it draws.
+* The improved text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (we use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
 * **Sharp HD text**: each letter the game draws is matched and redrawn at 4x from the font's distance field. Text stays crisp at any render resolution.
 * **Re-spaced text**: the English patch places letters by its own width table. Words keep the game's layout but are re-divided by the new font's real letter widths, so nothing overlaps or drifts.
 * Fixed symbols that stayed low-res: `&`, `j` (letters hanging left of the pen), and `%` and other symbols wider than the game's 20-pixel letter cell, which are now narrowed slightly to fit.
@@ -137,7 +138,7 @@ PPSSPP's folders work too: `/storage/emulated/0/PSP/TEXTURES/NPJH50332/hdui/`. R
 - [ ] Touch-ups on a few enemy portraits that came out too smooth
 - [ ] Title logo (last)
 
-Engine work still open: a 120 Hz mode on Android, optional colour/contrast, fog and metal-shine effects, and testing the shared renderer changes on macOS and Linux.
+Engine work still open: a better way to enhance the cutscenes (the first HD movies were not good enough), a 120 Hz mode on Android, optional colour/contrast, fog and metal-shine effects, and testing the shared renderer changes on macOS and Linux.
 
 ## About
 

@@ -1048,9 +1048,13 @@ int main(int argc, char **argv) {
         texpack_set_dump(ui_texture_dump(), d);
         texpack_set_hdui(ui_hd_ui());
         font_hd_set(ui_hd_ui());
-        { char fp[1100]; snprintf(fp, sizeof fp, "%s/fonts/ui.ttf", g_base); font_hd_set_font(fp); } font_hd_init();   /* dumps go next to the pack, in new/ */
+        /* "Game font": Improved = the player's font with sharp HD text; Original = the PSP font untouched
+           (the game caches drawn letters, so this is read at start only) */
+        if (ui_font_original()) fprintf(stderr, "font: game text in the original PSP font\n");
+        else { char fp[1100]; snprintf(fp, sizeof fp, "%s/fonts/ui.ttf", g_base); font_hd_set_font(fp); font_hd_init(); }   /* dumps go next to the pack, in new/ */
         snprintf(d, sizeof d, "%s/movies", g_base);
         movie_hd_init(d);
+        movie_hd_set(ui_hd_movies());
         gl_ge_set_movie_source(movie_hd_frame, movie_hd_release);
         psp_mpeg_set_csc_hook(movie_hd_csc);
     }

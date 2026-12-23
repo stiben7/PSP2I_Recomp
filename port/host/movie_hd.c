@@ -277,6 +277,9 @@ static void stop_player(void) {
 
 /* --- hooks from the game's decoder --- */
 
+static volatile int g_on;   /* the "HD movies" setting; off: the game's own movies */
+void movie_hd_set(int on) { g_on = on; }
+
 void movie_hd_open(void) {
     stop_player();
     pthread_mutex_lock(&g_mx);
@@ -290,6 +293,7 @@ void movie_hd_open(void) {
 void movie_hd_au(const uint8_t *au, int size) {
     if (g_aus++ != 0 || size <= 0) return;
     const uint64_t id = XXH64(au, (size_t)(size < 4096 ? size : 4096), 0);
+    if (!g_on) { fprintf(stderr, "movie: id %016llx (HD movies off)\n", (unsigned long long)id); return; }
     for (int i = 0; i < g_nmap; i++) {
         if (g_map[i].id != id) continue;
         player *p = (player *)calloc(1, sizeof *p);
