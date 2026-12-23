@@ -1,0 +1,33 @@
+/* PPSSPP-format HD texture packs (textures.ini + PNG files). */
+#ifndef PSP2I_TEXPACK_H
+#define PSP2I_TEXPACK_H
+#include <stdint.h>
+
+/* Loads <dir>/textures.ini; returns the number of entries, 0 if there is none. */
+int texpack_open(const char *dir);
+/* Re-reads the ini files of the same pack folder; returns the key count. Call on the GL thread. */
+int texpack_reload(void);
+/* Mods' own packs, folders with a textures.ini, over the main one; the last wins. Used by the next open or reload. */
+void texpack_set_mods(const char *const *dirs, int n);
+int texpack_loaded(void);
+/* The pack entry for the texture the GE is about to use, or -1. Cheap enough to call on every
+   texture (re)decode. */
+int texpack_find_current(void);
+/* Decodes the entry's image to RGBA8 (caller frees with texpack_free); NULL if it will not load. */
+uint8_t *texpack_load(int entry, int *w, int *h);
+void texpack_free(uint8_t *px);
+const char *texpack_path(int entry);
+int texpack_count(void);
+void texpack_report(void *file);
+/* The optional HD UI layer (<pack>/hdui/textures.ini): used while on. The renderer must look
+   textures up again after a change (gl_ge_textures_changed). */
+void texpack_set_hdui(int on);
+int  texpack_hdui(void);
+/* Texture dump: while on, every texture the pack does not have is saved once as
+   <dir>/new/<key>.png, and a line for it is added to <dir>/new/textures_new.ini.
+   dir is taken the first time one is given. */
+void texpack_set_dump(int on, const char *dir);
+int  texpack_dumping(void);
+/* After texpack_find_current() returned -1: saves the decoded texture (RGBA8, w x h). */
+void texpack_dump_current(const uint32_t *rgba, int w, int h);
+#endif

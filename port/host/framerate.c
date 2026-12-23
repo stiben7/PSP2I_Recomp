@@ -159,6 +159,7 @@ static unsigned g_fio_n;
 static int g_fio_holding;
 static uint32_t g_fio_req;
 static int g_serving;
+static int g_our_take;
 static int g_dlc_spin;
 static uint64_t g_served;
 
@@ -181,7 +182,11 @@ static void hook_fio_request(void (*original)(void)) {
 
 static void hook_fio_take(void (*original)(void)) {
 
-    if (g_dlc_spin && !g_serving) {
+    /* While the check hook serves the queue on its own thread, the file thread must not take
+       requests: taking leaves the request on the queue until it is done, so both threads would
+       serve and finish the same request and the queue's list ends up circular (the game hangs on
+       "Now Loading"). The file thread sees an empty queue and comes back later. */
+    if ((g_dlc_spin && !g_serving) || (g_serving && !g_our_take)) {
         if (psp_cpu.r[5]) psp_write32(psp_cpu.r[5], 0);
         psp_cpu.r[2] = 0xFFFFFFFFu;
         return;
@@ -208,6 +213,9 @@ static uint32_t guest_call(uint32_t fn, uint32_t a0, uint32_t a1) {
 }
 
 static void hook_fio_check(void (*original)(void)) {
+    static int serve = -1;
+    if (serve < 0) { const char *e = getenv("PSP2I_FIO_SERVE"); serve = !(e && *e == '0'); }
+    if (!serve) { original(); return; }
 
     for (int k = 0; k < 10 && g_fio_holding && !g_serving; k++) {
         psp_sched_sleep_until(psp_sched_now_us() + 500);
@@ -218,7 +226,10 @@ static void hook_fio_check(void (*original)(void)) {
         const uint32_t out = psp_cpu.r[29] - 64;
         for (int k = 0; k < 64; k++) {
             psp_cpu = saved;
-            if ((int32_t)guest_call(FN_FIO_TAKE, FIO_QUEUE, out) == -1) break;
+            g_our_take = 1;
+            const int32_t took = (int32_t)guest_call(FN_FIO_TAKE, FIO_QUEUE, out);
+            g_our_take = 0;
+            if (took == -1) break;
             const uint32_t req = psp_read32(out);
             if (!req) break;
             psp_cpu = saved;
@@ -397,8 +408,17 @@ static void hook_set_frame_rate(void (*original)(void)) {
     original();
 }
 
+/* Fixed step (default): every frame advances the game by one frame at the target rate, as the
+   PPSSPP 60 fps cheat does; a late frame slows the game briefly instead of making the next frame
+   jump. frame_step=adaptive in psp2i.ini brings back the variable step. */
+static int g_fixed_step = 1;
+void framerate_set_fixed_step(int on) {
+    g_fixed_step = on != 0;
+    fprintf(stderr, "framerate: %s frame step\n", g_fixed_step ? "fixed" : "adaptive");
+}
+
 static void adapt(double secs) {
-    if (g_base <= 0) return;
+    if (g_base <= 0 || g_fixed_step) return;
     static const int RATES[] = { 120, 60, 30, 20, 15 };
     g_debt += secs;
     if (g_debt > 1.0 / 15.0) g_debt = 1.0 / 15.0;

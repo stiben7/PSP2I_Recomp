@@ -1,7 +1,10 @@
+#include <time.h>
 
 
 #include "gl_load.h"
 #include "gl_ge.h"
+#include "texpack.h"
+#include "font_hd.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -175,8 +178,10 @@ static void sc_bind_sampler(GLuint unit, GLuint s) {
 }
 
 static void sc_forget(GLuint *slot, GLuint name) { if (*slot == name) *slot = (GLuint)-1; }
+static void ob_textures_gone(GLsizei n, const GLuint *t);   /* gl_shadow.inc */
 static void sc_delete_textures(GLsizei n, const GLuint *t) {
     for (GLsizei i = 0; i < n; i++) for (int u = 0; u < 4; u++) { sc_forget(&S.tex2d[u], t[i]); sc_forget(&S.texbuf[u], t[i]); }
+    ob_textures_gone(n, t);
     p_glDeleteTextures(n, t);
 }
 static void sc_delete_framebuffers(GLsizei n, const GLuint *f) {
@@ -246,7 +251,9 @@ static void sc_delete_buffers(GLsizei n, const GLuint *b) {
 static int    g_ok;
 static GLuint g_prog, g_xprog, g_vao, g_xvao, g_vb;
 static GLint  u_xdst, u_xsrc, u_xrng, u_xtex, u_xsc;
-static GLuint g_samp[8];
+static GLuint g_samp[16];
+static int g_samp_mip;   /* only while binding an HD replacement (it has mipmaps) */
+static int g_tex_rep;    /* the last texture_view() result is an HD replacement */
 static uint32_t g_vb_pos;
 
 #define IP_K 3
@@ -288,7 +295,17 @@ typedef struct {
     uint64_t key, hash, check_frame, last_use;
     uint32_t w, h;
     GLuint tex;
+    GLuint rep;   /* HD replacement from the texture pack (not owned), or hd, or 0 */
+    GLuint hd;    /* owned: the HD text version of this texture */
+    uint32_t hdw, hdh, hdser;
+    uint32_t fgen; int texty;   /* HD text: glyph generation it was composed with; it holds text */
+    int charsel;                /* the character select screen's backdrop */
 } tex_entry;
+extern uint32_t texpack_last_data;
+/* the grey backdrop of the character select screen ("Continue", "Toggle character display"): only that
+   screen draws it, so the right stick may turn the character there and nowhere else outside the salon */
+#define CHARSEL_BACKDROP 0x075B06A5u
+static uint64_t g_charsel_frame;
 
 static rt_entry    g_rt[MAX_RT];
 static depth_entry g_depth[MAX_DEPTH];
@@ -378,7 +395,12 @@ static void rows_mark(rt_entry *t, uint32_t y0, uint32_t y1) {
     if (y1 > 512) y1 = 512;
     if (y0 >= y1) return;
     int all = t->dirty && y0 >= t->dy0 && y1 <= t->dy1;
-    for (uint32_t y = y0; all && y < y1; y++) all = (t->drow[y >> 6] >> (y & 63)) & 1;
+    for (uint32_t w = y0 >> 6; all && w <= (y1 - 1) >> 6; w++) {
+        uint64_t m = ~0ull;
+        if (w == y0 >> 6) m &= ~0ull << (y0 & 63);
+        if (w == (y1 - 1) >> 6) m &= ~0ull >> (63 - ((y1 - 1) & 63));
+        all = (t->drow[w] & m) == m;
+    }
     if (all) return;
     for (uint32_t y = y0; y < y1; y++) t->drow[y >> 6] |= 1ull << (y & 63);
     if (!t->dirty) { t->dy0 = y0; t->dy1 = y1; }
@@ -397,8 +419,9 @@ static const char *VS_SRC =
 GLSL_HEADER
 "uniform vec4 vp;\n"
 "in vec4 a_p; in vec2 a_uv; in vec4 a_c; in float a_f;\n"
-"out vec2 v_uv; out vec4 v_c; out float v_f;\n"
+"out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p;\n"
 "void main() {\n"
+"  v_n = vec3(0.0); v_p = vec3(0.0);\n"
 "  float w = 1.0 / a_p.w;\n"
 "  float nx = a_p.x / vp.x * 2.0 - 1.0;\n"
 "  float ny = a_p.y / vp.y * 2.0 - 1.0;\n"
@@ -411,7 +434,8 @@ static const char *FS_SRC =
 GLSL_HEADER
 "uniform vec4 env; uniform uvec4 tf; uniform uvec4 at; uniform uvec4 misc; uniform vec4 fogc;\n"
 "uniform sampler2D T;\n"
-"in vec2 v_uv; in vec4 v_c; in float v_f; out vec4 o_c;\n"
+"uniform vec4 CL;\n"
+"in vec2 v_uv; in vec4 v_c; in float v_f; in vec3 v_n; in vec3 v_p; out vec4 o_c;\n"
 "void main() {\n"
 "  vec4 c = v_c;\n"
 "  if (misc.x != 0u) { o_c = c; return; }\n"
@@ -426,6 +450,17 @@ GLSL_HEADER
 "    else { rgb = c.rgb + t.rgb; if (tf.z != 0u) a = c.a * t.a; }\n"
 "    if (tf.w != 0u) rgb *= 2.0;\n"
 "    c = vec4(clamp(rgb, 0.0, 1.0), a);\n"
+"  }\n"
+/* optional light on characters, per pixel: a soft key light, an edge light and a faint shine */
+"  if (CL.w > 0.0 && dot(v_n, v_n) > 0.01) {\n"
+"    vec3 n = normalize(v_n), e = normalize(-v_p);\n"
+"    float ne = dot(n, e); if (ne < -0.3) { n = -n; ne = -ne; } ne = max(ne, 0.0);\n"
+"    float nl = dot(n, CL.xyz);\n"
+"    float key = mix(0.80, 1.12, smoothstep(-0.55, 0.85, nl));\n"
+"    float rim = pow(1.0 - ne, 3.5) * smoothstep(-0.35, 0.6, nl) * 0.42;\n"
+"    float shine = pow(max(dot(n, normalize(CL.xyz + e)), 0.0), 36.0) * 0.12;\n"
+"    vec3 b = c.rgb * key + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
+"    c.rgb = clamp(mix(c.rgb, b, CL.w), 0.0, 1.0);\n"
 "  }\n"
 "  if (misc.y != 0u) c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n"
 "  if (at.x != 0u) {\n"
@@ -444,7 +479,7 @@ static const char *TLVS_SRC =
 GLSL_HEADER
 "uniform vec4 U[82]; uniform ivec4 LI[4]; uniform vec4 vp;\n"
 "uniform usamplerBuffer VB;\n"
-"out vec2 v_uv; out vec4 v_c; out float v_f;\n"
+"out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p;\n"
 "uint wd(int a) { return texelFetch(VB, a >> 2).r; }\n"
 "uint b8(int a) { return (wd(a) >> uint((a & 3) * 8)) & 0xFFu; }\n"
 "uint b16(int a) { return (wd(a) >> uint((a & 2) * 8)) & 0xFFFFu; }\n"
@@ -534,6 +569,7 @@ GLSL_HEADER
 "    if (l > 0.0) wn /= l;\n"
 "  }\n"
 "  if (lit) col = light(col / 255.0, wp, wn) * 255.0;\n"
+"  v_n = lit && no >= 0 ? m33(3, wn) : vec3(0.0); v_p = m43(3, wp);\n"
 "  vec2 t;\n"
 "  if (mapm == 1) {\n"
 "    int src = LI[2].w;\n"
@@ -544,9 +580,9 @@ GLSL_HEADER
 "    else s3 = nrm;\n"
 "    vec3 q3 = m43(10, s3);\n"
 "    float q = q3.z != 0.0 ? q3.z : 1.0;\n"
-"    t = q3.xy / q * U[39].xy * U[40].xy;\n"
+"    t = q3.xy / q * U[40].xy;\n"   /* projection map: no UV scale */
 "  } else if (mapm == 2) {\n"
-"    t = vec2(1.0 + dot(U[79].xyz, wn), 1.0 + dot(U[80].xyz, wn)) * 0.5 * U[39].xy * U[40].xy;\n"
+"    t = vec2(1.0 + dot(U[79].xyz, wn), 1.0 + dot(U[80].xyz, wn)) * 0.5 * U[40].xy;\n"   /* shade map: no UV scale */
 "  } else t = (uv * U[39].xy + U[39].zw) * U[40].xy;\n"
 "  vec4 q = vec4(m43(3, wp), 1.0);\n"
 "  vec4 cl = vec4(dot(U[6], q), dot(U[7], q), dot(U[8], q), dot(U[9], q));\n"
@@ -631,6 +667,18 @@ static FILE *trace_out(void) {
     FILE *f = psp_gpu_dump_out();
     return f ? f : trace_on() ? stderr : NULL;
 }
+#if defined(__aarch64__) && defined(__ANDROID__)
+/* nanoseconds from the CPU's own counter: asked for twice a draw, clock_gettime was 3% of this thread */
+static uint64_t ring_now(void) {
+    static uint64_t mul;
+    uint64_t c;
+    if (!mul) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); mul = (uint64_t)(((unsigned __int128)1000000000u << 32) / f); }
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(c));
+    return (uint64_t)(((unsigned __int128)c * mul) >> 32);
+}
+#else
+static uint64_t ring_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+#endif
 static const char *const RB_CAUSE[7] = { "relayout", "evict", "grow", "texture", "overlap", "sync", "cpu access" };
 static void rt_readback(rt_entry *t) {
     if (t->dirty) n_rb_reason[g_rb_reason]++;
@@ -735,7 +783,9 @@ static void rt_upload(rt_entry *t) {
     if (tr) fprintf(tr, "  gl: UPLOAD VRAM+0x%06X/%u fmt %d rows %u into its target\n", t->off, t->stride, t->fmt, t->rows);
 }
 
+static uint64_t n_new_tex, n_new_fbo;
 static GLuint new_texture(uint32_t w, uint32_t h) {
+    n_new_tex++;
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -746,6 +796,7 @@ static GLuint new_texture(uint32_t w, uint32_t h) {
 }
 
 static GLuint new_fbo(GLuint tex) {
+    n_new_fbo++;
     GLuint fbo = 0;
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -985,16 +1036,107 @@ static tex_entry *tex_replacement(const psp_gpu_state *st) {
     return &e;
 }
 
+/* GL textures for texture-pack images, by pack image index; loaded on first use, with mipmaps */
+static GLuint *g_pack_gl;
+static uint8_t *g_pack_bad;
+static uint64_t *g_pack_use, g_pack_clock;
+static uint32_t *g_pack_bytes;
+static uint64_t g_pack_total;
+#define PACK_BUDGET (1200ull << 20)   /* graphics memory for HD textures before the least recently used go */
+static int g_pack_n;
+static void pack_evict(void) {
+    while (g_pack_total > PACK_BUDGET) {
+        int lru = -1;
+        for (int i = 0; i < g_pack_n; i++)
+            if (g_pack_gl[i] && (lru < 0 || g_pack_use[i] < g_pack_use[lru])) lru = i;
+        if (lru < 0) return;
+        twin_flush();
+        /* drop the texture and make cache entries that point at it look the texture up again */
+        for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == g_pack_gl[lru]) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
+        glDeleteTextures(1, &g_pack_gl[lru]);
+        g_pack_gl[lru] = 0;
+        g_pack_total -= g_pack_bytes[lru];
+        g_pack_bytes[lru] = 0;
+    }
+}
+static uint64_t n_tex_hd, n_tex_hd_loads, n_tex_hd_ns;
+static GLuint pack_gl(int i) {
+    if (!g_pack_gl) {
+        g_pack_n = texpack_count();
+        g_pack_gl = (GLuint *)calloc((size_t)g_pack_n, sizeof *g_pack_gl);
+        g_pack_bad = (uint8_t *)calloc((size_t)g_pack_n, 1);
+        g_pack_use = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_use);
+        g_pack_bytes = (uint32_t *)calloc((size_t)g_pack_n, sizeof *g_pack_bytes);
+        if (!g_pack_gl || !g_pack_bad || !g_pack_use || !g_pack_bytes) { g_pack_n = 0; return 0; }
+    }
+    if (i < 0 || i >= g_pack_n || g_pack_bad[i]) return 0;
+    g_pack_use[i] = ++g_pack_clock;
+    if (g_pack_gl[i]) return g_pack_gl[i];
+    const uint64_t t0 = ring_now();
+    int w = 0, h = 0;
+    uint8_t *px = texpack_load(i, &w, &h);
+    if (!px) { g_pack_bad[i] = 1; return 0; }
+    twin_flush();
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    texpack_free(px);
+    g_pack_gl[i] = t;
+    g_pack_bytes[i] = (uint32_t)((uint64_t)w * (uint64_t)h * 4u * 4u / 3u);   /* with mipmaps */
+    g_pack_total += g_pack_bytes[i];
+    pack_evict();
+    if (!g_pack_gl[i]) return 0;   /* larger than the whole budget */
+    n_tex_hd_loads++;
+    n_tex_hd_ns += ring_now() - t0;
+    return t;
+}
+
+static volatile int g_tex_relook;
+static uint64_t n_font_hd, n_font_ns;
+/* the HD UI or HD text setting changed: every texture is looked up again on its next use */
+void gl_ge_textures_changed(void) { g_tex_relook = 1; }
+/* reload_tex trigger: drop every loaded replacement image and re-read the pack, so edited or newly added
+   PNGs show without restarting the game (done on the GL thread, in tex_get) */
+static volatile int g_pack_reload;
+void gl_ge_reload_pack(void) { g_pack_reload = 1; }
+static void pack_reload_now(void) {
+    twin_flush();
+    for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used) { if (g_tex[k].rep && g_tex[k].rep != g_tex[k].hd) g_tex[k].rep = 0; g_tex[k].hash = ~0ull; g_tex[k].check_frame = 0; }
+    if (g_pack_gl) {
+        for (int i = 0; i < g_pack_n; i++) if (g_pack_gl[i]) glDeleteTextures(1, &g_pack_gl[i]);
+        free(g_pack_gl); free(g_pack_bad); free(g_pack_use); free(g_pack_bytes);
+        g_pack_gl = NULL; g_pack_bad = NULL; g_pack_use = NULL; g_pack_bytes = NULL;
+    }
+    g_pack_total = 0; g_pack_n = 0;
+    const int n = texpack_reload();
+    fprintf(stderr, "texpack: reloaded (%d keys, %d images)\n", n, texpack_count());
+}
+
+static tex_entry *tex_get_inner(const psp_gpu_state *st);
 static tex_entry *tex_get(const psp_gpu_state *st) {
+    tex_entry *e = tex_get_inner(st);
+    if (e && e->charsel) g_charsel_frame = frame_no();
+    return e;
+}
+static tex_entry *tex_get_inner(const psp_gpu_state *st) {
+    if (g_pack_reload) { g_pack_reload = 0; pack_reload_now(); }
+    if (g_tex_relook) {
+        g_tex_relook = 0;
+        for (int i = 0; i < MAX_TEX; i++) if (g_tex[i].used) { g_tex[i].hash = ~0ull; g_tex[i].check_frame = 0; }
+    }
     if (g_tex_source) {
         tex_entry *r = tex_replacement(st);
         if (r) return r;
     }
     tex_entry *e = tex_find(st->tex_key);
     uint64_t f = frame_no();
-    if (e && e->check_frame == f) { e->last_use = ++g_use; return e; }
+    const int refont = e && e->texty && font_hd_on() && e->fgen != font_hd_gen();
+    if (e && e->check_frame == f && !refont) { e->last_use = ++g_use; return e; }
     uint64_t h = psp_gpu_texture_hash();
-    if (e && e->hash == h) { e->check_frame = f; e->last_use = ++g_use; return e; }
+    if (e && e->hash == h && !refont) { e->check_frame = f; e->last_use = ++g_use; return e; }
     if (!e) {
         for (int i = 0; i < MAX_TEX && !e; i++) if (!g_tex[i].used) e = &g_tex[i];
         if (!e) {
@@ -1004,15 +1146,89 @@ static tex_entry *tex_get(const psp_gpu_state *st) {
         const int evicted = e->used;
         if (e->used && (e->w != st->tex_w || e->h != st->tex_h)) { twin_flush(); glDeleteTextures(1, &e->tex); e->tex = 0; }
         if (!e->tex) e->tex = new_texture(st->tex_w, st->tex_h);
-        e->key = st->tex_key; e->w = st->tex_w; e->h = st->tex_h; e->used = 1;
+        e->key = st->tex_key; e->w = st->tex_w; e->h = st->tex_h; e->used = 1; e->texty = 0;
         if (evicted) tex_index_rebuild(); else tex_index_add((int)(e - g_tex));
+    }
+    e->rep = 0;
+    const int from_vram = (st->tex_addr & 0x0F000000u) == 0x04000000u;   /* rendered pictures: never dumped */
+    int dump = 0;
+    if (texpack_loaded() || (texpack_dumping() && !from_vram)) {
+        const int ent = texpack_find_current();
+        e->charsel = texpack_last_data == CHARSEL_BACKDROP;
+        dump = ent < 0 && !from_vram && texpack_dumping();
+        const GLuint r = pack_gl(ent);
+        if (r) {
+            e->rep = r;
+            e->hash = h; e->check_frame = f; e->last_use = ++g_use;
+            n_tex_hd++;
+            return e;
+        }
     }
     uint32_t *px = (uint32_t *)malloc((size_t)st->tex_w * st->tex_h * 4);
     if (!px) return NULL;
     twin_flush();
+    const uint64_t rb0 = n_readbacks, dt0 = ring_now();
     psp_gpu_decode_texture(px);
+    if (dump) texpack_dump_current(px, (int)st->tex_w, (int)st->tex_h);
+    if ((st->tex_addr & 0x0F000000u) == 0x04000000u) {
+        /* a texture decoded from VRAM on the CPU: if it overlaps a render target, every change
+           of that target costs a full GPU sync. Log the first few to find such textures. */
+        static int logged;
+        if (logged < 24 || n_readbacks != rb0) {
+            if (logged < 24) {
+                const uint32_t toff = vram_off(st->tex_addr);
+                int ri = -1;
+                for (int i = 0; i < MAX_RT && ri < 0; i++)
+                    if (g_rt[i].used && overlaps(toff, toff + st->tex_bufw * st->tex_h * 4u, g_rt[i].off, rt_end(&g_rt[i]))) ri = i;
+                fprintf(stderr, "gl: VRAM texture decoded on the CPU: 0x%08X psm %d %ux%u bufw %u swz %d; %s rt %d fmt %d off 0x%06X stride %u %ux%u; %llu readbacks, %.2f ms\n",
+                        st->tex_addr, st->tex_psm, st->tex_w, st->tex_h, st->tex_bufw, st->tex_swz,
+                        ri >= 0 ? "overlaps" : "no", ri, ri >= 0 ? g_rt[ri].fmt : -1, ri >= 0 ? g_rt[ri].off : 0,
+                        ri >= 0 ? g_rt[ri].stride : 0, ri >= 0 ? g_rt[ri].w : 0, ri >= 0 ? g_rt[ri].h : 0,
+                        (unsigned long long)(n_readbacks - rb0), (double)(ring_now() - dt0) / 1e6);
+                logged++;
+            }
+        }
+    }
     glBindTexture(GL_TEXTURE_2D, e->tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)st->tex_w, (GLsizei)st->tex_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    {
+        static int nlog;
+        if (font_hd_on() && nlog < 60 && st->tex_w >= 256 && st->tex_h >= 128) {
+            nlog++;
+            fprintf(stderr, "font: big texture 0x%08X %ux%u psm %d bufw %u swz %d\n", st->tex_addr, st->tex_w, st->tex_h, st->tex_psm, st->tex_bufw, st->tex_swz);
+        }
+    }
+    if (font_hd_on() && (st->tex_psm == 4 || st->tex_psm == 5)) {   /* paletted: never a render target, VRAM copies included */
+        const uint64_t ft0 = ring_now();
+        e->fgen = font_hd_gen();
+        int rc[4];
+        uint32_t base, ser;
+        uint32_t *hd = font_hd_compose(st->tex_addr, (int)st->tex_w, (int)st->tex_h, (int)st->tex_bufw, st->tex_psm, st->tex_swz, px, &e->texty,
+                                       rc, &base, &ser);
+        n_font_ns += ring_now() - ft0;
+        if (hd) {
+            const uint32_t w4 = st->tex_w * FONT_HD_SCALE, h4 = st->tex_h * FONT_HD_SCALE;
+            int fresh = 0;
+            if (!e->hd || e->hdw != w4 || e->hdh != h4) {
+                if (e->hd) glDeleteTextures(1, &e->hd);
+                glGenTextures(1, &e->hd);
+                glBindTexture(GL_TEXTURE_2D, e->hd);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w4, (GLsizei)h4, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                e->hdw = w4; e->hdh = h4;
+                fresh = 1;
+            }
+            if (fresh || !base || e->hdser != base) { rc[0] = 0; rc[1] = 0; rc[2] = (int)w4; rc[3] = (int)h4; }
+            if (rc[2] > 0 && rc[3] > 0) {
+                glBindTexture(GL_TEXTURE_2D, e->hd);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)w4);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, rc[0], rc[1], rc[2], rc[3], GL_RGBA, GL_UNSIGNED_BYTE, hd + (size_t)rc[1] * w4 + (size_t)rc[0]);
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            }
+            e->hdser = ser;
+            e->rep = e->hd;
+            n_font_hd++;
+        }
+    }
     free(px);
     e->hash = h; e->check_frame = f; e->last_use = ++g_use;
     n_tex_decodes++;
@@ -1087,12 +1303,44 @@ static void apply_depth(const psp_gpu_state *st, int have_depth) {
     else { glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); }
 }
 
+/* Graphics settings (menu GRAPHICS): texture filter override, anisotropic filtering, FXAA. */
+static int g_tex_filter;      /* 0 = as the game asks, 1 = always smooth, 2 = always sharp */
+static int g_aniso = 1;       /* 1 = off, else 2 / 4 / 8 / 16 */
+static int g_fxaa;
+static float g_aniso_max = -1.0f;
+
+static volatile int g_samp_dirty;   /* set from the UI thread; samplers are rebuilt on the render thread */
+static int g_blit_tw, g_blit_th;     /* size of the texture the next present draws, for FXAA */
+void gl_ge_set_tex_filter(int mode) { g_tex_filter = mode < 0 || mode > 2 ? 0 : mode; g_samp_dirty = 1; }
+void gl_ge_set_aniso(int n) { g_aniso = n < 1 ? 1 : n > 16 ? 16 : n; g_samp_dirty = 1; }
+void gl_ge_set_fxaa(int on) { g_fxaa = on != 0; }
+int  gl_ge_aniso_max(void) {
+    if (g_aniso_max < 0) {
+        const char *ext = (const char *)glGetString(0x1F03 /* GL_EXTENSIONS */);
+        g_aniso_max = 1.0f;
+        if (ext && strstr(ext, "texture_filter_anisotropic")) glGetFloatv(0x84FF /* MAX_TEXTURE_MAX_ANISOTROPY */, &g_aniso_max);
+    }
+    return (int)g_aniso_max;
+}
+
 static GLuint sampler(int linear, int cu, int cv) {
-    const int k = (linear ? 1 : 0) | (cu ? 2 : 0) | (cv ? 4 : 0);
+    if (g_samp_dirty) {
+        g_samp_dirty = 0;
+        for (int k = 0; k < 16; k++) if (g_samp[k]) { glDeleteSamplers(1, &g_samp[k]); g_samp[k] = 0; }
+    }
+    if (g_tex_filter == 1) linear = 1;
+    else if (g_tex_filter == 2) linear = 0;
+    const int mip = g_samp_mip == 1 && p_glGenerateMipmap;
+    if (g_samp_mip) linear = 1;   /* HD textures and movies are always filtered */
+    const int k = (linear ? 1 : 0) | (cu ? 2 : 0) | (cv ? 4 : 0) | (mip ? 8 : 0);
     if (!g_samp[k]) {
         glGenSamplers(1, &g_samp[k]);
-        glSamplerParameteri(g_samp[k], GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+        glSamplerParameteri(g_samp[k], GL_TEXTURE_MIN_FILTER, mip ? GL_LINEAR_MIPMAP_LINEAR : linear ? GL_LINEAR : GL_NEAREST);
         glSamplerParameteri(g_samp[k], GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+        if (linear && g_aniso > 1) {
+            const int mx = gl_ge_aniso_max();
+            if (mx > 1) glSamplerParameterf(g_samp[k], 0x84FE /* TEXTURE_MAX_ANISOTROPY */, (float)(g_aniso < mx ? g_aniso : mx));
+        }
         glSamplerParameteri(g_samp[k], GL_TEXTURE_WRAP_S, cu ? GL_CLAMP_TO_EDGE : GL_REPEAT);
         glSamplerParameteri(g_samp[k], GL_TEXTURE_WRAP_T, cv ? GL_CLAMP_TO_EDGE : GL_REPEAT);
     }
@@ -1155,7 +1403,50 @@ static GLuint texture_view(const psp_gpu_state *st, rt_entry *target, float scal
     return tex;
 }
 
+/* HD movie frames: the game's movie picture buffer is drawn from an upscaled MP4 instead */
+static int (*g_movie_frame)(uint32_t addr, int *w, int *h, const uint8_t **px, int *fw, int *fh);
+static void (*g_movie_release)(void);
+static GLuint g_movie_tex;
+static int g_movie_tw, g_movie_th;
+static uint64_t n_movie_frames;
+void gl_ge_set_movie_source(int (*frame)(uint32_t, int *, int *, const uint8_t **, int *, int *), void (*release)(void)) {
+    g_movie_frame = frame;
+    g_movie_release = release;
+}
+static GLuint movie_texture(const psp_gpu_state *st) {
+    int pw, ph, fw = 0, fh = 0;
+    const uint8_t *px = NULL;
+    if (!g_movie_frame || !g_movie_frame(st->tex_addr, &pw, &ph, &px, &fw, &fh)) return 0;
+    if (px) {
+        /* the picture covers pw x ph of the game's tex_w x tex_h texture: keep that proportion */
+        const int tw = (int)(((int64_t)fw * st->tex_w + pw - 1) / pw), th = (int)(((int64_t)fh * st->tex_h + ph - 1) / ph);
+        twin_flush();
+        if (!g_movie_tex || tw != g_movie_tw || th != g_movie_th) {
+            if (g_movie_tex) glDeleteTextures(1, &g_movie_tex);
+            glGenTextures(1, &g_movie_tex);
+            glBindTexture(GL_TEXTURE_2D, g_movie_tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            g_movie_tw = tw; g_movie_th = th;
+        }
+        glBindTexture(GL_TEXTURE_2D, g_movie_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        g_movie_release();
+        n_movie_frames++;
+    }
+    return g_movie_tex;
+}
+
 static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float scale[2]) {
+    g_tex_rep = 0;
+    {
+        const GLuint mt = movie_texture(st);
+        if (mt) {
+            scale[0] = 1.0f / (float)st->tex_w;
+            scale[1] = 1.0f / (float)st->tex_h;
+            g_tex_rep = 2;   /* filtered, no mipmaps */
+            return mt;
+        }
+    }
     const uint32_t toff = vram_off(st->tex_addr);
     const int in_vram = (st->tex_addr & 0x0F000000u) == 0x04000000u;
     if (in_vram) {
@@ -1192,7 +1483,8 @@ static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float
     tex_entry *e = tex_get(st);
     scale[0] = 1.0f / (float)st->tex_w;
     scale[1] = 1.0f / (float)st->tex_h;
-    return e ? e->tex : 0;
+    g_tex_rep = e && e->rep ? (e->rep == e->hd ? 2 : 1) : 0;   /* 2: filtered, no mipmaps */
+    return e ? (e->rep ? e->rep : e->tex) : 0;
 }
 
 static uint64_t g_trace_flip = (uint64_t)-1;
@@ -1336,7 +1628,7 @@ static int rt_resolve_copy(rt_entry *r) {
 
 typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc; } draw_prog;
 static draw_prog g_dp, g_tlp;
-static GLint  u_tl_u, u_tl_li;
+static GLint  u_tl_u, u_tl_li, u_tl_cl;
 
 static const int TL_GROUPS[][2] = { { 0, 13 }, { 13, 24 }, { 37, 10 }, { 47, 35 } };
 static GLint u_tl_group[4];
@@ -1346,8 +1638,8 @@ static int g_tl_sent;
 static GLuint g_tlvao, g_tlvb, g_tlib, g_tltex;
 static uint32_t g_tlvb_pos, g_tlib_pos;
 static uint64_t n_tl_draws;
-static uint32_t g_tlvb_bytes = 16u << 20;
-#define TLIB_BYTES (8u << 20)
+static uint32_t g_tlvb_bytes = 64u << 20;
+#define TLIB_BYTES (32u << 20)
 
 static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *texp, float uvs[2]) {
     if (!g_ok || (st->fb_addr & 0x0F000000u) != 0x04000000u || !st->fb_stride) return NULL;
@@ -1428,7 +1720,10 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
 
-    glBindSampler(0, tex ? sampler(st->tex_linear || !st->through, st->tex_clamp_u, st->tex_clamp_v) : 0);
+    g_samp_mip = g_tex_rep;
+    /* HD UI: menus and HUD drawn smooth, not with the PSP's blocky nearest-pixel sampling */
+    glBindSampler(0, tex ? sampler(st->tex_linear || !st->through || font_hd_on(), st->tex_clamp_u, st->tex_clamp_v) : 0);
+    g_samp_mip = 0;
 }
 
 static void draw_rows(rt_entry *t, const psp_gpu_state *st, float ymin, float ymax) {
@@ -1457,6 +1752,16 @@ static rt_entry *g_tq_t;
 static uint64_t n_tq_runs, n_tq_draws;
 
 static void tl_issue(const GLint *li, uint32_t ifirst, int nidx, int cull);
+static void sh_note(const GLint *li, uint32_t ifirst);
+static void sh_frame(void);
+static void sh_late(const psp_gpu_state *st);
+static void bl_note(const psp_gpu_state *st);
+static int sh_is_decal_cpu(const psp_gpu_state *st, int nverts);
+static void sh_note_dark(const psp_gpu_state *st, int n, const char *path);
+static uint64_t n_sh_hidden;
+static volatile int g_sh_mode, g_sh_ao, g_sh_char;
+static volatile int g_cap_on;
+static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o);
 static void tl_send_u(const float *u);
 
 static void twin_flush(void) {
@@ -1534,15 +1839,192 @@ static int ui_scale_draw(const psp_gpu_state *st, const psp_gpu_vertex *v, int n
     return 1;
 }
 
+/* Upload rings: persistently mapped buffers (GL_EXT_buffer_storage) in RING_SEGS sections,
+   each fenced when the writer leaves it and waited on before it is written again. An upload is
+   then a memcpy: no driver allocation (per-draw glBufferData spent about half the GE thread in
+   kgsl alloc/free on Adreno) and no implicit sync (glBufferSubData into a buffer the GPU still
+   reads stalls on Adreno). PSP2I_VB_RING=0 turns them off. */
+#define RING_SEGS 8u
+typedef struct {
+    uint8_t *map;
+    uint32_t size, seg, pos, s0, s1;
+    GLsync f[RING_SEGS];
+    uint64_t ft[RING_SEGS];   /* when each fence was made */
+    const char *name;
+    uint64_t bytes, waits, wait_ns;
+} ring_t;
+static ring_t g_vring, g_tlvring, g_tliring;
+static uint64_t n_ring_waits, n_ring_wait_ns, n_ring_wait_max;
+
+static int ring_ok(void) {
+    static int ok = -1;
+    if (ok < 0) {
+        const char *e = getenv("PSP2I_VB_RING");
+        const char *ext = (const char *)glGetString(0x1F03 /* GL_EXTENSIONS */);
+        ok = !(e && e[0] == '0') && p_glBufferStorageEXT && ext && strstr(ext, "GL_EXT_buffer_storage");
+    }
+    return ok;
+}
+
+/* the buffer must be bound to target; leaves it with immutable storage of size bytes */
+static int ring_init(ring_t *r, GLenum target, uint32_t size) {
+    if (!ring_ok()) return 0;
+    const GLbitfield fl = GL_MAP_WRITE_BIT | 0x40 /* PERSISTENT */ | 0x80 /* COHERENT */;
+    glBufferStorageEXT(target, (GLsizeiptr)size, NULL, fl);
+    if (glGetError() != GL_NO_ERROR) return 0;
+    r->map = glMapBufferRange(target, 0, (GLsizeiptr)size, fl);
+    if (!r->map) { glGetError(); return 0; }
+    r->size = size; r->seg = size / RING_SEGS; r->pos = 0; r->s0 = r->s1 = 0;
+    return 1;
+}
+
+static void twin_flush(void);
+/* copies n bytes in at an offset aligned to align; returns the offset */
+static uint32_t ring_put(ring_t *r, const void *src, uint32_t n, uint32_t align) {
+    uint32_t a = (r->pos + align - 1) / align * align;
+    /* never straddle into the next section from the open one: that would fence the open section
+       and then wait on that fresh fence, a full GPU drain. Start at the next section instead. */
+    if (a % r->seg && a / r->seg != (a + n - 1) / r->seg) a = (a / r->seg + 1) * r->seg;
+    if (a + n > r->size) a = 0;
+    const uint32_t s0 = a / r->seg, s1 = (a + n - 1) / r->seg;
+    if (s0 != r->s1 || s1 != r->s1) {
+        /* leaving the open sections: replay what still points into them, then fence them */
+        twin_flush();
+        for (uint32_t s = r->s0;; s = (s + 1) % RING_SEGS) {
+            if (r->f[s]) glDeleteSync(r->f[s]);
+            r->f[s] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            r->ft[s] = ring_now();
+            if (s == r->s1) break;
+        }
+        for (uint32_t s = s0; s <= s1; s++) {
+            if (!r->f[s]) continue;
+            if (glClientWaitSync(r->f[s], GL_SYNC_FLUSH_COMMANDS_BIT, 0) == GL_TIMEOUT_EXPIRED) {
+                n_ring_waits++;
+                r->waits++;
+                const uint64_t w0 = ring_now();
+                glClientWaitSync(r->f[s], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+                const uint64_t w = ring_now() - w0;
+                n_ring_wait_ns += w;
+                r->wait_ns += w;
+                static int wl;
+                if (wl < 12) {
+                    wl++;
+                    fprintf(stderr, "gl: ring %s waited %.2f ms for section %u fenced %.1f ms ago (%u sections, at %u)\n",
+                            r == &g_vring ? "plain" : r == &g_tlvring ? "gpu-vertex" : "index", (double)w / 1e6, s,
+                            (double)(w0 - r->ft[s]) / 1e6, RING_SEGS, r->s1);
+                }
+                if (w > n_ring_wait_max) n_ring_wait_max = w;
+            }
+            glDeleteSync(r->f[s]);
+            r->f[s] = 0;
+        }
+        r->s0 = s0;
+        r->s1 = s1;
+    }
+    memcpy(r->map + a, src, n);
+    r->pos = a + n;
+    r->bytes += n;
+    return a;
+}
+
 static void tl_flush(void);
-static int gl_draw(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int nverts) {
+/* ---- game text re-spaced with the HD font's own letter widths ----
+   The game (its English patch) places each letter sprite with its own fixed width table, made for
+   the PSP font, so a different font sits unevenly in those slots. Each line of letter sprites from
+   a text sheet is split into words at the game's spaces; each word is laid out again with the
+   font's advances and centred where the game put it, so word gaps, alignment and box fit stay the
+   game's own. PSP2I_TEXT_RESPACE=0 turns it off. */
+#define RS_MAX 4096
+static psp_gpu_vertex g_rs_v[VB_VERTS];
+static uint64_t n_respaced;
+static int text_respace(const psp_gpu_state *st, const psp_gpu_vertex *v, int nverts, const psp_gpu_vertex **out) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("PSP2I_TEXT_RESPACE"); on = !(e && e[0] == '0'); }
+    if (!on || !font_hd_on() || nverts % 6 || nverts / 6 > RS_MAX || (st->tex_psm != 4 && st->tex_psm != 5)) return 0;
+    const float cap = font_hd_cap_px();
+    if (cap <= 0) return 0;
+    const int ns = nverts / 6;
+    static float pen[RS_MAX], adv[RS_MAX], sc[RS_MAX], y0[RS_MAX], nx[RS_MAX];
+    static uint32_t col[RS_MAX];
+    static uint8_t ok[RS_MAX], used[RS_MAX];
+    int any = 0;
+    for (int i = 0; i < ns; i++) {
+        const psp_gpu_vertex *q = v + i * 6;   /* sprite: TL, TR, BL, TR, BR, BL */
+        ok[i] = 0; used[i] = 0;
+        if (q[0].y != q[1].y || q[0].x != q[2].x || q[1].x == q[0].x) continue;
+        float u0 = q[0].u, u1 = q[1].u, v0 = q[0].v, v1 = q[2].v;
+        if (fabsf(u1) <= 1.5f && fabsf(v1) <= 1.5f) { u0 *= (float)st->tex_w; u1 *= (float)st->tex_w; v0 *= (float)st->tex_h; v1 *= (float)st->tex_h; }
+        if (u1 == u0) continue;
+        float pu, a;
+        if (!font_hd_sprite_letter(st->tex_addr, u0, v0, u1, v1, &pu, &a)) continue;
+        sc[i] = (q[1].x - q[0].x) / (u1 - u0);
+        pen[i] = q[0].x + (pu - u0) * sc[i];
+        adv[i] = a * sc[i];
+        y0[i] = q[0].y;
+        col[i] = ((uint32_t)(q[0].r * 255.0f) << 24) ^ ((uint32_t)(q[0].g * 255.0f) << 16) ^ ((uint32_t)(q[0].b * 255.0f) << 8) ^ (uint32_t)(q[0].a * 255.0f);
+        nx[i] = pen[i];
+        ok[i] = 1; any = 1;
+    }
+    if (!any) return 0;
+    /* lines: sprites of one colour on one baseline, in draw order, pen moving right */
+    static int line[RS_MAX];
+    for (int i = 0; i < ns; i++) {
+        if (!ok[i] || used[i]) continue;
+        int n = 0;
+        line[n++] = i; used[i] = 1;
+        for (int j = i + 1; j < ns; j++) {
+            if (!ok[j] || used[j] || col[j] != col[i] || fabsf(y0[j] - y0[i]) > 0.5f) continue;
+            if (pen[j] <= pen[line[n - 1]]) break;
+            line[n++] = j; used[j] = 1;
+        }
+        /* words: a gap wider than the letter's own advance plus a quarter of a capital */
+        int w0 = 0;
+        for (int k = 1; k <= n; k++) {
+            const int a = line[k - 1];
+            const int brk = k == n || pen[line[k]] - pen[a] > adv[a] + cap * 0.25f * sc[a];
+            if (!brk) continue;
+            /* word line[w0..k-1]: exactly the game's span, shared out by the font's own advances,
+               so letters sit evenly and the word never grows into its neighbours or out of its box */
+            const int f = line[w0], l = line[k - 1];
+            float run = 0;
+            for (int m = w0; m < k - 1; m++) run += adv[line[m]];
+            const float span = pen[l] - pen[f];
+            if (run > 0 && span > 0) {
+                float c = 0;
+                for (int m = w0; m < k; m++) { nx[line[m]] = pen[f] + span * c / run; c += adv[line[m]]; }
+            }
+            w0 = k;
+        }
+    }
+    memcpy(g_rs_v, v, (size_t)nverts * sizeof *v);
+    for (int i = 0; i < ns; i++) {
+        if (!ok[i]) continue;
+        const float d = nx[i] - pen[i];
+        if (d == 0) continue;
+        for (int k = 0; k < 6; k++) g_rs_v[i * 6 + k].x += d;
+    }
+    n_respaced++;
+    *out = g_rs_v;
+    return 1;
+}
+
+static int gl_draw_inner(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int nverts) {
     tl_flush();
     if (nverts <= 0 || (uint32_t)nverts > VB_VERTS) return 1;
+    if ((st_in->through || st_in->clear) && !g_ip) sh_late(st_in);
+    bl_note(st_in);
+    if (st_in->clear && (st_in->clear_which & 4)) sh_frame();
+    if (sh_is_decal_cpu(st_in, nverts)) { n_sh_hidden++; return 0; }
+    sh_note_dark(st_in, nverts, "cpu");
     psp_gpu_state st_ui;
     psp_gpu_vertex *v_ui = NULL;
     const int ui = ui_scale_draw(st_in, v_in, nverts, &st_ui, &v_ui);
     const psp_gpu_state *st = ui ? &st_ui : st_in;
     const psp_gpu_vertex *v = ui ? v_ui : v_in;
+    {
+        const psp_gpu_vertex *rv;
+        if (text_respace(st, v, nverts, &rv)) v = rv;
+    }
     depth_entry *d;
     GLuint tex;
     float uvs[2];
@@ -1551,6 +2033,25 @@ static int gl_draw(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int n
 
     GLint first;
     glBindBuffer(GL_ARRAY_BUFFER, g_vb);
+#ifdef PSP2I_GLES
+    /* Writing into a buffer that queued draws still use makes Adreno wait for the GPU
+       (map and glBufferSubData alike): one full sync per draw. Give each draw fresh
+       storage instead, as PPSSPP's GL backend does. Interpolation replays old ranges
+       of the stream buffer, so it keeps the old path; PSP2I_VB_STREAM=1 forces it. */
+    if (g_vring.map) {
+        first = (GLint)(ring_put(&g_vring, v, (uint32_t)nverts * (uint32_t)sizeof(psp_gpu_vertex), sizeof(psp_gpu_vertex))
+                        / sizeof(psp_gpu_vertex));
+        goto uploaded;
+    }
+    static int orphan = -1;
+    if (orphan < 0) { const char *e = getenv("PSP2I_VB_STREAM"); orphan = !(e && e[0] == '1'); }
+    if (orphan && !g_ip) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nverts * (GLsizeiptr)sizeof(psp_gpu_vertex), v, GL_STREAM_DRAW);
+        g_vb_pos = VB_VERTS; /* the stream path reallocates the full buffer first */
+        first = 0;
+        goto uploaded;
+    }
+#endif
     if (g_vb_pos + (uint32_t)nverts > VB_VERTS) {
         twin_flush();
         glBindBuffer(GL_ARRAY_BUFFER, g_vb);
@@ -1561,7 +2062,13 @@ static int gl_draw(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int n
 
     {
         const GLsizeiptr n = (GLsizeiptr)nverts * (GLsizeiptr)sizeof(psp_gpu_vertex);
-        void *dst = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)g_vb_pos * (GLintptr)sizeof(psp_gpu_vertex), n,
+        /* Adreno waits for the GPU on every glMapBufferRange here, unsynchronized or not:
+           one full CPU/GPU sync per draw. glBufferSubData into the unused part of the
+           stream buffer does not wait, so map only when asked (PSP2I_VB_MAP=1). */
+        static int use_map = -1;
+        if (use_map < 0) { const char *e = getenv("PSP2I_VB_MAP"); use_map = e && e[0] == '1'; }
+        void *dst = !use_map ? NULL
+                  : glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)g_vb_pos * (GLintptr)sizeof(psp_gpu_vertex), n,
                                      GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
         if (dst) {
             memcpy(dst, v, (size_t)n);
@@ -1576,6 +2083,9 @@ static int gl_draw(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int n
 #endif
     first = (GLint)g_vb_pos;
     g_vb_pos += (uint32_t)nverts;
+#ifdef PSP2I_GLES
+uploaded:
+#endif
 
     draw_state(st, t, d, tex, &g_dp, uvs);
     glBindVertexArray(g_vao);
@@ -1614,34 +2124,56 @@ static struct {
 } B;
 static uint64_t n_tl_gl_draws, n_tl_merged;
 
+/* GPU vertex work on or off; read per draw on the GE thread, so the setting applies at once.
+   The GPU path is set up at start either way; a draw it declines goes to the CPU path. */
+static volatile int g_gpu_vertex = 1;
+void gl_ge_set_gpu_vertex(int on) { g_gpu_vertex = on != 0; }
+
 static void tl_flush(void) {
     if (!B.on) return;
     B.on = 0;
     const uint32_t vb = (B.vend + 3u) & ~3u, ib = (uint32_t)B.nidx * 4u;
+    uint32_t vfirst, ifirst;
+    if (g_tlvring.map) {
+        vfirst = ring_put(&g_tlvring, g_tlb_v, vb, 4);
+        ifirst = ring_put(&g_tliring, g_tlb_i, ib, 4);
+        glBindVertexArray(g_tlvao);
+        goto tl_uploaded;
+    }
     if (g_tlq_n && (g_tlvb_pos + vb > g_tlvb_bytes || g_tlib_pos + ib > TLIB_BYTES)) twin_flush();
     glBindBuffer(GL_TEXTURE_BUFFER, g_tlvb);
     if (g_tlvb_pos + vb > g_tlvb_bytes) {
         glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)g_tlvb_bytes, NULL, GL_STREAM_DRAW);
         g_tlvb_pos = 0;
+        sh_frame();
     }
     glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)g_tlvb_pos, (GLsizeiptr)vb, g_tlb_v);
-    const uint32_t vfirst = g_tlvb_pos;
+    vfirst = g_tlvb_pos;
     g_tlvb_pos += vb;
     glBindVertexArray(g_tlvao);
     if (g_tlib_pos + ib > TLIB_BYTES) {
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)TLIB_BYTES, NULL, GL_STREAM_DRAW);
         g_tlib_pos = 0;
+        sh_frame();
     }
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)g_tlib_pos, (GLsizeiptr)ib, g_tlb_i);
-    const uint32_t ifirst = g_tlib_pos;
+    ifirst = g_tlib_pos;
     g_tlib_pos += ib;
+tl_uploaded:;
 
     GLint li[PSP_TL_NI * 4];
     memcpy(li, B.i, sizeof li);
     li[4 * PSP_TL_I_LAYOUT0 + 1] = (GLint)(vfirst + B.base);
     draw_state(&B.st, B.t, B.d, B.tex, &g_tlp, B.uvs);
     tl_send_u(B.u);
+    {
+        static float sent[4] = { 0, 0, 0, 0 };   /* a new program starts with zeros */
+        float cl[4];
+        sh_char_light(&B.st, li, cl);
+        if ((cl[3] > 0.0f || sent[3] > 0.0f) && memcmp(cl, sent, sizeof cl)) { glUniform4f(u_tl_cl, cl[0], cl[1], cl[2], cl[3]); memcpy(sent, cl, sizeof cl); }
+    }
     tl_issue(li, ifirst, B.nidx, B.cull);
+    if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
     if (g_ip && twin_ready(B.t)) {
         tq_entry *q = tq_add(B.t);
         q->kind = 1; q->st = B.st; q->d = B.d; q->uvs[0] = B.uvs[0]; q->uvs[1] = B.uvs[1];
@@ -1824,8 +2356,15 @@ static void ip_blend(const psp_gpu_state *st, const psp_gpu_tl *tl, float *u2) {
     n_ip_blend++;
 }
 
-static int gl_draw_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
-    if (!g_tlp.prog || tl->nidx <= 0) return 1;
+static char *gles32(const char *src);
+#include "gl_shadow.inc"
+#include "gl_bloom.inc"
+
+static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
+    if (!g_tlp.prog || !g_gpu_vertex || tl->nidx <= 0) return 1;   /* 1: the CPU path draws it */
+    if ((g_sh_mode || g_sh_ao) && !g_ip && sh_is_decal(st, tl) && sh_decal(st, tl)) return 0;
+    sh_note_dark(st, tl->nidx, "gpu");
+    bl_note(st);
     static float u2[PSP_TL_NU * 4];
     if (g_ip) ip_blend(st, tl, u2);
     const uint32_t vb = tl->vbytes, ib = (uint32_t)tl->nidx * 4u;
@@ -2119,6 +2658,30 @@ GLSL_HEADER
 "uniform sampler2D F; in vec2 v_uv; out vec4 o_c;\n"
 "void main() { o_c = vec4(texture(F, v_uv).rgb, 1.0); }\n";
 
+/* FXAA 3.11-style (console quality) on the final picture, at the screen's resolution. */
+static const char *FXAA_SRC =
+GLSL_HEADER
+"uniform sampler2D F; uniform vec4 S; uniform vec2 P; in vec2 v_uv; out vec4 o_c;\n"
+"float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+"void main() {\n"
+"  vec2 uv = v_uv;\n"
+"  vec3 m = texture(F, uv).rgb;\n"
+"  float lm = L(m);\n"
+"  float nw = L(texture(F, uv + vec2(-1.0, -1.0) * P).rgb), ne = L(texture(F, uv + vec2(1.0, -1.0) * P).rgb);\n"
+"  float sw = L(texture(F, uv + vec2(-1.0, 1.0) * P).rgb), se = L(texture(F, uv + vec2(1.0, 1.0) * P).rgb);\n"
+"  float lo = min(lm, min(min(nw, ne), min(sw, se))), hi = max(lm, max(max(nw, ne), max(sw, se)));\n"
+"  if (hi - lo < max(0.0312, hi * 0.125)) { o_c = vec4(m, 1.0); return; }\n"
+"  vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));\n"
+"  float r = max((nw + ne + sw + se) * 0.03125, 0.0078125);\n"
+"  d = clamp(d / (min(abs(d.x), abs(d.y)) + r), -8.0, 8.0) * P;\n"
+"  vec3 a = 0.5 * (texture(F, uv + d * (1.0/3.0 - 0.5)).rgb + texture(F, uv + d * (2.0/3.0 - 0.5)).rgb);\n"
+"  vec3 b = a * 0.5 + 0.25 * (texture(F, uv - d * 0.5).rgb + texture(F, uv + d * 0.5).rgb);\n"
+"  float lb = L(b);\n"
+"  o_c = vec4((lb < lo || lb > hi) ? a : b, 1.0);\n"
+"}\n";
+static GLuint g_fprog;
+static GLint u_fscale, u_fpix;
+
 static int blit_ready(void) {
     if (!g_ok) return 0;
     if (!g_bprog) {
@@ -2139,14 +2702,62 @@ static void blit_draw(float sx, float sy, int x, int y, int vw, int vh, int cw, 
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(x, ch - y - vh, vw, vh);
-    glUseProgram(g_bprog);
-    glUniform4f(u_bscale, sx, sy, 0.0f, 0.0f);
-    glBindSampler(0, sampler(g_rs != 1.0f, 1, 1));
+    if (g_fxaa && !g_fprog) {
+        g_fprog = gl_program("fxaa", BVS_SRC, FXAA_SRC);
+        if (g_fprog) { u_fscale = glGetUniformLocation(g_fprog, "S"); u_fpix = glGetUniformLocation(g_fprog, "P"); }
+        else g_fxaa = 0;
+    }
+    const int tw = g_blit_tw, th = g_blit_th;
+    g_blit_tw = g_blit_th = 0;
+    if (g_fxaa && tw > 0 && th > 0) {
+        glUseProgram(g_fprog);
+        glUniform4f(u_fscale, sx, sy, 0.0f, 0.0f);
+        glUniform2f(u_fpix, 1.0f / (float)tw, 1.0f / (float)th);
+        glBindSampler(0, sampler(1, 1, 1) );
+    } else {
+        glUseProgram(g_bprog);
+        glUniform4f(u_bscale, sx, sy, 0.0f, 0.0f);
+        glBindSampler(0, sampler(g_rs != 1.0f, 1, 1));
+    }
     glBindVertexArray(g_xvao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 static uint64_t n_ip_shown1, n_ip_shown2;
+
+/* HD movie shown in place of a display buffer the game filled with a movie picture */
+static GLuint g_mshow_tex;
+static int g_mshow_w, g_mshow_h;
+int gl_ge_present_movie(uint32_t addr, int x, int y, int vw, int vh, int cw, int ch) {
+    int pw, ph, fw = 0, fh = 0;
+    const uint8_t *px = NULL;
+    if (!g_movie_frame || !g_movie_frame(addr, &pw, &ph, &px, &fw, &fh)) return 0;
+    tl_flush();
+    twin_flush();
+    if (!blit_ready()) { if (px) g_movie_release(); return 0; }
+    glActiveTexture(GL_TEXTURE0);
+    if (px) {
+        if (!g_mshow_tex || fw != g_mshow_w || fh != g_mshow_h) {
+            if (g_mshow_tex) glDeleteTextures(1, &g_mshow_tex);
+            glGenTextures(1, &g_mshow_tex);
+            glBindTexture(GL_TEXTURE_2D, g_mshow_tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fw, fh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            g_mshow_w = fw; g_mshow_h = fh;
+        }
+        glBindTexture(GL_TEXTURE_2D, g_mshow_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        g_movie_release();
+        n_movie_frames++;
+    }
+    if (!g_mshow_tex) return 0;
+    glBindTexture(GL_TEXTURE_2D, g_mshow_tex);
+    g_blit_tw = g_blit_th = 0;   /* no FXAA on movie frames */
+    const float rs = g_rs;
+    g_rs = 2.0f;                 /* any value but 1 gives a filtered sampler */
+    blit_draw(1.0f, 1.0f, x, y, vw, vh, cw, ch);
+    g_rs = rs;
+    return 1;
+}
 
 void gl_ge_set_interp(int n) {
     tl_flush();
@@ -2186,6 +2797,7 @@ int gl_ge_present_direct(uint32_t addr, uint32_t stride, int fmt, int w, int h,
     const int twin = g_ip && g_show2 && t->tex2[g_show2 - 1];
     glBindTexture(GL_TEXTURE_2D, twin ? t->tex2[g_show2 - 1] : t->tex);
     if (g_ip) { if (twin) n_ip_shown2++; else n_ip_shown1++; }
+    g_blit_tw = rs_px(t->w); g_blit_th = rs_px(t->h);
     blit_draw((float)w / (float)t->w, (float)h / (float)t->h, x, y, vw, vh, cw, ch);
     n_present_direct++;
     return 1;
@@ -2324,6 +2936,124 @@ int gl_blit_frame(const uint32_t *px, int w, int h, int x, int y, int vw, int vh
     return 0;
 }
 
+/* Spike finder: a single draw that blocks the GE thread for more than 4 ms is logged with what
+   happened inside it, to find one-off hitches (the first few dozen per run). */
+typedef struct { uint64_t t, rb, dec, tex, fbo, waits, wait_ns, xfer; } spike_mark;
+static spike_mark spike_now(void) {
+    return (spike_mark){ ring_now(), n_readbacks, n_tex_decodes, n_new_tex, n_new_fbo, n_ring_waits, n_ring_wait_ns, n_xfer };
+}
+static void spike_check(const char *what, const spike_mark *a, const psp_gpu_state *st) {
+    static int logged;
+    const uint64_t dt = ring_now() - a->t;
+    if (dt < 4000000ull || logged >= 60) return;
+    logged++;
+    fprintf(stderr, "gl: slow %s draw %.1f ms: fb 0x%08X tex 0x%08X psm %d %ux%u; readbacks %llu, decodes %llu, new textures %llu, "
+                    "new FBOs %llu, GPU waits %llu (%.1f ms), copies %llu\n",
+            what, (double)dt / 1e6, st->fb_addr, st->tex_addr, st->tex_psm, st->tex_w, st->tex_h,
+            (unsigned long long)(n_readbacks - a->rb), (unsigned long long)(n_tex_decodes - a->dec),
+            (unsigned long long)(n_new_tex - a->tex), (unsigned long long)(n_new_fbo - a->fbo),
+            (unsigned long long)(n_ring_waits - a->waits), (double)(n_ring_wait_ns - a->wait_ns) / 1e6,
+            (unsigned long long)(n_xfer - a->xfer));
+}
+static int gl_draw(const psp_gpu_state *st, const psp_gpu_vertex *v, int nverts) {
+    const spike_mark m = spike_now();
+    const int r = gl_draw_inner(st, v, nverts);
+    spike_check("plain", &m, st);
+    return r;
+}
+/* Turntable: menu screens (salon, dressing room) draw the character with the camera at the origin
+   (view = identity) and the game has no control to turn it. The right stick turns it here: each lit
+   draw of that character is turned about the upright axis through its middle (the mean of its root
+   bones, from the frame before). Only while a frame has no lit 3D drawn with a real camera, so the
+   field, where the stick moves the camera, is never touched; back to facing front after leaving. */
+static volatile float g_turn_in;
+static volatile int g_turn_ok;
+static float g_turn_a;
+static uint64_t g_turn_fr;
+static int g_turn_idle;
+static double g_tc_sx, g_tc_sz, g_tc_x, g_tc_z;
+static int g_tc_n, g_tc_ok, g_tc_menu, g_tc_field, g_tc_props;
+static float g_tc_lo[2], g_tc_hi[2];
+/* a salon or dressing room shows one character and almost nothing else; a menu opened in the lobby or
+   the field (a terminal, a shop counter, talking) still draws the room and the people around: there the
+   right stick must move nothing */
+#define TURN_MAX_PROPS 24
+#define TURN_MAX_SPREAD 0.5f
+static uint64_t n_turned;
+void gl_ge_set_turn(float v, int ok) { g_turn_in = v; g_turn_ok = ok; if (!ok) g_turn_a = 0.0f; }
+static int is_ident43(const float *m) {
+    static const float I[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    for (int k = 0; k < 12; k++) if (fabsf(m[k] - I[k]) > 1e-4f) return 0;
+    return 1;
+}
+static const psp_gpu_tl *turn_tl(const psp_gpu_state *st, const psp_gpu_tl *tl, psp_gpu_tl *tmp, float *u) {
+    const uint64_t f = frame_no();
+    if (f != g_turn_fr) {
+        /* character select draws characters and no scenery at all (props 0): turning is wanted there too */
+        const int charsel = g_charsel_frame + 10 >= f;   /* its backdrop was drawn in the last few frames */
+        g_tc_ok = g_tc_menu && !g_tc_field && g_tc_n > 0 &&
+                  (charsel || (g_tc_props <= TURN_MAX_PROPS &&
+                               g_tc_hi[0] - g_tc_lo[0] < TURN_MAX_SPREAD && g_tc_hi[1] - g_tc_lo[1] < TURN_MAX_SPREAD));
+        { static int was = -1;
+          if (g_tc_ok != was && g_tc_menu && !g_tc_field) {
+              was = g_tc_ok;
+              fprintf(stderr, "turn: %s (props %d, pieces %d, spread %.2f %.2f, character select %d)\n", was ? "one character on its own, the stick turns it" : "a room or other people too, the stick does nothing",
+                      g_tc_props, g_tc_n, g_tc_hi[0] - g_tc_lo[0], g_tc_hi[1] - g_tc_lo[1], charsel);
+          } }
+        if (g_tc_ok) { g_tc_x = g_tc_sx / g_tc_n; g_tc_z = g_tc_sz / g_tc_n; }
+        if (g_tc_ok) {
+            g_turn_idle = 0;
+            g_turn_a += g_turn_in * 0.06f * (float)(f > g_turn_fr && f - g_turn_fr < 4 ? f - g_turn_fr : 1);
+            if (g_turn_a > 6.2831853f) g_turn_a -= 6.2831853f;
+            if (g_turn_a < -6.2831853f) g_turn_a += 6.2831853f;
+        } else if (++g_turn_idle > 20) g_turn_a = 0.0f;
+        g_tc_sx = g_tc_sz = 0; g_tc_n = g_tc_menu = g_tc_field = g_tc_props = 0;
+        g_tc_lo[0] = g_tc_lo[1] = 1e30f; g_tc_hi[0] = g_tc_hi[1] = -1e30f;
+        g_turn_fr = f;
+    }
+    if (st->through || st->clear || !tl->u || !tl->i) return tl;
+    const int fl = tl->i[4 * PSP_TL_I_LAYOUT2 + 1];
+    if (!(fl & PSP_TL_F_LIT)) return tl;
+    const float *w = tl->u + 4 * PSP_TL_U_WORLD;
+    if (!is_ident43(tl->u + 4 * PSP_TL_U_VIEW)) { g_tc_field = 1; return tl; }
+    /* the middle comes from the root bones of skinned pieces; every lit piece is turned (a piece left
+       out, an arm or a sleeve drawn apart from the body, stayed facing front: arms came off) */
+    if (fl & PSP_TL_F_SKIN) {
+        const float *b = tl->u + 4 * PSP_TL_U_BONES;
+        if (is_ident43(w) && b[11] < -0.5f) {
+            g_tc_sx += b[3]; g_tc_sz += b[11]; g_tc_n++; g_tc_menu = 1;
+            if (b[3] < g_tc_lo[0]) g_tc_lo[0] = b[3];
+            if (b[3] > g_tc_hi[0]) g_tc_hi[0] = b[3];
+            if (b[11] < g_tc_lo[1]) g_tc_lo[1] = b[11];
+            if (b[11] > g_tc_hi[1]) g_tc_hi[1] = b[11];
+        }
+    } else if (fabsf(w[8]) + fabsf(w[9]) + fabsf(w[10]) < 1e-3f) return tl;   /* flat screen quads */
+    else g_tc_props++;
+    if (!g_turn_ok || !g_tc_ok || g_turn_a == 0.0f) return tl;
+    memcpy(u, tl->u, sizeof(float) * 4 * PSP_TL_NU);
+    const float c = cosf(g_turn_a), s = sinf(g_turn_a), cx = (float)g_tc_x, cz = (float)g_tc_z;
+    float *o = u + 4 * PSP_TL_U_WORLD;
+    for (int k = 0; k < 4; k++) {
+        const float x = w[k] - (k == 3 ? cx : 0.0f), z = w[8 + k] - (k == 3 ? cz : 0.0f);
+        o[k] = c * x + s * z + (k == 3 ? cx : 0.0f);
+        o[8 + k] = -s * x + c * z + (k == 3 ? cz : 0.0f);
+    }
+    *tmp = *tl;
+    tmp->u = u;
+    n_turned++;
+    return tmp;
+}
+
+static int gl_draw_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
+    const spike_mark m = spike_now();
+    static psp_gpu_tl tt;
+    static float tu[4 * PSP_TL_NU];
+    tl = turn_tl(st, tl, &tt, tu);
+    const int r = gl_draw_tl_inner(st, tl);
+    spike_check("gpu-vertex", &m, st);
+    return r;
+}
+
 static psp_gpu_backend GL_BACKEND = { "gl", gl_draw, gl_sync_vram, gl_vram_written, 1, NULL };
 
 static void prog_uniforms(draw_prog *p) {
@@ -2337,13 +3067,48 @@ static void prog_uniforms(draw_prog *p) {
     glUniform1i(glGetUniformLocation(p->prog, "T"), 0);
 }
 
+static char *gles32(const char *src) {
+#ifdef PSP2I_GLES
+    /* buffer textures need GLSL ES 3.20; both stages of a program must share the version */
+    static const char from[] = "#version 300 es\n", to[] = "#version 320 es\nprecision highp usamplerBuffer;\n";
+    if (strncmp(src, from, sizeof from - 1)) return NULL;
+    char *o = malloc(strlen(src) + sizeof to);
+    if (!o) return NULL;
+    strcpy(o, to);
+    strcat(o, src + sizeof from - 1);
+    return o;
+#else
+    (void)src;
+    return NULL;
+#endif
+}
+
+
 static void tl_init(void) {
-#ifndef PSP2I_GLES
+#ifdef PSP2I_GLES
+    {
+        const char *e = getenv("PSP2I_GPU_VERTEX");
+        const char *ver = (const char *)glGetString(GL_VERSION);
+        if ((e && e[0] == '0') || !ver || !strstr(ver, "OpenGL ES 3.2") || !ring_ok()) {
+            fprintf(stderr, "gl: the vertex work stays on the CPU (needs GLES 3.2 and buffer storage)\n");
+            return;
+        }
+    }
+#endif
     if (!p_glTexBuffer || !p_glUniform4fv || !p_glUniform4iv || !p_glDrawElements || !p_glCullFace || !p_glFrontFace) {
         fprintf(stderr, "gl: no buffer textures; the vertex work stays on the CPU\n");
         return;
     }
+#ifdef PSP2I_GLES
+    {
+        char *vs = gles32(TLVS_SRC), *fs = gles32(FS_SRC);
+        g_tlp.prog = vs && fs ? gl_program("ge vertex work", vs, fs) : 0;
+        free(vs);
+        free(fs);
+    }
+#else
     g_tlp.prog = gl_program("ge vertex work", TLVS_SRC, FS_SRC);
+#endif
     if (!g_tlp.prog) { fprintf(stderr, "gl: the vertex work stays on the CPU\n"); return; }
     prog_uniforms(&g_tlp);
     u_tl_u = glGetUniformLocation(g_tlp.prog, "U");
@@ -2353,6 +3118,7 @@ static void tl_init(void) {
         u_tl_group[k] = glGetUniformLocation(g_tlp.prog, name);
     }
     u_tl_li = glGetUniformLocation(g_tlp.prog, "LI");
+    u_tl_cl = glGetUniformLocation(g_tlp.prog, "CL");
     glUniform1i(glGetUniformLocation(g_tlp.prog, "VB"), 2);
     glUseProgram(0);
     {
@@ -2367,7 +3133,11 @@ static void tl_init(void) {
     }
     glGenBuffers(1, &g_tlvb);
     glBindBuffer(GL_TEXTURE_BUFFER, g_tlvb);
+#ifdef PSP2I_GLES
+    if (!ring_init(&g_tlvring, GL_TEXTURE_BUFFER, g_tlvb_bytes)) { fprintf(stderr, "gl: vertex work ring failed; it stays on the CPU\n"); g_tlp.prog = 0; return; }
+#else
     glBufferData(GL_TEXTURE_BUFFER, (GLsizeiptr)g_tlvb_bytes, NULL, GL_STREAM_DRAW);
+#endif
     glGenTextures(1, &g_tltex);
     glBindTexture(GL_TEXTURE_BUFFER, g_tltex);
     glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, g_tlvb);
@@ -2376,12 +3146,15 @@ static void tl_init(void) {
     glBindVertexArray(g_tlvao);
     glGenBuffers(1, &g_tlib);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_tlib);
+#ifdef PSP2I_GLES
+    if (!ring_init(&g_tliring, GL_ELEMENT_ARRAY_BUFFER, TLIB_BYTES)) { glBindVertexArray(0); fprintf(stderr, "gl: index ring failed; the vertex work stays on the CPU\n"); g_tlp.prog = 0; return; }
+#else
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)TLIB_BYTES, NULL, GL_STREAM_DRAW);
+#endif
     glBindVertexArray(0);
     if (glGetError() != GL_NO_ERROR) { fprintf(stderr, "gl: vertex work setup failed; it stays on the CPU\n"); g_tlp.prog = 0; return; }
     GL_BACKEND.draw_tl = gl_draw_tl;
     fprintf(stderr, "gl: the vertex work of 3D draws runs on the GPU\n");
-#endif
 }
 
 int gl_ge_init(void) {
@@ -2403,6 +3176,11 @@ int gl_ge_init(void) {
 
     glGenBuffers(1, &g_vb);
     glBindBuffer(GL_ARRAY_BUFFER, g_vb);
+#ifdef PSP2I_GLES
+    if (ring_init(&g_vring, GL_ARRAY_BUFFER, VB_VERTS * (uint32_t)sizeof(psp_gpu_vertex)))
+        fprintf(stderr, "gl: upload rings, persistently mapped\n");
+    else
+#endif
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)VB_VERTS * (GLsizeiptr)sizeof(psp_gpu_vertex), NULL, GL_STREAM_DRAW);
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
@@ -2449,8 +3227,41 @@ void gl_ge_report(FILE *out) {
         fprintf(out, "  gl interpolation    %s; twin draws %llu in %llu runs\n", s,
                 (unsigned long long)n_tq_draws, (unsigned long long)n_tq_runs);
     }
+    if (n_tex_hd_loads || texpack_loaded())
+        fprintf(out, "  gl HD textures      %llu uses, %llu images loaded in %.0f ms, %.0f MB resident\n", (unsigned long long)n_tex_hd,
+                (unsigned long long)n_tex_hd_loads, (double)n_tex_hd_ns / 1e6, (double)g_pack_total / 1048576.0);
+    texpack_report(out);
+    font_hd_report(out);
+    fprintf(out, "  text re-spaced     %llu draws\n", (unsigned long long)n_respaced);
+    if (n_font_hd || n_font_ns) fprintf(out, "  gl HD text textures %llu uploads, %.1f ms searching\n", (unsigned long long)n_font_hd, (double)n_font_ns / 1e6);
+    if (n_movie_frames) fprintf(out, "  gl HD movie frames  %llu\n", (unsigned long long)n_movie_frames);
+    fprintf(out, "  gl allocations      %llu textures, %llu framebuffers created\n", (unsigned long long)n_new_tex, (unsigned long long)n_new_fbo);
+    {
+        const ring_t *rs[3] = { &g_vring, &g_tlvring, &g_tliring };
+        static const char *const nm[3] = { "plain vertices", "gpu-vertex data", "indices" };
+        static uint64_t last_b[3], last_t;
+        const uint64_t now = ring_now();
+        const double secs = last_t ? (double)(now - last_t) / 1e9 : 0;
+        for (int k = 0; k < 3; k++) {
+            if (!rs[k]->map) continue;
+            fprintf(out, "  gl ring %-15s %u MB: %.1f MB/s lately, %llu waits (%.1f ms)\n", nm[k], rs[k]->size >> 20,
+                    secs > 0 ? (double)(rs[k]->bytes - last_b[k]) / 1048576.0 / secs : 0.0,
+                    (unsigned long long)rs[k]->waits, (double)rs[k]->wait_ns / 1e6);
+            last_b[k] = rs[k]->bytes;
+        }
+        last_t = now;
+    }
+    if (g_vring.map) fprintf(out, "  gl upload rings     %llu waits for the GPU to free a section, %.1f ms in all, longest %.2f ms\n",
+                         (unsigned long long)n_ring_waits, (double)n_ring_wait_ns / 1e6, (double)n_ring_wait_max / 1e6);
     fprintf(out, "  gl vertex work     %llu draws transformed and lit on the GPU%s\n", (unsigned long long)n_tl_draws,
             g_tlp.prog ? "" : " (unavailable: on the CPU)");
+    if (n_sh_frames) fprintf(out, "  gl shadows          %llu frames, %.1f casters each, %llu round ones hidden, %llu late passes (%.0f%% of the screen each), %llu full lists\n", (unsigned long long)n_sh_frames,
+                             (double)n_sh_casts / (double)n_sh_frames, (unsigned long long)n_sh_hidden,
+                             (unsigned long long)n_sh_late, n_sh_late ? (double)n_sh_part / (double)n_sh_late : 0.0, (unsigned long long)n_sh_over);
+    if (n_ob_objects || n_ob_reset) fprintf(out, "  gl scenery objects  %llu objects can cast, %d corners known, sorted out %llu times, started over %llu times\n",
+                             (unsigned long long)n_ob_objects, g_ob_n, (unsigned long long)n_ob_judged, (unsigned long long)n_ob_reset);
+    if (n_sh_obj || n_sh_ao) fprintf(out, "  gl scenery shadows  %.1f objects a frame, %.1f more from outside the view (%d pieces kept); ambient occlusion or contact shadows in %llu frames\n",
+                             n_sh_frames ? (double)n_sh_obj / (double)n_sh_frames : 0.0, n_sh_frames ? (double)n_ob_absent / (double)n_sh_frames : 0.0, g_ob_kn, (unsigned long long)n_sh_ao);
     fprintf(out, "  gl merged draws     %llu merged into the draw before; %llu GL draws for them\n",
             (unsigned long long)n_tl_merged, (unsigned long long)n_tl_gl_draws);
     fprintf(out, "  gl readbacks by cause: relayout %llu, evict %llu, grow %llu, texture %llu, overlap %llu, sync %llu, cpu access %llu\n",

@@ -12,6 +12,133 @@ This project makes **heavy use of AI-assisted development, primarily Claude**, f
 
 AI-generated code and suggestions are reviewed, tested, and integrated as part of the development process.
 
+## Android edition (this fork)
+
+This fork adds an Android build tuned for handhelds, tested on an AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740), plus optional graphics upgrades, a new interface, cheats, mods and an optional HD texture layer. Every new graphics effect is optional and can be turned off in the settings panel.
+
+> Only the Android build has been tested with these changes. The shared renderer code (`port/host/gl_ge.c`) is also used by the macOS and Linux builds, which have not been rebuilt or tested yet.
+
+### Graphics
+
+<!-- INGAME_SHOTS -->
+
+All of these are in **Settings → Graphics** and can be switched while playing:
+
+* **Real shadows** (Off / Low / Medium / High): shadows that follow the real shape of characters, enemies and bosses instead of the game's round blobs. Off brings the original round shadows back.
+* **Object shadows**: trees, plants, furniture and scenery cast shadows too, with a longer shadow draw distance.
+* **Contact shadows**: small, soft shadows where things touch the ground.
+* **Ambient occlusion** (Off / Low / High): softly darkens corners, creases and the spots where objects meet.
+* **Character lighting** (Off / Soft / Full): Full also shades the characters themselves.
+* **Glow** (0–100 slider): bloom around blades, spells, lamps and screens.
+* **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
+* **HD movies**: an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound.
+
+Rendering fixes:
+
+* Weapon blades and costume parts that flashed for one frame (sub-lists read while the game was still writing them).
+* Planet glow on the mission terminal was tiled 4x.
+* Blue tint on some weapon parts.
+* Arms separating from the body with some shop costumes.
+
+### Performance
+
+The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** with all effects on.
+
+* **Vertex uploads**: Adreno drivers waited for the GPU on every draw (one full sync per draw). Now uploads go into persistent mapped rings with fences.
+* **Transform and lighting run on the GPU** (GLES 3.2), with a per-draw fallback to the CPU.
+* **Memory access**: the recompiled code reads and writes guest memory at about 600,000 places. These were function calls; now they are inlined (`psprecomp` `mem.h`).
+* **Object shadows**: the scenery sort no longer runs on every batch change. It used to cause 120 ms freezes in large areas.
+* **Frame pacing**: a late frame is no longer presented twice. That used to fill the buffer queue and cause 1-second hitches at 44–48 fps.
+* **Threads**: the game and draw threads stay on the fast cores, with Android performance hints.
+* Fixed VRAM readback hitches in the city and a fence stall in the control room.
+* Fixed a freeze when skipping the opening movie.
+* Audio no longer falls behind, and the 44.1 kHz output path is faster.
+
+### Interface
+
+<!-- UI_SHOTS -->
+
+* **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
+* **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
+* **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.
+* **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
+* **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
+
+### Fonts
+
+* The game's text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (we use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
+* **Sharp HD text**: each letter the game draws is matched and redrawn at 4x from the font's distance field. Text stays crisp at any render resolution.
+* **Re-spaced text**: the English patch places letters by its own width table. Words keep the game's layout but are re-divided by the new font's real letter widths, so nothing overlaps or drifts.
+* Fixed symbols that stayed low-res: `&`, `j` (letters hanging left of the pen), and `%` and other symbols wider than the game's 20-pixel letter cell, which are now narrowed slightly to fit.
+
+### Cheats and mods
+
+* **Cheats**: reads PPSSPP / CWCheat files (`cheats/NPJH50332.ini` in the game folder, or PPSSPP's own `PSP/Cheats/NPJH50332.ini`). Cheats that patch the game's code also work: the 71 functions those codes touch are run by an interpreter while they are patched (`port/android/cheat_funcs.txt`). Your saves are copied to `save_backups/<date>` the first time a cheat is switched on each session.
+* **Mods**: folders with a `mod.ini` that replace game files or add textures, each switchable in the Mods tab.
+
+### Building this fork
+
+```bash
+git clone --recursive -b android-fixes https://github.com/stiben7/PSP2I_Recomp.git
+```
+
+The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds this fork's runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
+
+### Other fixes
+
+* Black screen on first start (the file pickers left an abandoned surface).
+* PPSSPP saves load when you provide your own `keys/psp_keys.txt` (no keys are included in this repository).
+* Freeze after loading a save (the file thread's queue was being served from the wrong thread).
+* Game message dialogs (`sceUtilityMsgDialog`) are shown.
+
+## HD texture pack (optional, separate download, in progress)
+
+The APK contains **no textures**. HD textures are an optional install, in two parts that can be used together:
+
+1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
+2. **This fork's HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
+
+**Install**
+
+Unzip so that the `hdui` folder ends up inside the pack folder, next to the base pack's `textures.ini` if you have one:
+
+```text
+<game folder>/TEXTURES/NPJH50332/hdui/textures.ini
+```
+
+PPSSPP's folders work too: `/storage/emulated/0/PSP/TEXTURES/NPJH50332/hdui/`. Restart the game. **Settings → Graphics → HD UI** switches the layer off and on without restarting. To uninstall, delete the `hdui` folder.
+
+**Before and after**
+
+![Enemy portrait](docs/android/portrait_enemy.jpg)
+![Character portrait](docs/android/portrait_character.jpg)
+![Weapon portrait](docs/android/portrait_weapon.jpg)
+![HUD and menu icons](docs/android/ui_icons.jpg)
+
+**What is in the layer now**
+
+| Part | Count | How |
+|---|---|---|
+| Menus, HUD sheets, icons, button prompts | all UI sheets except the title logo | redrawn by hand as vectors |
+| Enemy and boss portraits | 213 of 224 | enhanced with ChatGPT and checked against each enemy's 3D model, or SEGA's original art where it exists |
+| Character portraits | 273 of 284 (431 files) | SeedVR2 4x |
+| Weapon portraits | 919 (1,626 texture keys) | SeedVR2 4x |
+| Costumes, faces, accessories, salon and dressing-room 3D textures | 3,179 files | SeedVR2 4x |
+| Weapon 3D textures | 112 | SeedVR2 4x |
+| Wall posters, vending machine | done | SeedVR2 4x; the vending machine uses the real 2009 Fanta logo and cans |
+
+**Still to do**
+
+- [ ] Costume (outfit) portraits, 241: upscaling now
+- [ ] Landscapes and area pictures (216 of 220 left)
+- [ ] The last 11 enemy and 11 character portraits
+- [ ] Story scenes (188), loading screens (40), chapter cards (26), tutorial pictures (139)
+- [ ] Remaining 3D textures: enemy skins (matched to their portraits), gold pieces, the rest of the costume set
+- [ ] Touch-ups on a few enemy portraits that came out too smooth
+- [ ] Title logo (last)
+
+Engine work still open: a 120 Hz mode on Android, optional colour/contrast, fog and metal-shine effects, and testing the shared renderer changes on macOS and Linux.
+
 ## About
 
 **PSP2I_Recomp** is a recompilation project for *Phantasy Star Portable 2 Infinity*.
@@ -175,6 +302,8 @@ The build contains or downloads the following. Each licence text is copied into 
 | [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2) header 1.0.2903.40 | BSD-3-Clause | The same; the page is drawn by Windows' own Edge WebView2, nothing extra is shipped. |
 | [WAMR](https://github.com/wasm-micro-runtime/wasm-micro-runtime) WAMR-2.4.6 | Apache-2.0 WITH LLVM-exception | Runs `.wasm` plugins, compiled in from `port/third_party/wamr`. Files changed for PSP2i are listed in `port/third_party/wamr/README_PSP2I.txt`. |
 | Gradle wrapper (`port/android/gradlew*`) | Apache-2.0 | Android builds only. |
+| [stb_truetype, stb_image, stb_image_write](https://github.com/nothings/stb) | MIT or public domain | Android: fonts, HD text, PNG loading and texture dumps (`port/host/third_party`). |
+| [xxHash](https://github.com/Cyan4973/xxHash) | BSD-2-Clause | Android: texture pack hashes (`port/host/third_party/xxhash.h`). |
 
 ### References
 

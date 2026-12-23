@@ -1,6 +1,7 @@
 
 
 #include "h264_mediacodec.h"
+#include "movie_hd.h"
 
 #include <psprecomp/hle.h>
 
@@ -137,9 +138,26 @@ static int take_output(decoder *d, int64_t timeout_us) {
     }
 }
 
+/* debug: with a file named dump_video in the data folder, each movie's H.264 stream is saved
+   as logs/video_N.h264 while it plays */
+extern const char *psp2i_base_dir(void);
+static FILE *g_vdump;
+static void vdump_open(void) {
+    static int n;
+    char p[1200];
+    snprintf(p, sizeof p, "%s/dump_video", psp2i_base_dir());
+    FILE *t = fopen(p, "r");
+    if (!t) return;
+    fclose(t);
+    snprintf(p, sizeof p, "%s/logs/video_%d.h264", psp2i_base_dir(), n++);
+    g_vdump = fopen(p, "wb");
+    fprintf(stderr, "video: saving the stream to %s\n", p);
+}
 static void dec_close(void *opaque) {
     decoder *d = (decoder *)opaque;
     if (!d) return;
+    if (g_vdump) { fclose(g_vdump); g_vdump = NULL; }
+    movie_hd_close();
     if (d->frames) fprintf(stderr, "video: decoded %u H.264 frames (MediaCodec)\n", d->frames);
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     for (int i = 0; i < QUEUE; i++) free_pic(&d->q[i]);
@@ -167,6 +185,9 @@ static void *dec_open(void) {
     }
     d->width = 480; d->height = 272; d->stride = 480; d->slice = 272;
     d->crop_r = 479; d->crop_b = 271; d->color = 19;
+    if (g_vdump) { fclose(g_vdump); g_vdump = NULL; }
+    vdump_open();
+    movie_hd_open();
     return d;
 }
 
@@ -174,6 +195,8 @@ static int dec_decode(void *opaque, const uint8_t *au, int size, int64_t pts, ps
     decoder *d = (decoder *)opaque;
     if (au) {
         if (size <= 0) return -1;
+        if (g_vdump) fwrite(au, 1, (size_t)size, g_vdump);
+        movie_hd_au(au, size);
 
         ssize_t in = -1;
         for (int tries = 0; tries < 20 && in < 0; tries++) {

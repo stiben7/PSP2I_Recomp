@@ -23,5 +23,6 @@ int  framerate_normalize(int fps);
 void framerate_set_tests(int ticks, int logic);
 
 void framerate_set_fps_fixes(int on);
+void framerate_set_fixed_step(int on);
 int  framerate_fps_fixes(void);
 #endif

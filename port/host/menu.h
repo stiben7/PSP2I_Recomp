@@ -51,7 +51,7 @@ int  menu_res_parse(const char *s);
 
 enum { REN_D3D11, REN_GL, REN_SOFTWARE, REN_MENU_CHOICES = 2 };
 
-enum { RS_NATIVE, RS_720P, RS_1080P, RS_CHOICES };
+enum { RS_NATIVE, RS_720P, RS_1080P, RS_1440P, RS_CHOICES };
 int         menu_render_scale_rows(int rs);
 const char *menu_render_scale_name(int rs);
 const char *menu_ren_key(int r);

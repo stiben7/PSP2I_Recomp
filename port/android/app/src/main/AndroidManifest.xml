@@ -24,6 +24,7 @@
         android:isGame="true"
         android:appCategory="game">
 
+        <profileable android:shell="true" tools:targetApi="29" />
         <activity
             android:name="com.psp2i.recomp.PSP2iActivity"
             android:exported="true"

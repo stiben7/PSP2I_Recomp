@@ -125,3 +125,6 @@ void camera_report(FILE *out) {
             (unsigned long long)n_active_calls, (unsigned long long)n_active_set,
             (unsigned long long)n_fp_calls, (unsigned long long)n_fp_set, (unsigned long long)n_fp_mouse, (double)g_speed, (double)g_speed_y);
 }
+
+/* the field camera reads the stick every frame; menu screens (salon, dressing room) never call it */
+uint64_t camera_input_calls(void) { return n_input_calls; }

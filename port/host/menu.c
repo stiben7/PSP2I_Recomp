@@ -49,8 +49,8 @@ static const struct { const char *name; int w, h; } RES[RES_MODES] = {
     { "2560X1440", 2560, 1440 }, { "3840X2160", 3840, 2160 }, { "FULLSCREEN", 0, 0 },
 };
 
-int menu_render_scale_rows(int rs) { return rs == RS_1080P ? 1080 : rs == RS_720P ? 720 : 272; }
-const char *menu_render_scale_name(int rs) { return rs == RS_1080P ? "1080P" : rs == RS_720P ? "720P" : "NATIVE"; }
+int menu_render_scale_rows(int rs) { return rs == RS_1440P ? 1440 : rs == RS_1080P ? 1080 : rs == RS_720P ? 720 : 272; }
+const char *menu_render_scale_name(int rs) { return rs == RS_1440P ? "1440P" : rs == RS_1080P ? "1080P" : rs == RS_720P ? "720P" : "NATIVE"; }
 
 const char *menu_res_name(int mode) { return mode >= 0 && mode < RES_MODES ? RES[mode].name : "?"; }
 

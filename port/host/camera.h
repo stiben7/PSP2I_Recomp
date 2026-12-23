@@ -26,6 +26,7 @@ void  stick_deadzone(uint8_t *x, uint8_t *y, int pct);
 
 float camera_x(void);
 float camera_y(void);
+uint64_t camera_input_calls(void);
 
 #include <stdio.h>
 void  camera_report(FILE *out);

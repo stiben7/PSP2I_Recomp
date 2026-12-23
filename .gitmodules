@@ -1,6 +1,7 @@
 [submodule "psprecomp"]
 	path = psprecomp
-	url = https://github.com/zmbkilla/psprecomp
+	url = https://github.com/stiben7/psprecomp
+	branch = android-fixes
 [submodule "psp2i_atrac"]
 	path = psp2i_atrac
 	url = https://github.com/zmbkilla/psp2i_atrac

@@ -6,6 +6,7 @@
 #include <psprecomp/cpu.h>
 #include <psprecomp/dispatch.h>
 #include <psprecomp/hle.h>
+#include <psprecomp/chnnlsv.h>
 #include <psprecomp/mem.h>
 
 #include "atrac_at3.h"
@@ -20,6 +21,13 @@
 #include "gl_ge.h"
 #include "gl_load.h"
 #include "menu.h"
+#ifdef SDL_PLATFORM_ANDROID
+#include "ui_android.h"
+#include "perf_android.h"
+#include "texpack.h"
+#include "movie_hd.h"
+#include "font_hd.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -34,6 +42,7 @@
 void psp_recomp_register(void);
 
 static char g_base[1024];
+const char *psp2i_base_dir(void) { return g_base; }
 static SDL_Window *g_win;
 static SDL_GLContext g_gl;
 
@@ -106,23 +115,11 @@ void psp_unimplemented(uint32_t addr, const char *what) {
     fprintf(stderr, "psp2i: untranslated instruction at 0x%08X: %s\n", addr, what ? what : "?");
 }
 
-#define AUDIO_CHANNELS 8
-static SDL_AudioStream *g_stream[AUDIO_CHANNELS];
-
-static float g_master = 1.0f;
-
-static void audio_sink(int ch, const int16_t *pcm, uint32_t frames) {
-    if (ch < 0 || ch >= AUDIO_CHANNELS) return;
-    if (!g_stream[ch]) {
-        const SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, 44100 };
-        g_stream[ch] = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-        if (!g_stream[ch]) { fprintf(stderr, "audio: %s\n", SDL_GetError()); return; }
-        SDL_SetAudioStreamGain(g_stream[ch], g_master);
-        SDL_ResumeAudioStreamDevice(g_stream[ch]);
-    }
-    if (SDL_GetAudioStreamQueued(g_stream[ch]) > 44100 * 4 / 4) SDL_ClearAudioStream(g_stream[ch]);
-    SDL_PutAudioStreamData(g_stream[ch], pcm, (int)(frames * 4));
-}
+#ifdef SDL_PLATFORM_ANDROID
+#include "cheats.h"
+#include "mods.h"
+#endif
+#include "audio_out.inc"
 
 #define P_SELECT   0x0001u
 #define P_START    0x0008u
@@ -198,6 +195,13 @@ static int hit(const control *c, float x, float y) {
 
 static void touch_event(const SDL_TouchFingerEvent *e, int down, int up) {
     const float x = e->x * (float)g_lay_w, y = e->y * (float)g_lay_h;
+#ifdef SDL_PLATFORM_ANDROID
+    {
+        int j = 0;
+        while (j < MAX_FINGERS && !(g_finger[j].used && g_finger[j].id == e->fingerID)) j++;
+        if (j == MAX_FINGERS && ui_touch(down ? 0 : up ? 2 : 1, (int64_t)e->fingerID, x, y)) return;
+    }
+#endif
     int i = 0;
     while (i < MAX_FINGERS && !(g_finger[i].used && g_finger[i].id == e->fingerID)) i++;
     if (i == MAX_FINGERS) {
@@ -216,12 +220,17 @@ static void touch_event(const SDL_TouchFingerEvent *e, int down, int up) {
             if (g_vw > 0 && g_vh > 0)
                 g_menu_fx |= menu_touch(&g_menu, SCREEN_W, SCREEN_H, (int)((x - (float)g_vx) * SCREEN_W / (float)g_vw),
                                         (int)((y - (float)g_vy) * SCREEN_H / (float)g_vh));
-        } else if (g_touch_on && g_touch_shown && hit(&g_ctl[C_MENU], x, y)) {
+        }
+#ifndef SDL_PLATFORM_ANDROID
+        else if (g_touch_on && g_touch_shown && hit(&g_ctl[C_MENU], x, y)) {
             g_finger[i].stick = 0;
             g_finger[i].menu = 1;
             g_menu_latched |= MI_TOGGLE;
         }
+#endif
+#ifndef SDL_PLATFORM_ANDROID
         g_touch_shown = g_touch_on;
+#endif
     }
     g_finger[i].x = x;
     g_finger[i].y = y;
@@ -300,6 +309,13 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     if (bits || best > 6000 || rbest > 6000) g_touch_shown = 0;
     if (g_swap_oc && ((bits & P_CIRCLE) != 0) != ((bits & P_CROSS) != 0)) bits ^= P_CIRCLE | P_CROSS;
     return bits;
+}
+
+static int g_pad_toggle_edge(void) {
+    static int was;
+    const int edge = g_pad_toggle && !was;
+    was = g_pad_toggle;
+    return edge;
 }
 
 static void pump_events(void) {
@@ -409,6 +425,9 @@ static void draw_controls(int cw, int ch) {
     for (int i = 0; i < C_COUNT; i++) {
         const control *c = &g_ctl[i];
         if (i == C_MENU && g_menu.open) continue;
+#ifdef SDL_PLATFORM_ANDROID
+        if (i == C_MENU) continue;
+#endif
         const float a = (c->bit && (g_touch_bits & c->bit)) ? pressed : base;
         if (pc) draw_shape(cw, ch, c->shape, c->cx, c->cy, c->rx, c->ry, PRESET[pc][0], PRESET[pc][1], PRESET[pc][2], a);
         else    draw_shape(cw, ch, c->shape, c->cx, c->cy, c->rx, c->ry, c->r, c->g, c->b, a);
@@ -497,28 +516,38 @@ static bool SDLCALL lifecycle_watch(void *user, SDL_Event *e) {
 #endif
 
 static struct { uint32_t addr, stride, fmt; int cw, ch, vw, vh; } g_pq;
+static uint64_t n_present_same;
 static volatile int g_pq_busy;
 
 static void present_gl(void) {
     const uint32_t addr = g_pq.addr, stride = g_pq.stride, fmt = g_pq.fmt;
     const int cw = g_pq.cw, ch = g_pq.ch, vw = g_pq.vw, vh = g_pq.vh, vx = (cw - vw) / 2, vy = (ch - vh) / 2;
 
-    if (!(addr && gl_ge_present_direct(addr, stride, (int)fmt, SCREEN_W, SCREEN_H, vx, vy, vw, vh, cw, ch))) {
+    if (addr && gl_ge_present_movie(addr, vx, vy, vw, vh, cw, ch)) {
+    } else if (!(addr && gl_ge_present_direct(addr, stride, (int)fmt, SCREEN_W, SCREEN_H, vx, vy, vw, vh, cw, ch))) {
         const int p = addr ? gl_ge_present(addr, stride, (int)fmt, g_frame, SCREEN_W, SCREEN_H) : 0;
         if (p == 1) g_have_frame = 1;
         else if (p == 0 && addr) g_have_frame = grab_frame(addr, stride, fmt);
         if (!g_have_frame) memset(g_frame, 0, sizeof g_frame);
         gl_blit_frame(g_frame, SCREEN_W, SCREEN_H, vx, vy, vw, vh, cw, ch);
     }
+#ifdef SDL_PLATFORM_ANDROID
+    draw_controls(cw, ch);
+    ui_draw(cw, ch);
+#else
     fps_overlay_draw(vx, vy, vw, cw, ch);
     draw_controls(cw, ch);
     menu_show(vx, vy, vw, vh, cw, ch);
+#endif
     SDL_GL_SwapWindow(g_win);
 }
 
 static void present_job(void *p) {
     (void)p;
     present_gl();
+#ifdef SDL_PLATFORM_ANDROID
+    perf_hint_frame(PERF_ROLE_RENDER);
+#endif
     g_pq_busy = 0;
 }
 
@@ -526,6 +555,18 @@ static void present(void) {
     if (g_pq_busy) return;
     uint32_t addr, stride, fmt;
     psp_display_get(&addr, &stride, &fmt);
+#ifdef SDL_PLATFORM_ANDROID
+    /* The game has shown nothing new since the last vblank: leave the picture up. Showing it again
+       fills the window's buffer queue, the drawing thread then waits for the GPU before it can
+       start the next frame, and one late frame becomes a second at half speed. Never two in a
+       row, so the overlay and touch controls keep moving. */
+    static uint64_t shown;
+    static int left;
+    const uint64_t flips = psp_display_flips();
+    if (g_ge_mt && flips == shown && !left && !ui_is_open()) { left = 1; n_present_same++; return; }
+    shown = flips;
+    left = 0;
+#endif
     int cw = 0, ch = 0;
     SDL_GetWindowSizeInPixels(g_win, &cw, &ch);
     if (cw <= 0 || ch <= 0) return;
@@ -556,7 +597,10 @@ static void diag_note(uint64_t present_ns) {
             secs, secs > 0 ? (double)(flips - g_diag_flips0) / secs : 0.0,
             secs > 0 ? 100.0 * (double)g_diag_present_ns / 1e9 / secs : 0.0,
             (double)g_diag_present_ns / 1e6 / 600.0);
+    if (n_present_same) fprintf(stderr, "  pictures left up    %llu vblanks with nothing new from the game\n", (unsigned long long)n_present_same);
     gl_ge_report(stderr);
+    psp_ge_thread_report(stderr);
+    audio_report(stderr);
     fflush(stderr);
     g_diag_t0 = now; g_diag_flips0 = flips; g_diag_present_ns = 0;
 }
@@ -566,6 +610,76 @@ static void on_vblank(void) {
     uint8_t ax = 128, ay = 128, rx = 128, ry = 128, tx, ty;
     const uint32_t pad = pad_state(&ax, &ay, &rx, &ry);
     const uint8_t pax = ax, pay = ay;
+#ifdef SDL_PLATFORM_ANDROID
+    {
+        int npads = 0;
+        for (int i = 0; i < MAX_PADS; i++) if (g_pad[i]) npads++;
+        g_touch_shown = g_touch_on && ui_touch_controls_visible(npads);
+        touch_state(&tx, &ty);
+        if (!g_touch_shown) { tx = ty = 128; g_touch_bits = 0; }
+        if (tx != 128 || ty != 128) { ax = tx; ay = ty; }
+        (void)pax; (void)pay;
+        const int toggle = (g_menu_latched & MI_TOGGLE) || g_pad_toggle_edge();
+        g_menu_latched = 0;
+        int fx = g_menu_fx;
+        g_menu_fx = 0;
+        {   /* debug: a file named dump_now in the data folder dumps the next frame's draws */
+            static unsigned dn;
+            if (++dn % 30 == 0) {
+                char dp[1100];
+                snprintf(dp, sizeof dp, "%s/dump_now", g_base);
+                struct stat dst;
+                if (stat(dp, &dst) == 0) {
+                    remove(dp);
+                    snprintf(dp, sizeof dp, "%s/logs/draws.txt", g_base);
+                    extern void psp_gpu_dump_next_frame(const char *path);
+                    psp_gpu_dump_next_frame(dp);
+                }
+                snprintf(dp, sizeof dp, "%s/dump_scene", g_base);
+                if (stat(dp, &dst) == 0) {   /* debug: the geometry of one frame */
+                    remove(dp);
+                    snprintf(dp, sizeof dp, "%s/logs/scene.bin", g_base);
+                    extern void gl_ge_capture_scene(const char *path);
+                    gl_ge_capture_scene(dp);
+                }
+                snprintf(dp, sizeof dp, "%s/dump_ram", g_base);
+                if (stat(dp, &dst) == 0) {   /* debug: the game's memory, to check where cheats write */
+                    remove(dp);
+                    snprintf(dp, sizeof dp, "%s/logs/ram.bin", g_base);
+                    FILE *rf = fopen(dp, "wb");
+                    if (rf) { fwrite(psp_mem.ram, 1, 0x02000000, rf); fclose(rf); }
+                    snprintf(dp, sizeof dp, "%s/logs/vram.bin", g_base);   /* and video memory: textures the game keeps there */
+                    rf = fopen(dp, "wb");
+                    if (rf) { fwrite(psp_mem.vram, 1, 0x00200000, rf); fclose(rf); }
+                }
+                /* debug: a file named reload_tex reloads the HD texture pack (edited/new PNGs, textures.ini) */
+                snprintf(dp, sizeof dp, "%s/reload_tex", g_base);
+                if (stat(dp, &dst) == 0) { remove(dp); extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); }
+            }
+        }
+        const uint32_t game = ui_frame(pad | g_touch_bits, npads, toggle, &fx);
+        menu_apply(fx);
+        if (ui_is_open()) { ax = ay = rx = ry = 128; }
+        if (!g_menu.rs_on) rx = ry = 128;
+        cheats_tick(game);
+        psp_ctrl_set(game, ax, ay);
+        camera_set_stick(rx, ry);
+        {   /* the right stick turns the character only where the field camera is not running */
+            static uint64_t last_calls; static int quiet;
+            const uint64_t calls = camera_input_calls();
+            quiet = calls != last_calls ? 0 : quiet < 1000 ? quiet + 1 : quiet;
+            last_calls = calls;
+            gl_ge_set_turn(quiet >= 20 ? camera_x() : 0.0f, quiet >= 20);
+            static int was = -1;
+            if ((quiet >= 20) != was) { was = quiet >= 20; fprintf(stderr, "turn: the right stick %s\n", was ? "turns the character (no field camera)" : "moves the camera"); }
+        }
+        const uint64_t p0 = SDL_GetTicksNS();
+        present();
+        diag_note(SDL_GetTicksNS() - p0);
+        perf_hint_frame(PERF_ROLE_GAME);
+        return;
+    }
+#endif
     touch_state(&tx, &ty);
     if (tx != 128 || ty != 128) { ax = tx; ay = ty; }
     const uint32_t held = menu_inputs_from_psp(pad, pax, pay) | (g_pad_toggle ? MI_TOGGLE : 0);
@@ -614,6 +728,8 @@ static int pct_step(const char *s) {
     return v < 0 ? 0 : v > VOL_STEPS ? VOL_STEPS : v;
 }
 
+static int g_rscale = RS_NATIVE;   /* render scale: RS_NATIVE, RS_720P or RS_1080P; applied at start */
+
 static int read_ini(int *fps) {
     char path[1100], line[1100];
     snprintf(path, sizeof path, "%s/psp2i.ini", g_base);
@@ -621,7 +737,12 @@ static int read_ini(int *fps) {
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
+#ifdef SDL_PLATFORM_ANDROID
+        if (ui_ini_line(line)) continue;
+#endif
         if (!strncmp(line, "fps=", 4)) *fps = atoi(line + 4) >= 60 ? 60 : 30;
+        else if (!strncmp(line, "render_scale=", 13))
+            g_rscale = !strncmp(line + 13, "1440", 4) ? RS_1440P : !strncmp(line + 13, "1080", 4) ? RS_1080P : !strncmp(line + 13, "720", 3) ? RS_720P : RS_NATIVE;
         else if (!strncmp(line, "touch=", 6)) g_touch_on = strncmp(line + 6, "off", 3) != 0;
         else if (!strncmp(line, "fps_counter=", 12)) g_fps_on = strncmp(line + 12, "off", 3) != 0;
         else if (!strncmp(line, "ge_thread=", 10)) g_ge_thread_ini = strncmp(line + 10, "off", 3) != 0;
@@ -643,6 +764,41 @@ static int read_ini(int *fps) {
 }
 
 static int path_exists(const char *p) { return SDL_GetPathInfo(p, NULL); }
+
+/* The game's system message box (sceUtilityMsgDialog), e.g. "no save data": shown natively.
+   Runs on the game's thread, which waits for the answer as the PSP's dialog would. */
+static int g_save_keys;
+
+static void ms_log_line(const char *line) { fprintf(stderr, "ms: %s\n", line); }
+
+static int msgdialog_show(const char *text_in, int yes_no, int default_no) {
+    char text[1400];
+    snprintf(text, sizeof text, "%s", text_in);
+    if (!g_save_keys && strstr(text_in, "no saved data")) {
+        char dir[1200];
+        snprintf(dir, sizeof dir, "%s/GameData/ms/PSP/SAVEDATA", g_base);
+        if (path_exists(dir))
+            snprintf(text, sizeof text, "%s\n\nSaves copied from PPSSPP or a PSP are encrypted. PSP2i can read them "
+                     "once your keys file is at:\n%s/keys/psp_keys.txt", text_in, g_base);
+    }
+    const SDL_MessageBoxButtonData yn[] = {
+        { default_no ? 0 : SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, PSP_MSGDIALOG_YES, "Yes" },
+        { (default_no ? SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT : 0) | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, PSP_MSGDIALOG_NO, "No" },
+    };
+    const SDL_MessageBoxButtonData ok[] = {
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, PSP_MSGDIALOG_YES, "OK" },
+    };
+    const SDL_MessageBoxData box = {
+        SDL_MESSAGEBOX_INFORMATION, NULL, "Phantasy Star Portable 2 Infinity", text,
+        yes_no ? 2 : 1, yes_no ? yn : ok, NULL
+    };
+    int pressed = 0;
+    if (!SDL_ShowMessageBox(&box, &pressed) || pressed <= 0) {
+        fprintf(stderr, "psp2i: message box failed (%s): \"%s\"\n", SDL_GetError(), text);
+        return default_no ? PSP_MSGDIALOG_NO : PSP_MSGDIALOG_YES;
+    }
+    return pressed;
+}
 
 #ifdef SDL_PLATFORM_ANDROID
 #include <jni.h>
@@ -710,7 +866,7 @@ static void audio_apply(void) {
 static void write_ini(void) {
     static const char *const OURS[] = { "fps=", "fps_counter=", "right_stick=", "rs_speed=", "volume_master=", "volume_music=", "volume_sfx=",
                                         "swap_circle_cross=", "touch_color=", "touch_opacity=", "adhoc_mode=",
-                                        "adhoc_server=", "modern_server=", "nickname=" };
+                                        "adhoc_server=", "modern_server=", "nickname=", "render_scale=" };
     char path[1100], tmp[1110], line[1100];
     snprintf(path, sizeof path, "%s/psp2i.ini", g_base);
     snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -721,6 +877,9 @@ static void write_ini(void) {
         while (fgets(line, sizeof line, in)) {
             int ours = 0;
             for (size_t k = 0; k < sizeof OURS / sizeof OURS[0] && !ours; k++) ours = !strncmp(line, OURS[k], strlen(OURS[k]));
+#ifdef SDL_PLATFORM_ANDROID
+            if (ui_ini_owns(line)) ours = 1;
+#endif
             if (ours || !line[0]) continue;
             fputs(line, out);
             if (line[strlen(line) - 1] != '\n') fputc('\n', out);
@@ -733,6 +892,10 @@ static void write_ini(void) {
             g_menu.vol[VOL_SFX] * 10);
     fprintf(out, "swap_circle_cross=%s\ntouch_color=%s\ntouch_opacity=%d\n", g_menu.swap_oc ? "on" : "off",
             menu_touch_color_name(g_menu.touch_color), g_menu.touch_alpha * 10);
+#ifdef SDL_PLATFORM_ANDROID
+    ui_ini_write(out);
+#endif
+    fprintf(out, "render_scale=%s\n", g_menu.render_scale == RS_1440P ? "1440p" : g_menu.render_scale == RS_1080P ? "1080p" : g_menu.render_scale == RS_720P ? "720p" : "native");
     fclose(out);
     remove(path);
     if (rename(tmp, path) != 0) fprintf(stderr, "menu: cannot replace %s\n", path);
@@ -748,6 +911,10 @@ static void menu_apply(int fx) {
     if (fx & MFX_AUDIO) { audio_apply(); save = 1; }
     if (fx & MFX_SWAP_OC) { g_swap_oc = g_menu.swap_oc; save = 1; }
     if (fx & MFX_TOUCH) save = 1;
+    if (fx & MFX_RENDER_SCALE) {
+        fprintf(stderr, "menu: render scale %s (saved; used from the next start)\n", menu_render_scale_name(g_menu.render_scale));
+        save = 1;
+    }
     if (save) write_ini();
 }
 
@@ -864,8 +1031,44 @@ int main(int argc, char **argv) {
     if (!g_gl) { fprintf(stderr, "psp2i: no OpenGL context: %s\n", SDL_GetError()); fail("This device has no OpenGL ES 3.0."); return 1; }
     SDL_GL_MakeCurrent(g_win, g_gl);
     SDL_GL_SetSwapInterval(0);
-    if (gl_load(gl_get) != 0 || gl_ge_init() != 0) { fail("OpenGL ES 3.0 setup failed; see logs/psp2i_log.txt."); return 1; }
+    gl_ge_set_render_rows(menu_render_scale_rows(g_rscale));
+    fprintf(stderr, "gl: render scale %s (%d rows)\n", menu_render_scale_name(g_rscale), menu_render_scale_rows(g_rscale));
 #ifdef SDL_PLATFORM_ANDROID
+    mods_init(g_base);
+    gl_ge_set_gpu_vertex(ui_gpu_vertex());
+    {   /* HD texture pack (PPSSPP format): the game folder first, then PPSSPP's own folders */
+        char d[1200];
+        const char *const tries[] = { "%s/TEXTURES/NPJH50332", "%s/textures", NULL };
+        int ok = 0;
+        for (int i = 0; tries[i] && !ok; i++) { snprintf(d, sizeof d, tries[i], g_base); ok = texpack_open(d) > 0; }
+        const char *const abs[] = { "/storage/emulated/0/Emu/PSP/PSP/TEXTURES/NPJH50332", "/storage/emulated/0/PSP/TEXTURES/NPJH50332",
+                                    "/storage/emulated/0/PSP/TEXTURES/ULJM05732", NULL };
+        for (int i = 0; abs[i] && !ok; i++) if ((ok = texpack_open(abs[i]) > 0)) snprintf(d, sizeof d, "%s", abs[i]);
+        if (!ok) { texpack_reload(); fprintf(stderr, "texpack: no HD texture pack found\n"); snprintf(d, sizeof d, "%s/TEXTURES/NPJH50332", g_base); }
+        texpack_set_dump(ui_texture_dump(), d);
+        texpack_set_hdui(ui_hd_ui());
+        font_hd_set(ui_hd_ui());
+        { char fp[1100]; snprintf(fp, sizeof fp, "%s/fonts/ui.ttf", g_base); font_hd_set_font(fp); } font_hd_init();   /* dumps go next to the pack, in new/ */
+        snprintf(d, sizeof d, "%s/movies", g_base);
+        movie_hd_init(d);
+        gl_ge_set_movie_source(movie_hd_frame, movie_hd_release);
+        psp_mpeg_set_csc_hook(movie_hd_csc);
+    }
+#endif
+    if (gl_load(gl_get) != 0 || gl_ge_init() != 0) { fail("OpenGL ES 3.0 setup failed; see logs/psp2i_log.txt."); return 1; }
+
+    char root[1100];
+    snprintf(root, sizeof root, "%s/GameData", g_base);
+    if (psp_mem_init() != 0) { fail("Out of memory."); return 1; }
+    psp_cpu_reset();
+    size_t elf_len = 0;
+    uint8_t *elf = find_game(root, &elf_len);
+    if (!elf) return 1;
+#ifdef SDL_PLATFORM_ANDROID
+    /* Start the GE thread only after the setup pickers: while a picker is open the main
+       thread is blocked in Java and cannot hand the context to the new window surface. */
+    SDL_PumpEvents();
+    SDL_GL_MakeCurrent(g_win, g_gl);
     if (g_ge_thread_ini) {
         SDL_GL_MakeCurrent(g_win, NULL);
         if (psp_ge_thread_start(ge_thread_init) == 0) {
@@ -878,14 +1081,6 @@ int main(int argc, char **argv) {
         }
     } else fprintf(stderr, "gl: GE thread off (psp2i.ini ge_thread=off)\n");
 #endif
-
-    char root[1100];
-    snprintf(root, sizeof root, "%s/GameData", g_base);
-    if (psp_mem_init() != 0) { fail("Out of memory."); return 1; }
-    psp_cpu_reset();
-    size_t elf_len = 0;
-    uint8_t *elf = find_game(root, &elf_len);
-    if (!elf) return 1;
 #ifdef PSP2I_NO_GAME_CODE
     fail("The game files are set up and usable.\n\nThis build has no game code, though: generate port/gen "
          "from your own EBOOT.BIN and build the app yourself (see port/android/README.md).");
@@ -895,12 +1090,34 @@ int main(int argc, char **argv) {
     if (load_elf_buf(elf, elf_len, &mi) != 0) { fail("The EBOOT could not be loaded (see logs/psp2i_log.txt)."); return 1; }
     fprintf(stderr, "module '%s': entry 0x%08X, gp 0x%08X\n", mi.name, mi.entry, mi.gp);
 
+#ifdef SDL_PLATFORM_ANDROID
+    cheats_init(g_base);
+    mods_load_codes();
+#endif
     psp_hle_init();
     psp_io_set_root(root);
     psp_sysmem_set_heap(mi.load_hi, USER_PARTITION_TOP);
     psp_recomp_register();
+    psp_msgdialog_set_handler(msgdialog_show);
+    psp_io_set_ms_log(ms_log_line);
     psp_audio_set_sink(audio_sink);
     atrac_at3_init(SDL_GetBasePath());
+    {
+        /* Same as the Windows build: the user's own keys/psp_keys.txt (sd1..sd6, kirk keys)
+           lets saves be read and written encrypted, e.g. saves copied from PPSSPP or a PSP. */
+        char kpath[1200], err[256];
+        snprintf(kpath, sizeof kpath, "%s/keys/psp_keys.txt", g_base);
+        if (!path_exists(kpath)) {
+            fprintf(stderr, "savedata: no keys/psp_keys.txt -- encrypted saves (PPSSPP, PSP) cannot be read; "
+                            "saves are written unencrypted\n");
+        } else if (psp_chnnlsv_load_key_file(kpath, err, sizeof err) != 0) {
+            fprintf(stderr, "savedata: %s -- saves are written unencrypted\n", err);
+        } else {
+            psp_savedata_set_crypto(psp_savedata_chnnlsv());
+            g_save_keys = 1;
+            fprintf(stderr, "savedata: keys loaded; saves are read and written encrypted\n");
+        }
+    }
 #ifdef PSP2I_LIBAV
     if (h264_libav_init() != 0) fprintf(stderr, "video: FFmpeg H.264 unavailable; movies will be black\n");
 #endif
@@ -913,13 +1130,17 @@ int main(int argc, char **argv) {
     {
         static const int HIDE[] = { MENU_RESOLUTION, MENU_RENDERER, MENU_ATTENUATION, MENU_FONT, MENU_TESTS, MENU_QUIT, MENU_RESTART, MENU_UI_SCALE,
                                     MENU_EXTRACT_MODELS, MENU_LOAD_MODELS, MENU_DEADZONE, MENU_MOUSE_CAM, MENU_KEYS,
-                                    MENU_DRAW_DIST, MENU_VERTEX_WORK, MENU_RENDER_SCALE };
+                                    MENU_DRAW_DIST, MENU_VERTEX_WORK };
         menu_hide_none(&g_menu);
         for (size_t i = 0; i < sizeof HIDE / sizeof HIDE[0]; i++) menu_hide(&g_menu, HIDE[i]);
     }
 #ifndef SDL_PLATFORM_ANDROID
     menu_hide(&g_menu, MENU_TOUCH_COLOR);
     menu_hide(&g_menu, MENU_TOUCH_ALPHA);
+#endif
+    g_menu.render_scale = g_menu.render_scale_now = g_rscale;
+#ifdef SDL_PLATFORM_ANDROID
+    ui_init(&g_menu);
 #endif
     menu_set_rs_speed(&g_menu, g_rs_speed);
     g_menu.rs_on = g_rs_on;

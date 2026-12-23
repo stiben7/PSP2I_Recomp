@@ -24,7 +24,8 @@ if(EXISTS ${PORT}/gen/recomp_funcs.c)
     if(NOT split_rc EQUAL 0)
         message(FATAL_ERROR "split_gen.py could not split port/gen/recomp_funcs.c")
     endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PORT}/gen/recomp_funcs.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PORT}/gen/recomp_funcs.c
+                 ${CMAKE_CURRENT_SOURCE_DIR}/split_gen.py ${CMAKE_CURRENT_SOURCE_DIR}/cheat_funcs.txt ${PORT}/fixes.txt ${PORT}/switches.txt)
     file(GLOB GEN_PARTS ${SPLIT_DIR}/recomp_part_*.c)
     set(GAME_SOURCES ${GEN_PARTS} ${PORT}/gen/recomp_imports.c)
     set_source_files_properties(${GEN_PARTS} PROPERTIES COMPILE_OPTIONS "-O2;-g0")
@@ -44,11 +45,22 @@ add_library(main SHARED
     ${PORT}/host/camera.c
     ${PORT}/host/framerate.c
     ${PORT}/host/menu.c
+    ${PORT}/host/ui_android.c
+    ${PORT}/host/perf_android.c
+    ${PORT}/host/texpack.c
+    ${PORT}/host/cheats.c
+    ${PORT}/host/mods.c
+    ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c
+    ${PORT}/host/movie_hd.c
+    ${PORT}/host/font_hd.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})
-target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split)
+target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split
+                           ${PSPRECOMP_DIR}/tools/allegrexrecomp)
 target_compile_definitions(main PRIVATE PSP2I_GLES)
 if(NOT HAVE_GAME_CODE)
     target_compile_definitions(main PRIVATE PSP2I_NO_GAME_CODE)
 endif()
+# calls inside the library go straight to the function instead of through its import table
+target_link_options(main PRIVATE -Wl,-Bsymbolic)
 target_link_libraries(main PRIVATE psprecomp SDL3::SDL3 android log m dl mediandk)

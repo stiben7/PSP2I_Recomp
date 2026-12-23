@@ -34,6 +34,7 @@ set_source_files_properties(${GEN_PARTS} PROPERTIES COMPILE_OPTIONS "-O1;-g0")
 add_executable(psp2i
     ${PORT}/host/sdl_main.c
     ${PORT}/host/gl_ge.c
+    ${PORT}/host/texpack.c
     ${PORT}/host/gl_load.c
     ${PORT}/host/atrac_at3.c
     ${PORT}/host/camera.c

@@ -154,6 +154,10 @@ typedef struct __GLsync *GLsync;
     X(void, glGenSamplers, (GLsizei, GLuint *)) \
     X(void, glBindSampler, (GLuint, GLuint)) \
     X(void, glSamplerParameteri, (GLuint, GLenum, GLint)) \
+    X(void, glSamplerParameterf, (GLuint, GLenum, GLfloat)) \
+    X(void, glDeleteSamplers, (GLsizei, const GLuint *)) \
+    X(void, glGetFloatv, (GLenum, GLfloat *)) \
+    X(void, glUniform2f, (GLint, GLfloat, GLfloat)) \
     X(void, glGenFramebuffers, (GLsizei, GLuint *)) \
     X(void, glDeleteFramebuffers, (GLsizei, const GLuint *)) \
     X(void, glBindFramebuffer, (GLenum, GLuint)) \
@@ -212,7 +216,9 @@ typedef struct __GLsync *GLsync;
 
 #define GL_FUNCS_OPT(X)     X(void, glTexBuffer, (GLenum, GLenum, GLuint))     X(void, glUniform4fv, (GLint, GLsizei, const GLfloat *))     X(void, glUniform4iv, (GLint, GLsizei, const GLint *))     X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *))     X(void, glCullFace, (GLenum))     X(void, glFrontFace, (GLenum)) \
     X(void, glGenQueries, (GLsizei, GLuint *)) X(void, glBeginQuery, (GLenum, GLuint)) X(void, glEndQuery, (GLenum)) \
-    X(void, glGetQueryObjectiv, (GLuint, GLenum, GLint *)) X(void, glGetQueryObjectui64v, (GLuint, GLenum, GLuint64 *))
+    X(void, glGetQueryObjectiv, (GLuint, GLenum, GLint *)) X(void, glGetQueryObjectui64v, (GLuint, GLenum, GLuint64 *)) \
+    X(void, glBufferStorageEXT, (GLenum, GLsizeiptr, const void *, GLbitfield)) \
+    X(void, glGenerateMipmap, (GLenum)) X(void, glInvalidateFramebuffer, (GLenum, GLsizei, const GLenum *))
 
 #define GL_DECLARE(ret, name, args) typedef ret (GLAPIENTRY *PFN_##name) args; extern PFN_##name p_##name;
 GL_FUNCS(GL_DECLARE)
@@ -248,6 +254,10 @@ GL_FUNCS_OPT(GL_DECLARE)
 #define glGenSamplers p_glGenSamplers
 #define glBindSampler p_glBindSampler
 #define glSamplerParameteri p_glSamplerParameteri
+#define glSamplerParameterf p_glSamplerParameterf
+#define glDeleteSamplers p_glDeleteSamplers
+#define glGetFloatv p_glGetFloatv
+#define glUniform2f p_glUniform2f
 #define glGenFramebuffers p_glGenFramebuffers
 #define glDeleteFramebuffers p_glDeleteFramebuffers
 #define glBindFramebuffer p_glBindFramebuffer
@@ -292,12 +302,21 @@ GL_FUNCS_OPT(GL_DECLARE)
 #define glClientWaitSync p_glClientWaitSync
 #define glDeleteSync p_glDeleteSync
 #define glTexBuffer p_glTexBuffer
+#define glBufferStorageEXT p_glBufferStorageEXT
+#define glGenerateMipmap p_glGenerateMipmap
+#ifndef GL_LINEAR_MIPMAP_LINEAR
+#define GL_LINEAR_MIPMAP_LINEAR 0x2703
+#endif
+#ifndef GL_TEXTURE_MAX_LEVEL
+#define GL_TEXTURE_MAX_LEVEL 0x813D
+#endif
 #define glGenQueries p_glGenQueries
 #define glBeginQuery p_glBeginQuery
 #define glEndQuery p_glEndQuery
 #define glGetQueryObjectiv p_glGetQueryObjectiv
 #define glGetQueryObjectui64v p_glGetQueryObjectui64v
 #define glUniform4fv p_glUniform4fv
+#define glInvalidateFramebuffer p_glInvalidateFramebuffer
 #define glUniform4iv p_glUniform4iv
 #define glDrawElements p_glDrawElements
 #define glCullFace p_glCullFace
