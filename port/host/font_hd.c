@@ -160,13 +160,15 @@ static const stbtt_fontinfo *host_pick(uint32_t code, int *gi, float *sc) {
 /* The game draws each letter into its own cell (20 px wide) and cuts off whatever does not fit. A few wide
    symbols of the player's font do not fit (Michroma's % is ~21 px): those are narrowed just enough, so the
    whole symbol shows and its sharp copy can be learned. Returns the horizontal factor (1 = as the font). */
-static int g_cell_w = 20;
+/* The real cell width and where the pen sits in it are learned from the game's own draws (on_glyph): the
+   20 px guess left the % of the weapon pages cut on its right ("90%c"). */
+static volatile int g_cell_w = 20, g_pen_x = 0;
 static float narrow_k(const stbtt_fontinfo *fi, int gi, float sc) {
     float k = 1.0f;
     for (int i = 0; i < 8; i++) {
         int x0, y0, x1, y1;
         stbtt_GetGlyphBitmapBox(fi, gi, sc * k, sc, &x0, &y0, &x1, &y1);
-        const int room = g_cell_w - (x0 > 0 ? x0 : 0), w = x1 - x0;
+        const int room = g_cell_w - g_pen_x - (x0 > 0 ? x0 : 0) - 3, w = x1 - x0;   /* the game shows ~18 of the 20 */
         if (w <= room || w <= 0 || room <= 2) return k;
         k *= ((float)room - 0.6f) / (float)w;
     }
@@ -239,6 +241,17 @@ static void learn(uint64_t hash, int w, int h, const uint8_t *lv, int pw, int ix
 
 static void on_glyph(uint32_t buf, uint32_t bpl, int fmt, int bw, int bh, int x0, int y0, uint32_t code, const psp_pgf_glyph *pg) {
     if (pg->w <= 0 || pg->h <= 0 || pg->w > 128 || pg->h > 128) return;   /* learned while HD is off too */
+    {   /* learn the cell: the smallest width seen and the pen's place in it (x0 = pen + left) */
+        static int logged;
+        const int pen = x0 - pg->left;
+        if (bw >= 16 && bw < g_cell_w) g_cell_w = bw;   /* never squeeze ordinary letters */
+        if (pen > g_pen_x && pen < 16) g_pen_x = pen;
+        if (code == '%' && logged < 4) {
+            logged++;
+            fprintf(stderr, "font: %% drawn in a %dx%d cell at x %d (left %d, width %d): %s\n", bw, bh, x0, pg->left, pg->w,
+                    x0 + pg->w > bw ? "CUT" : "whole");
+        }
+    }
     load_fonts();
     /* only the part inside the cell was drawn: read that part (a letter cut by the cell used to be skipped
        and stayed low-res) */
