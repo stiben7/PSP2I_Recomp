@@ -7,6 +7,7 @@
 
    Threads: ui_frame and ui_touch run on the game thread (input, settings); ui_draw runs on the
    render thread and only reads that state. GL is touched in ui_draw alone. */
+#include "compose.h"
 #include "ui_android.h"
 #include "texpack.h"
 #include "movie_hd.h"
@@ -51,9 +52,11 @@ static struct {
     int dump, hdui;                   /* dump new textures; HD UI (menus, icons, text) */
     int shadows;                      /* 0 off (the game's round ones), 1 low, 2 high */
     int char_light;                   /* 0 off, 1 soft, 2 full */
+    int refl;                         /* reflections: 0 off, 1 low, 2 medium, 3 high */
     int glow;                         /* strength in percent, 0 off */
     int sh_obj, sh_con, ao;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
+    int models;                       /* character models: 0 simple (the game), 1 detailed (the salon's) */
 } C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1 };
 
 static menu_state *M;
@@ -64,6 +67,7 @@ static const int ANISO_V[] = { 1, 2, 4, 8, 16 };
 static const char *const ANISO_N[] = { "Off", "2x", "4x", "8x", "16x" };
 static const char *const TEXF_N[] = { "Game", "Smooth", "Sharp" };
 static const char *const DRAWD_N[] = { "Normal", "Far" };
+static const char *const MODELS_N[] = { "Simple", "Detailed" };
 static const char *const SCALE_N[] = { "Native (272p)", "720p", "1080p", "1440p" };
 static const char *const FPS_N[] = { "30", "60" };
 static const char *const STEP_N[] = { "Adaptive", "Fixed" };
@@ -85,12 +89,14 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "shadows"))) C.shadows = !strncmp(v, "high", 4) ? 3 : !strncmp(v, "medium", 6) ? 2 : !strncmp(v, "low", 3) ? 1 : 0;
     else if ((v = val(l, "object_shadows"))) C.sh_obj = !strncmp(v, "on", 2);
     else if ((v = val(l, "character_lighting"))) C.char_light = !strncmp(v, "full", 4) ? 2 : !strncmp(v, "soft", 4) ? 1 : 0;
+    else if ((v = val(l, "reflections"))) C.refl = !strncmp(v, "high", 4) ? 3 : !strncmp(v, "medium", 6) ? 2 : !strncmp(v, "low", 3) ? 1 : 0;
     else if ((v = val(l, "contact_shadows"))) C.sh_con = !strncmp(v, "on", 2);
     else if ((v = val(l, "ambient_occlusion"))) C.ao = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "low", 3) ? 1 : 0;
     else if ((v = val(l, "glow"))) C.glow = atoi(v);
     else if ((v = val(l, "anisotropy"))) C.aniso = atoi(v) < 1 ? 1 : atoi(v);
     else if ((v = val(l, "texture_filter"))) C.texf = !strncmp(v, "smooth", 6) ? 1 : !strncmp(v, "sharp", 5) ? 2 : 0;
     else if ((v = val(l, "draw_distance"))) C.drawd = !strncmp(v, "far", 3);
+    else if ((v = val(l, "character_models"))) { C.models = !strncmp(v, "detailed", 8); g_char_models_detailed = C.models; }
     else if ((v = val(l, "frame_step"))) C.step_fixed = strncmp(v, "adaptive", 8) != 0;
     else if ((v = val(l, "ui_theme"))) C.theme = !strncmp(v, "classic", 7);
     else if ((v = val(l, "gpu_vertex"))) C.gpuv = strncmp(v, "off", 3) != 0;
@@ -114,7 +120,7 @@ int ui_ini_line(const char *l) {
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "contact_shadows=", "ambient_occlusion=", "glow=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "ambient_occlusion=", "glow=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "game_font=", "hd_movies=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=" };
@@ -133,9 +139,11 @@ void ui_ini_write(FILE *f) {
             C.drawd ? "far" : "normal", C.step_fixed ? "fixed" : "adaptive", C.pin ? "on" : "off");
     fprintf(f, "shadows=%s\n", C.shadows == 3 ? "high" : C.shadows == 2 ? "medium" : C.shadows ? "low" : "off");
     fprintf(f, "character_lighting=%s\n", C.char_light == 2 ? "full" : C.char_light ? "soft" : "off");
+    fprintf(f, "reflections=%s\n", C.refl == 3 ? "high" : C.refl == 2 ? "medium" : C.refl ? "low" : "off");
     fprintf(f, "object_shadows=%s\ncontact_shadows=%s\nambient_occlusion=%s\n", C.sh_obj ? "on" : "off", C.sh_con ? "on" : "off",
             C.ao == 2 ? "high" : C.ao ? "low" : "off");
     fprintf(f, "glow=%d\n", C.glow);
+    fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
     fprintf(f, "gpu_vertex=%s\nui_theme=%s\ntexture_dump=%s\nhd_ui=%s\n", C.gpuv ? "on" : "off", C.theme ? "classic" : "infinity", C.dump ? "on" : "off", C.hdui ? "on" : "off");
     fprintf(f, "hd_movies=%s\n", C.movies_hd ? "on" : "off");
     fprintf(f, "overlay=%s\noverlay_size=%d\noverlay_opacity=%d\noverlay_pos=%.4f,%.4f\n",
@@ -160,6 +168,7 @@ void ui_apply_all(void) {
     gl_ge_set_fxaa(C.aa);
     gl_ge_set_shadows(C.shadows);
     gl_ge_set_char_light(C.char_light);
+    gl_ge_set_reflections(C.refl);
     gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao);
     C.glow = clampi(C.glow, 0, 100);
     gl_ge_set_glow(C.glow);
@@ -185,10 +194,10 @@ enum { T_GRAPHICS, T_PERF, T_CONTROLS, T_UI, T_AUDIO, T_CHEATS, T_MODS, T_N };
 static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "INTERFACE", "AUDIO", "CHEATS", "MODS" };
 
 enum { K_CHOICE, K_SLIDER, K_ACTION };
-enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
+enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_REFL, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX };
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -200,10 +209,12 @@ static const item TAB0[] = {
     { I_SH_CON, K_CHOICE, "Contact shadows", "Small shadows where things touch. Needs Real shadows", 0, 0, 0 },
     { I_AO, K_CHOICE, "Ambient occlusion", "Softly darkens corners and creases", 0, 0, 0 },
     { I_CHAR, K_CHOICE, "Character lighting", "Full adds shadows on the characters themselves", 0, 0, 0 },
+    { I_REFL, K_CHOICE, "Reflections", "Shine on metal, armour and shells. Needs Character lighting", 0, 0, 0 },
     { I_GLOW, K_SLIDER, "Glow", "Light around blades, spells and lamps. Higher is stronger", 0, 100, 5 },
     { I_ANISO, K_CHOICE, "Anisotropic filtering", "Sharper ground and walls at an angle", 0, 0, 0 },
     { I_TEXF, K_CHOICE, "Texture filtering", "Game: as the PSP draws it", 0, 0, 0 },
     { I_DRAWD, K_CHOICE, "Draw distance", "Far keeps distant scenery and enemies drawn", 0, 0, 0 },
+    { I_MODELS, K_CHOICE, "Character models", "Detailed: the salon's full heads and bodies everywhere. Applies the next time the game starts", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
     { I_MOVIE, K_CHOICE, "HD movies", "Upscaled cutscenes from the movies folder. Off: the original movies", 0, 0, 0 },
     { I_DUMP, K_CHOICE, "Dump new textures", "Saves textures the HD pack lacks to TEXTURES/NPJH50332/new", 0, 0, 0 },
@@ -239,7 +250,7 @@ static const item TAB3[] = {
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
 };
 static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, NULL, NULL };
-static const int TAB_LEN[T_N] = { 14, 4, 7, 7, 3, 0, 0 };
+static const int TAB_LEN[T_N] = { 15, 4, 7, 7, 3, 0, 0 };
 
 static int choice_count(int id) {
     switch (id) {
@@ -247,6 +258,7 @@ static int choice_count(int id) {
     case I_AA: return 2;
     case I_SHADOW: return 4;
     case I_AO: case I_CHAR: return 3;
+    case I_REFL: return 4;
     case I_ANISO: return 5;
     case I_TEXF: return 3;
     case I_FPS: return 2;
@@ -267,10 +279,12 @@ static int get_val(int id) {
     case I_SH_CON: return C.sh_con;
     case I_AO: return C.ao;
     case I_CHAR: return C.char_light;
+    case I_REFL: return C.refl;
     case I_GLOW: return C.glow;
     case I_ANISO: return idx_of(ANISO_V, 5, C.aniso);
     case I_TEXF: return C.texf;
     case I_DRAWD: return C.drawd;
+    case I_MODELS: return C.models;
     case I_DUMP: return C.dump;
     case I_HDUI: return C.hdui;
     case I_MOVIE: return C.movies_hd;
@@ -309,11 +323,13 @@ static void set_val(int id, int v) {
     case I_SH_OBJ: C.sh_obj = v != 0; gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
     case I_SH_CON: C.sh_con = v != 0; gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
     case I_CHAR: C.char_light = clampi(v, 0, 2); gl_ge_set_char_light(C.char_light); break;
+    case I_REFL: C.refl = clampi(v, 0, 3); gl_ge_set_reflections(C.refl); break;
     case I_AO: C.ao = clampi(v, 0, 2); gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
     case I_GLOW: C.glow = clampi(v, 0, 100); gl_ge_set_glow(C.glow); break;
     case I_ANISO: C.aniso = ANISO_V[clampi(v, 0, 4)]; gl_ge_set_aniso(C.aniso); break;
     case I_TEXF: C.texf = clampi(v, 0, 2); gl_ge_set_tex_filter(C.texf); break;
     case I_DRAWD: C.drawd = v != 0; break;
+    case I_MODELS: C.models = v != 0; g_char_models_detailed = C.models; break;
     case I_DUMP: C.dump = v != 0; texpack_set_dump(C.dump, NULL); break;
     case I_MOVIE: C.movies_hd = v != 0; movie_hd_set(C.movies_hd); break;
     case I_HDUI: C.hdui = v != 0; texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed(); break;
@@ -349,12 +365,14 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_SCALE: snprintf(b, n, "%s", SCALE_N[clampi(v, 0, 3)]); return;
     case I_AA: snprintf(b, n, "%s", AA_N[v]); return;
     case I_CHAR: snprintf(b, n, "%s", C.char_light == 2 ? "Full" : C.char_light ? "Soft" : "Off"); return;
+    case I_REFL: snprintf(b, n, "%s", v == 3 ? "High" : v == 2 ? "Medium" : v ? "Low" : "Off"); return;
     case I_SHADOW: snprintf(b, n, "%s", v == 2 ? "Medium" : SHADOW_N[v > 2 ? 2 : v == 1]); return;
     case I_AO: snprintf(b, n, "%s", SHADOW_N[clampi(v, 0, 2)]); return;
     case I_GLOW: if (v) snprintf(b, n, "%d%%", v); else snprintf(b, n, "Off"); return;
     case I_ANISO: snprintf(b, n, "%s", ANISO_N[v]); return;
     case I_TEXF: snprintf(b, n, "%s", TEXF_N[v]); return;
     case I_DRAWD: snprintf(b, n, "%s", DRAWD_N[v]); return;
+    case I_MODELS: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_FPS: snprintf(b, n, "%s FPS", FPS_N[v]); return;
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;

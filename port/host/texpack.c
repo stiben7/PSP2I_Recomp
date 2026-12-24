@@ -82,7 +82,9 @@ static int path_index(const char *p) {
    rows hold whatever follows them in memory (the 64x96 costume textures). */
 static uint16_t g_rows[8];
 static int g_nrows;
+static unsigned g_keygen;   /* bumped when keys change: the any-palette table is rebuilt */
 static void key_add(uint64_t k, int path, int layer) {
+    g_keygen++;
     if ((k >> 56) == 0x52) {
         const uint16_t r = (uint16_t)((k >> 32) & 0xFFF);
         int have = 0;
@@ -260,6 +262,7 @@ int texpack_open(const char *dir) {
    Path indices stay the same; newly listed images are appended. Call on the thread that looks textures up. */
 int texpack_reload(void) {
     memset(g_slot, 0, sizeof g_slot);
+    g_keygen++;
     g_nrows = 0;
     g_nkey = g_nkey_hdui = 0;
     if (!g_dir[0]) { open_mods(); return g_nkey; }
@@ -288,9 +291,44 @@ static uint32_t data_hash(const psp_tex_raw *t) {
     return r;
 }
 
+/* for compose.c: a key straight from the table, and the pack's data hash */
+int texpack_find_key(uint64_t k) { return g_nkey ? key_find(k) : -1; }
+uint32_t texpack_hash_data(const void *p, size_t n) { return g_xxh32_data ? XXH32(p, n, 0xBACD7814u) : (uint32_t)XXH64(p, n, 0xBACD7814u); }
+
 uint32_t texpack_last_data = 0;   /* data hash of the last texture looked up (screens are told apart by it) */
+/* Any-palette fallback: CLUT8 pictures in the pack are keyed to the palette they were dumped with. The game
+   recolours character sheets (skin tone, dyes), so the same data comes back with another palette and the
+   picture is missed. This table finds a picture by its data hash alone; gl_ge.c then turns it into an
+   index map of the live texture and paints it with the live palette. */
+#define AP_SLOTS 32768
+static struct { uint32_t h; int path; } g_ap[AP_SLOTS];
+static unsigned g_ap_gen = ~0u;
+int texpack_last_repal;
+static int anypal_find(uint32_t h) {
+    if (g_ap_gen != g_keygen) {
+        memset(g_ap, 0, sizeof g_ap);
+        for (uint32_t i = 0; i < TP_SLOTS; i++) {
+            if (!g_slot[i].path || !(g_slot[i].key >> 32) || (g_slot[i].key >> 56) == 0x52) continue;
+            if (g_slot[i].layer == 1 && !g_hdui) continue;
+            const char *pp = g_path[g_slot[i].path - 1];
+            const size_t n = strlen(pp);
+            if (n > 8 && !strcmp(pp + n - 8, ".idx.png")) continue;
+            const uint32_t dh = (uint32_t)g_slot[i].key;
+            uint32_t s = (dh * 2654435761u) & (AP_SLOTS - 1);
+            int dup = 0;
+            while (g_ap[s].path) { if (g_ap[s].h == dh) { dup = 1; break; } s = (s + 1) & (AP_SLOTS - 1); }
+            if (!dup) { g_ap[s].h = dh; g_ap[s].path = g_slot[i].path; }
+        }
+        g_ap_gen = g_keygen;
+    }
+    for (uint32_t s = (h * 2654435761u) & (AP_SLOTS - 1); g_ap[s].path; s = (s + 1) & (AP_SLOTS - 1))
+        if (g_ap[s].h == h) return g_ap[s].path - 1;
+    return -1;
+}
+
 int texpack_find_current(void) {
     g_miss_valid = 0;
+    texpack_last_repal = 0;
     if (!g_nkey && !g_dump) return -1;
     psp_tex_raw t;
     if (!psp_gpu_tex_raw(&t) || !t.w || !t.h) return -1;
@@ -345,6 +383,15 @@ int texpack_find_current(void) {
                 return r;
             }
         }
+    if (t.psm == 5 && t.bufw <= t.w) {
+        const int r = anypal_find((uint32_t)h);
+        if (r >= 0) {
+            texpack_last_repal = 1;
+            static int nlog;
+            if (nlog++ < 16) fprintf(stderr, "texpack: %08x in another palette -> %s (repainted)\n", (uint32_t)h, g_path[r]);
+            return r;
+        }
+    }
     g_misses++;
     g_miss_valid = 1;
     if (!g_dump) {   /* debug: what was hashed, to compare against the pack offline */

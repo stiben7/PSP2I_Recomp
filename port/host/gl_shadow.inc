@@ -68,6 +68,8 @@ static uint64_t n_sh_frames, n_sh_casts, n_sh_hidden, n_sh_far, n_sh_late, n_sh_
 
 void gl_ge_set_shadows(int mode) { g_sh_mode = mode < 0 || mode > 3 ? 0 : mode; }
 void gl_ge_set_char_light(int mode) { g_sh_char = mode < 0 || mode > 2 ? 0 : mode; }
+static volatile int g_refl;            /* reflections: 0 off, 1 low, 2 medium, 3 high; only where the character light is */
+void gl_ge_set_reflections(int mode) { g_refl = mode < 0 || mode > 3 ? 0 : mode; }
 void gl_ge_set_shadow_extras(int objects, int contact, int ao) {
     g_sh_obj = objects != 0; g_sh_con = contact != 0; g_sh_ao = ao < 0 || ao > 2 ? 0 : ao;
 }
@@ -1485,6 +1487,14 @@ static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o) {
     const int on = g_sh_char && (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_LIT) && st->tex && st->ztest && st->zwrite && !st->clear &&
                    !(st->blend && (st->bsrc != 2 || st->bdst != 3 || st->beq != 0));
     o[3] = !on ? 0.0f : g_sh_char == 2 ? 1.0f : 0.6f;
+}
+
+/* xyz the world's up, w how strong the reflections: for the draw about to be sent, lit like a character */
+static void sh_reflect(const GLint *li, const float *cl, float *o) {
+    static const float K[4] = { 0.0f, 0.55f, 0.78f, 1.0f };   /* off, low, medium, high */
+    (void)li;
+    memcpy(o, g_sh_up, 12);
+    o[3] = cl[3] > 0.0f && g_refl ? K[g_refl] : 0.0f;
 }
 
 /* Draw the shadows of the frame so far into t. u: the decal's transform, shared by the whole scene. */

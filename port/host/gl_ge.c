@@ -4,6 +4,7 @@
 #include "gl_load.h"
 #include "gl_ge.h"
 #include "texpack.h"
+#include "compose.h"
 #include "font_hd.h"
 
 #include <stdio.h>
@@ -448,7 +449,7 @@ GLSL_HEADER
 "  return min(rgb8(to) * (mc / mf), vec3(1.0));\n"
 "}\n"
 "uniform sampler2D T;\n"
-"uniform vec4 CL;\n"
+"uniform vec4 CL; uniform vec4 RF;\n"
 "in vec2 v_uv; in vec4 v_c; in float v_f; in vec3 v_n; in vec3 v_p; out vec4 o_c;\n"
 "void main() {\n"
 "  vec4 c = v_c;\n"
@@ -477,6 +478,16 @@ GLSL_HEADER
 "    float rim = pow(1.0 - ne, 3.5) * smoothstep(-0.35, 0.6, nl) * 0.42;\n"
 "    float shine = pow(max(dot(n, normalize(CL.xyz + e)), 0.0), 36.0) * 0.12;\n"
 "    vec3 b = c.rgb * key + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
+/* optional reflections: hard, grey surfaces (metal, armour, shells) mirror a bright sky and a dark ground */
+"    if (RF.w > 0.0) {\n"
+"      float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);\n"
+"      float metal = (1.0 - smoothstep(0.10, 0.30, mx - mn)) * smoothstep(0.15, 0.45, mx) * (1.0 - smoothstep(0.82, 0.97, mx));\n"
+"      vec3 r = reflect(-e, n);\n"
+"      vec3 env = mix(vec3(0.35), vec3(1.25), smoothstep(-0.30, 0.70, dot(r, RF.xyz)));\n"
+"      float fres = 0.30 + 0.70 * pow(1.0 - ne, 3.0);\n"
+"      float spec = pow(max(dot(r, CL.xyz), 0.0), 80.0);\n"
+"      b = mix(b, b * env, metal * fres * RF.w) + spec * RF.w * (0.10 + 0.45 * metal) * (c.rgb + 0.35);\n"
+"    }\n"
 "    c.rgb = clamp(mix(c.rgb, b, CL.w), 0.0, 1.0);\n"
 "  }\n"
 "  if (misc.y != 0u) c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n"
@@ -1155,6 +1166,168 @@ static GLuint idx_gl(int ent) {
     return t;
 }
 
+typedef struct {   /* as in texpack.c (psprecomp gpu.c fills it) */
+    const uint8_t *data;  uint32_t w, h, bufw, bpp_bits, dim, psm;
+    const uint8_t *clut;  uint32_t clut_load, clut_max, clut_base_bytes, cmode;
+} psp_tex_raw;
+extern int psp_gpu_tex_raw(psp_tex_raw *o);
+
+/* Any-palette fallback (texpack_last_repal): a CLUT8 picture from the pack, dumped with another palette.
+   It becomes an index map of the live texture: each HD pixel takes the nearest colour among the indices
+   around it in the native texture, compared with the colour that index had in the picture. The map is kept
+   per (picture, texture data); painting it with the live palette is cached per palette like idx_gl. */
+#define RP_MAPS 24
+static struct { int ent; uint32_t data; int w, h; uint8_t *ix; uint64_t use; } g_rpm[RP_MAPS];
+#define RP_TEX 48
+static struct { int ent; uint32_t data; uint64_t pal; GLuint tex; uint64_t use; } g_rpt[RP_TEX];
+static uint64_t g_rp_clock;
+static void repal_drop_all(void) {
+    for (int i = 0; i < RP_TEX; i++) if (g_rpt[i].tex) { fx_forget(g_rpt[i].tex); glDeleteTextures(1, &g_rpt[i].tex); g_rpt[i].tex = 0; }
+    for (int i = 0; i < RP_MAPS; i++) { free(g_rpm[i].ix); g_rpm[i].ix = NULL; }
+}
+static const uint8_t *repal_map(int ent, uint32_t data, int swz, int *ow, int *oh) {
+    int slot = -1;
+    for (int i = 0; i < RP_MAPS; i++) {
+        if (g_rpm[i].ix && g_rpm[i].ent == ent && g_rpm[i].data == data) { g_rpm[i].use = ++g_rp_clock; *ow = g_rpm[i].w; *oh = g_rpm[i].h; return g_rpm[i].ix; }
+        if (slot < 0 && !g_rpm[i].ix) slot = i;
+    }
+    if (slot < 0) { slot = 0; for (int i = 1; i < RP_MAPS; i++) if (g_rpm[i].use < g_rpm[slot].use) slot = i; }
+    psp_tex_raw t;
+    if (!psp_gpu_tex_raw(&t) || t.psm != 5 || !t.w || !t.h || t.bufw < t.w) return NULL;
+    const int nw = (int)t.w, nh = (int)t.h, bw = (int)t.bufw;
+    if (swz && (bw % 16 || nh % 8)) return NULL;
+    int W = 0, H = 0;
+    uint8_t *hd = texpack_load(ent, &W, &H);
+    if (!hd) return NULL;
+    if (W < nw || H < nh || W % nw || H % nh) { texpack_free(hd); return NULL; }
+    const int sx = W / nw, sy = H / nh;
+    uint8_t *nat = (uint8_t *)malloc((size_t)nw * nh), *ix = (uint8_t *)malloc((size_t)W * H);
+    double (*sum)[5] = calloc(256, sizeof *sum);
+    if (!nat || !ix || !sum) { free(nat); free(ix); free(sum); texpack_free(hd); return NULL; }
+    for (int y = 0; y < nh; y++)
+        for (int x = 0; x < nw; x++)
+            nat[y * nw + x] = swz ? t.data[((y / 8) * (bw / 16) + x / 16) * 128 + (y % 8) * 16 + x % 16] : t.data[y * bw + x];
+    for (int y = 0; y < H; y++)   /* the colour each index has in the picture */
+        for (int x = 0; x < W; x++) {
+            const uint8_t *p = hd + ((size_t)y * W + x) * 4;
+            double *a = sum[nat[(y / sy) * nw + x / sx]];
+            a[0] += p[0]; a[1] += p[1]; a[2] += p[2]; a[3] += p[3]; a[4] += 1;
+        }
+    float col[256][4];
+    for (int i = 0; i < 256; i++) for (int c = 0; c < 4; c++) col[i][c] = sum[i][4] > 0 ? (float)(sum[i][c] / sum[i][4]) : -1e6f;
+    free(sum);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const uint8_t *p = hd + ((size_t)y * W + x) * 4;
+            const int cx = x / sx, cy = y / sy;
+            float best = 1e30f; uint8_t bi = nat[cy * nw + cx];
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = cx + dx, yy = cy + dy;
+                    xx = xx < 0 ? 0 : xx >= nw ? nw - 1 : xx; yy = yy < 0 ? 0 : yy >= nh ? nh - 1 : yy;
+                    const uint8_t i = nat[yy * nw + xx];
+                    const float d0 = p[0] - col[i][0], d1 = p[1] - col[i][1], d2 = p[2] - col[i][2], d3 = p[3] - col[i][3];
+                    const float d = d0 * d0 + d1 * d1 + d2 * d2 + 0.5f * d3 * d3;
+                    if (d < best) { best = d; bi = i; }
+                }
+            ix[(size_t)y * W + x] = bi;
+        }
+    free(nat); texpack_free(hd);
+    free(g_rpm[slot].ix);
+    g_rpm[slot].ent = ent; g_rpm[slot].data = data; g_rpm[slot].w = W; g_rpm[slot].h = H; g_rpm[slot].ix = ix; g_rpm[slot].use = ++g_rp_clock;
+    *ow = W; *oh = H;
+    return ix;
+}
+static GLuint repal_gl(int ent, uint32_t data, int swz) {
+    uint32_t pal[256];
+    psp_gpu_palette256(pal);
+    uint64_t ph = 0xCBF29CE484222325ull;
+    for (int i = 0; i < 256; i++) ph = (ph ^ pal[i]) * 1099511628211ull;
+    int slot = -1;
+    for (int i = 0; i < RP_TEX; i++) {
+        if (g_rpt[i].tex && g_rpt[i].ent == ent && g_rpt[i].data == data && g_rpt[i].pal == ph) { g_rpt[i].use = ++g_rp_clock; return g_rpt[i].tex; }
+        if (slot < 0 && !g_rpt[i].tex) slot = i;
+    }
+    if (slot < 0) { slot = 0; for (int i = 1; i < RP_TEX; i++) if (g_rpt[i].use < g_rpt[slot].use) slot = i; }
+    int w = 0, h = 0;
+    const uint8_t *ix = repal_map(ent, data, swz, &w, &h);
+    if (!ix) return 0;
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
+    if (!px) return 0;
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = pal[ix[i]];
+    twin_flush();
+    if (g_rpt[slot].tex) {
+        const GLuint old = g_rpt[slot].tex;
+        for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == old) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
+        fx_forget(old); glDeleteTextures(1, &g_rpt[slot].tex);
+    }
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    free(px);
+    g_rpt[slot].ent = ent; g_rpt[slot].data = data; g_rpt[slot].pal = ph; g_rpt[slot].tex = t; g_rpt[slot].use = ++g_rp_clock;
+    static int nlog;
+    if (nlog++ < 8) fprintf(stderr, "texpack: %s repainted with the live palette (%dx%d)\n", texpack_path(ent), w, h);
+    return t;
+}
+
+/* HD character sheets (compose.c): the game's body, face and hair textures rebuilt from HD parts,
+   painted with the live palette. Keyed by (parts used, sheet data, palette). */
+#define CMP_CACHE 48
+static struct { uint64_t key; GLuint tex; uint64_t use; } g_cmp[CMP_CACHE];
+static uint64_t g_cmp_clock;
+static void cmp_drop_all(void) {
+    for (int i = 0; i < CMP_CACHE; i++) if (g_cmp[i].tex) { fx_forget(g_cmp[i].tex); glDeleteTextures(1, &g_cmp[i].tex); g_cmp[i].tex = 0; }
+}
+/* base: the pack's finished picture for this sheet, if any (entry, or -1): it fills what no HD part covers */
+static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) {
+    uint64_t sig = 0;
+    uint8_t *mask = NULL;
+    uint8_t *ix = compose_build(st->tex_addr, (int)st->tex_w, (int)st->tex_h, &mask, &sig);
+    if (!ix) return 0;
+    if (base >= 0 && texpack_is_index(base)) base = -1;
+    sig = (sig ^ (uint64_t)(base + 1)) * 1099511628211ull;
+    uint32_t pal[256];
+    psp_gpu_palette256(pal);
+    uint64_t key = sig ^ ((uint64_t)data_hash << 17);
+    for (int i = 0; i < 256; i++) key = (key ^ pal[i]) * 1099511628211ull;
+    int slot = -1;
+    for (int i = 0; i < CMP_CACHE; i++) {
+        if (g_cmp[i].tex && g_cmp[i].key == key) { g_cmp[i].use = ++g_cmp_clock; free(ix); free(mask); return g_cmp[i].tex; }
+        if (slot < 0 && !g_cmp[i].tex) slot = i;
+    }
+    if (slot < 0) { slot = 0; for (int i = 1; i < CMP_CACHE; i++) if (g_cmp[i].use < g_cmp[slot].use) slot = i; }
+    const int w = (int)st->tex_w * 4, h = (int)st->tex_h * 4;
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
+    if (!px) { free(ix); free(mask); return 0; }
+    int bw = 0, bh = 0;
+    uint8_t *bp = base >= 0 ? texpack_load(base, &bw, &bh) : NULL;
+    if (bp && (bw != w || bh != h)) { texpack_free(bp); bp = NULL; }
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = bp && !mask[i] ? ((const uint32_t *)bp)[i] : pal[ix[i]];
+    if (bp) texpack_free(bp);
+    free(ix); free(mask);
+    twin_flush();
+    if (g_cmp[slot].tex) {
+        const GLuint old = g_cmp[slot].tex;
+        for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == old) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
+        fx_forget(old); glDeleteTextures(1, &g_cmp[slot].tex);
+    }
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    free(px);
+    g_cmp[slot].key = key; g_cmp[slot].tex = t; g_cmp[slot].use = ++g_cmp_clock;
+    static int logged;
+    if (logged++ < 8) fprintf(stderr, "compose: HD sheet for 0x%08X %ux%u built\n", st->tex_addr, st->tex_w, st->tex_h);
+    return t;
+}
+
 static volatile int g_tex_relook;
 static uint64_t n_font_hd, n_font_ns;
 /* the HD UI or HD text setting changed: every texture is looked up again on its next use */
@@ -1172,6 +1345,9 @@ static void pack_reload_now(void) {
         g_pack_gl = NULL; g_pack_bad = NULL; g_pack_use = NULL; g_pack_bytes = NULL;
     }
     idx_drop_all();
+    repal_drop_all();
+    cmp_drop_all();
+    compose_pack_reloaded();
     g_pack_total = 0; g_pack_n = 0;
     const int n = texpack_reload();
     fprintf(stderr, "texpack: reloaded (%d keys, %d images)\n", n, texpack_count());
@@ -1219,7 +1395,10 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         e->charsel = texpack_last_data == CHARSEL_BACKDROP;
         e->dhash = texpack_last_data;
         dump = ent < 0 && !from_vram && texpack_dumping();
-        const GLuint r = texpack_is_index(ent) ? idx_gl(ent) : pack_gl(ent);
+        /* CLUT8 character sheets: built from HD parts (compose.c), ahead of a finished picture from the pack
+           (those bake in old eyes and soft hair); the finished picture still fills what no HD part covers */
+        GLuint r = !from_vram && st->tex_psm == 5 ? compose_gl(st, texpack_last_data, ent) : 0;
+        if (!r) r = texpack_is_index(ent) ? idx_gl(ent) : texpack_last_repal && !from_vram ? repal_gl(ent, texpack_last_data, st->tex_swz) : pack_gl(ent);
         if (r) {
             e->rep = r;
             e->hash = h; e->check_frame = f; e->last_use = ++g_use;
@@ -1699,7 +1878,7 @@ static int rt_resolve_copy(rt_entry *r) {
 
 typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc, fxm; } draw_prog;
 static draw_prog g_dp, g_tlp;
-static GLint  u_tl_u, u_tl_li, u_tl_cl;
+static GLint  u_tl_u, u_tl_li, u_tl_cl, u_tl_rf;
 
 static const int TL_GROUPS[][2] = { { 0, 13 }, { 13, 24 }, { 37, 10 }, { 47, 35 } };
 static GLint u_tl_group[4];
@@ -1841,6 +2020,7 @@ static uint64_t n_sh_hidden;
 static volatile int g_sh_mode, g_sh_ao, g_sh_char;
 static volatile int g_cap_on;
 static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o);
+static void sh_reflect(const GLint *li, const float *cl, float *o);
 static void tl_send_u(const float *u);
 
 static void twin_flush(void) {
@@ -2254,6 +2434,10 @@ tl_uploaded:;
         float cl[4];
         sh_char_light(&B.st, li, cl);
         if ((cl[3] > 0.0f || sent[3] > 0.0f) && memcmp(cl, sent, sizeof cl)) { glUniform4f(u_tl_cl, cl[0], cl[1], cl[2], cl[3]); memcpy(sent, cl, sizeof cl); }
+        static float rsent[4] = { 0, 0, 0, 0 };
+        float rf[4];
+        sh_reflect(li, cl, rf);
+        if ((rf[3] > 0.0f || rsent[3] > 0.0f) && memcmp(rf, rsent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(rsent, rf, sizeof rf); }
     }
     tl_issue(li, ifirst, B.nidx, B.cull);
     if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
@@ -3203,6 +3387,7 @@ static void tl_init(void) {
     }
     u_tl_li = glGetUniformLocation(g_tlp.prog, "LI");
     u_tl_cl = glGetUniformLocation(g_tlp.prog, "CL");
+    u_tl_rf = glGetUniformLocation(g_tlp.prog, "RF");
     glUniform1i(glGetUniformLocation(g_tlp.prog, "VB"), 2);
     glUseProgram(0);
     {
@@ -3315,6 +3500,7 @@ void gl_ge_report(FILE *out) {
         fprintf(out, "  gl HD textures      %llu uses, %llu images loaded in %.0f ms, %.0f MB resident\n", (unsigned long long)n_tex_hd,
                 (unsigned long long)n_tex_hd_loads, (double)n_tex_hd_ns / 1e6, (double)g_pack_total / 1048576.0);
     texpack_report(out);
+    compose_report(out);
     font_hd_report(out);
     fprintf(out, "  text re-spaced     %llu draws\n", (unsigned long long)n_respaced);
     if (n_font_hd || n_font_ns) fprintf(out, "  gl HD text textures %llu uploads, %.1f ms searching\n", (unsigned long long)n_font_hd, (double)n_font_ns / 1e6);

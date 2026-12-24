@@ -1,6 +1,7 @@
 /* PPSSPP-format HD texture packs (textures.ini + PNG files). */
 #ifndef PSP2I_TEXPACK_H
 #define PSP2I_TEXPACK_H
+#include <stddef.h>
 #include <stdint.h>
 
 /* Loads <dir>/textures.ini; returns the number of entries, 0 if there is none. */
@@ -17,6 +18,7 @@ int texpack_find_current(void);
 uint8_t *texpack_load(int entry, int *w, int *h);
 void texpack_free(uint8_t *px);
 /* Entries whose file ends in ".idx.png": palette indexes (one byte a pixel), painted with the live palette. */
+extern int texpack_last_repal;   /* the last lookup found a CLUT8 picture made with another palette */
 int texpack_is_index(int entry);
 /* The colour boost for draws using the texture with this data hash (hdui/boost.txt), 0 if none. */
 float texpack_boost(uint32_t data_hash);
@@ -28,6 +30,8 @@ void texpack_set_boost_files(const char *const *files, int n);
 int texpack_tintmap(uint32_t data_hash, uint32_t m[4]);
 uint8_t *texpack_load_index(int entry, int *w, int *h);
 const char *texpack_path(int entry);
+int texpack_find_key(uint64_t key);
+uint32_t texpack_hash_data(const void *p, size_t n);
 int texpack_count(void);
 void texpack_report(void *file);
 /* The optional HD UI layer (<pack>/hdui/textures.ini): used while on. The renderer must look

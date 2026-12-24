@@ -9,7 +9,7 @@
  * The character's equipped weapon is at character +0x2B0, and the weapon's element is the byte at +0x3C,
  * numbered as the game's own element colour table at 0x08E3D4F0: 0 none, 1 fire, 2 ice, 3 lightning,
  * 4 ground, 5 light, 6 dark (found by comparing light and lightning daggers in memory; the swing trail
- * colours use the same numbers). A weapon with no element keeps the game's tier colour.
+ * colours use the same numbers). A weapon with no element gets the green of its swing trail.
  *
  * The colours handed back live in kernel memory the game never uses (as the DLC names do, port/host/dlc_text.c). */
 #include "pa_colour.h"
@@ -26,7 +26,7 @@
 static int g_ini, g_mod, g_on, g_logged;
 /* bright enough for a Photon Art, the hue of each element as the game draws its swings */
 static const uint8_t ELEMENT_RGB[7][3] = {
-    { 0, 0, 0 },           /* none: not used */
+    { 67, 255, 156 },      /* none: the green of its swing trail (table entry 0: 45,170,104), brightened */
     { 255, 72, 40 },       /* fire */
     { 90, 168, 255 },      /* ice (the lighter blue chosen for the ice trail) */
     { 242, 242, 90 },      /* lightning */
@@ -53,7 +53,7 @@ uint32_t pa_colour(uint32_t col, uint32_t chr) {
     const uint32_t wep = psp_read32(chr + CHR_WEAPON);
     if (wep < 0x08800000u || wep >= 0x0A000000u) return col;
     const unsigned e = psp_read8(wep + WEP_ELEMENT);
-    if (e < 1 || e > 6) return col;
+    if (e > 6) return col;
     const uint32_t at = PA_COLOURS + 4 * e;
     for (int k = 0; k < 3; k++) psp_write8(at + k, ELEMENT_RGB[e][k]);
     if (g_logged < 6) { g_logged++; fprintf(stderr, "photon arts: element %u colour used\n", e); }

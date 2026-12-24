@@ -18,6 +18,7 @@ void gl_ge_set_aniso(int n);           /* 1 off, 2..16 */
 void gl_ge_set_fxaa(int on);
 void gl_ge_set_shadows(int mode);      /* 0 the game's round ones, 1 low, 2 medium, 3 high */
 void gl_ge_set_char_light(int mode);   /* 0 off, 1 soft, 2 full */
+void gl_ge_set_reflections(int mode);  /* 0 off, 1 low, 2 medium, 3 high; needs character lighting */
 void gl_ge_capture_scene(const char *path);
 void gl_ge_set_glow(int percent);
 void gl_ge_set_turn(float v, int ok);   /* right stick x: turns the character on menu screens */   /* 0 off */

@@ -48,6 +48,7 @@ add_library(main SHARED
     ${PORT}/host/ui_android.c
     ${PORT}/host/perf_android.c
     ${PORT}/host/texpack.c
+    ${PORT}/host/compose.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
     ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c
