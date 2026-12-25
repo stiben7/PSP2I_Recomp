@@ -39,6 +39,12 @@ android {
         targetSdk 35
         versionCode 1
         versionName '0.1'
+        // -PsetupCopy: a second install with its own name, settings and data folder, to test the first-run screen
+        manifestPlaceholders = [appLabel: '@string/app_name']
+        if (project.hasProperty('setupCopy')) {
+            applicationIdSuffix '.setupcopy'
+            manifestPlaceholders = [appLabel: 'PSP2i (setup test)']
+        }
         ndk { abiFilters.addAll(abiList) }
         externalNativeBuild {
             cmake {

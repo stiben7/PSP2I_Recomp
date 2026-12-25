@@ -40,6 +40,25 @@ public class PSP2iActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         sSelf = this;
         super.onCreate(savedInstanceState);
+        preview(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        preview(intent);
+    }
+
+    /* For screenshots: adb shell am start -n com.psp2i.recomp/.PSP2iActivity --ei setup_preview 1..3
+       shows the first-run screen at that step over whatever is running; any button closes it. Changes nothing. */
+    private void preview(Intent intent) {
+        final int step = intent != null ? intent.getIntExtra("setup_preview", 0) : 0;
+        if (step < 1 || step > 3 || SetupScreen.isOpen()) return;
+        new Thread(() -> {
+            SetupScreen.show(this, step, "CHOOSE", null, null, step > 1 ? (sData != null ? sData : "/storage/emulated/0/PSP2i") : null);
+            SetupScreen.waitAction();
+            SetupScreen.close(this);
+        }).start();
     }
 
     private static Uri ask(final String title, final String message, final boolean folder) {
@@ -48,7 +67,7 @@ public class PSP2iActivity extends SDLActivity {
         final CountDownLatch latch = new CountDownLatch(1);
         sLatch = latch;
         sPicked = null;
-        a.runOnUiThread(() -> new AlertDialog.Builder(a)
+        a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
             .setTitle(title)
             .setMessage(message)
             .setCancelable(false)
@@ -72,6 +91,88 @@ public class PSP2iActivity extends SDLActivity {
             return null;
         }
         return sPicked;
+    }
+
+    /* opens the system file or folder picker; null when nothing was picked */
+    private static Uri pick(final boolean folder) {
+        final PSP2iActivity a = sSelf;
+        if (a == null) return null;
+        final CountDownLatch latch = new CountDownLatch(1);
+        sLatch = latch;
+        sPicked = null;
+        a.runOnUiThread(() -> {
+            Intent i = new Intent(folder ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+            if (!folder) {
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+            }
+            try {
+                a.startActivityForResult(i, folder ? REQ_FOLDER : REQ_ISO);
+            } catch (Exception e) {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            return null;
+        }
+        return sPicked;
+    }
+
+    /* asks Android for storage access straight away (the setup screen explains why) */
+    private static void requestStorage(final PSP2iActivity a) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        sLatch = latch;
+        a.runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    a.startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                        Uri.parse("package:" + a.getPackageName())), REQ_ALL_FILES);
+                } else {
+                    a.requestPermissions(new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                                        Manifest.permission.READ_EXTERNAL_STORAGE }, REQ_STORAGE);
+                }
+            } catch (Exception e) {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+        }
+    }
+
+    /* step 1 of the setup screen: storage access, then the data folder */
+    private static String setupDataFolder(final PSP2iActivity a, final String saved) {
+        String error = saved != null ? "The data folder (" + saved + ") cannot be used any more. Choose it again, or another one." : null;
+        for (;;) {
+            if (!haveStorage(a)) {
+                SetupScreen.show(a, SetupScreen.STEP_FOLDER, "ALLOW",
+                    "PSP2i keeps its saves, settings, logs and HD textures in a folder you choose. Android needs "
+                    + (Build.VERSION.SDK_INT >= 30 ? "\"All files access\" for this: turn it on for PSP2i on the next screen."
+                                                   : "the storage permission for this."), error, null);
+                if (SetupScreen.waitAction() != SetupScreen.CHOOSE) return null;
+                requestStorage(a);
+                error = haveStorage(a) ? null : "Storage access is still off. PSP2i cannot start without it.";
+                continue;
+            }
+            SetupScreen.show(a, SetupScreen.STEP_FOLDER, "CHOOSE",
+                "Where your saves, settings, logs and HD textures live. Make or pick a folder of its own, e.g. PSP2i in your internal storage or on the SD card.",
+                error, null);
+            if (SetupScreen.waitAction() != SetupScreen.CHOOSE) return null;
+            final Uri tree = pick(true);
+            if (tree == null) { error = null; continue; }
+            final String path = treePath(tree);
+            if (path != null && writable(path)) return path;
+            error = "PSP2i cannot write to that folder" + (path != null ? " (" + path + ")" : "")
+                    + ". Pick one in your internal storage or on an SD card (not the top of the storage or Downloads itself).";
+        }
+    }
+
+    /* the native side calls this once the game files are found: the setup screen goes away */
+    public static void setupDone() {
+        SetupScreen.close(sSelf);
     }
 
     @Override
@@ -107,7 +208,7 @@ public class PSP2iActivity extends SDLActivity {
     private static boolean askStorage(final PSP2iActivity a) {
         final CountDownLatch latch = new CountDownLatch(1);
         sLatch = latch;
-        a.runOnUiThread(() -> new AlertDialog.Builder(a)
+        a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
             .setTitle("Storage")
             .setMessage("PSP2i keeps its settings (psp2i.ini), saves, fonts and logs in a folder you choose, "
                         + "so you can open them with a file manager or over USB. Android needs "
@@ -159,7 +260,7 @@ public class PSP2iActivity extends SDLActivity {
 
     private static void tell(final PSP2iActivity a, final String title, final String message) {
         final CountDownLatch latch = new CountDownLatch(1);
-        a.runOnUiThread(() -> new AlertDialog.Builder(a)
+        a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
             .setTitle(title)
             .setMessage(message)
             .setCancelable(false)
@@ -221,7 +322,7 @@ public class PSP2iActivity extends SDLActivity {
     private static boolean askRetry(final PSP2iActivity a, final String title, final String message) {
         final boolean[] retry = { false };
         final CountDownLatch latch = new CountDownLatch(1);
-        a.runOnUiThread(() -> new AlertDialog.Builder(a)
+        a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
             .setTitle(title)
             .setMessage(message)
             .setCancelable(false)
@@ -250,6 +351,24 @@ public class PSP2iActivity extends SDLActivity {
         copyMissing(from, to);
     }
 
+    /* the HD text's font: Michroma from the app, written as <data>/fonts/ui.ttf when there is none
+       (a player's own ui.ttf is kept) */
+    private static void installFont(final PSP2iActivity a, final String data) {
+        final File dir = new File(data, "fonts"), ttf = new File(dir, "ui.ttf");
+        if (ttf.exists() || (!dir.isDirectory() && !dir.mkdirs())) return;
+        final String[][] files = { { "fonts/Michroma-Regular.ttf", "ui.ttf" }, { "fonts/OFL.txt", "ui-OFL.txt" } };
+        for (String[] f : files) {
+            final File out = new File(dir, f[1]);
+            try (InputStream in = a.getAssets().open(f[0]); OutputStream o = new FileOutputStream(out)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+            } catch (Exception e) {
+                out.delete();
+            }
+        }
+    }
+
     private static final String PREF_DATA = "data_folder";
 
     public static String dataFolder() {
@@ -259,19 +378,21 @@ public class PSP2iActivity extends SDLActivity {
         final SharedPreferences prefs = a.getSharedPreferences("psp2i", MODE_PRIVATE);
         final String saved = prefs.getString(PREF_DATA, null);
         if (saved != null && haveStorage(a) && new File(saved).isDirectory()) {
+            installFont(a, saved);
             sData = saved;
             return sData;
         }
-        final String path = chooseDataFolder(a, saved == null
-            ? "Choose where PSP2i keeps its files."
-            : "PSP2i's data folder (" + saved + ") cannot be used any more. Choose it again, or another one.");
+        final String path = setupDataFolder(a, saved);
         if (path == null) {
+            SetupScreen.close(a);
             a.runOnUiThread(a::finishAndRemoveTask);
             return null;
         }
         copyOld(a, new File(path), saved);
         prefs.edit().putString(PREF_DATA, path).apply();
+        installFont(a, path);
         sData = path;
+        SetupScreen.show(a, SetupScreen.STEP_ISO, "CHOOSE", null, null, path);
         return sData;
     }
 
@@ -315,7 +436,7 @@ public class PSP2iActivity extends SDLActivity {
             edit.setSingleLine(true);
             edit.setText(last);
             edit.setSelection(last.length());
-            new AlertDialog.Builder(a)
+            new AlertDialog.Builder(a, R.style.PSP2iDialog)
                 .setTitle("Multiplayer server")
                 .setMessage("Ad hoc multiplayer (modern): type host to host on this device, or the address of the "
                             + "player hosting (shown in their settings menu under MODERN SERVER)."
@@ -352,7 +473,7 @@ public class PSP2iActivity extends SDLActivity {
             edit.setSingleLine(true);
             edit.setText(value != null ? value : "");
             edit.setSelection(edit.getText().length());
-            new AlertDialog.Builder(a)
+            new AlertDialog.Builder(a, R.style.PSP2iDialog)
                 .setTitle(title)
                 .setMessage(message)
                 .setView(edit)
@@ -375,10 +496,13 @@ public class PSP2iActivity extends SDLActivity {
         SharedPreferences prefs = a.getSharedPreferences("psp2i", MODE_PRIVATE);
         String saved = prefs.getString("iso", null);
         Uri uri = !choose && saved != null ? Uri.parse(saved) : null;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        String error = choose && saved != null ? "That file is not a PSP disc image (.iso). Choose the game's ISO." : null;
+        for (int attempt = 0; attempt < 6; attempt++) {
             if (uri == null) {
-                uri = ask("Game ISO", "Choose the game's disc image (.iso) of Phantasy Star Portable 2 Infinity.", false);
-                if (uri == null) return -1;
+                SetupScreen.show(a, SetupScreen.STEP_ISO, "CHOOSE", null, error, sData);
+                if (SetupScreen.waitAction() != SetupScreen.CHOOSE) { SetupScreen.close(a); return -1; }
+                uri = pick(false);
+                if (uri == null) { error = null; continue; }
                 try {
                     a.getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } catch (Exception e) {
@@ -391,27 +515,31 @@ public class PSP2iActivity extends SDLActivity {
             } catch (Exception e) {
             }
             uri = null;
+            error = "That file could not be opened. Choose the game's ISO again.";
         }
+        SetupScreen.close(a);
         return -1;
     }
 
     public static boolean copyFonts() {
         final PSP2iActivity a = sSelf;
         if (a == null) return false;
-        Uri tree = ask("PSP fonts",
-            "Choose your GameData folder (or its flash folder). The PSP fonts in flash/ are copied into the app once.", true);
-        if (tree == null) return false;
-        ContentResolver cr = a.getContentResolver();
-        String rootId = DocumentsContract.getTreeDocumentId(tree);
-        String flashId = rootId;
-        if (findChild(cr, tree, rootId, "font") == null) {
-            flashId = findChild(cr, tree, rootId, "flash");
-            if (flashId == null) return false;
+        String error = null;
+        for (;;) {
+            SetupScreen.show(a, SetupScreen.STEP_FONTS, "CHOOSE", null, error, sData);
+            if (SetupScreen.waitAction() != SetupScreen.CHOOSE) { SetupScreen.close(a); return false; }
+            Uri tree = pick(true);
+            if (tree == null) { error = null; continue; }
+            ContentResolver cr = a.getContentResolver();
+            String rootId = DocumentsContract.getTreeDocumentId(tree);
+            String flashId = rootId;
+            if (findChild(cr, tree, rootId, "font") == null) flashId = findChild(cr, tree, rootId, "flash");
+            if (flashId == null) { error = "No font or flash folder there. Pick your GameData folder or its flash folder."; continue; }
+            String base = dataFolder();
+            File dst = new File(base != null ? new File(base) : a.getExternalFilesDir(null), "GameData/flash");
+            if ((dst.isDirectory() || dst.mkdirs()) && copyTree(cr, tree, flashId, dst)) { SetupScreen.close(a); return true; }
+            error = "The fonts could not be copied from there. Try the flash folder itself.";
         }
-        String base = dataFolder();
-        File dst = new File(base != null ? new File(base) : a.getExternalFilesDir(null), "GameData/flash");
-        if (!dst.isDirectory() && !dst.mkdirs()) return false;
-        return copyTree(cr, tree, flashId, dst);
     }
 
     private static final String[] COLUMNS = {

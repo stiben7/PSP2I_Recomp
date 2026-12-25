@@ -872,6 +872,16 @@ static int android_copy_fonts(void) {
     return ok;
 }
 
+static void android_setup_done(void) {   /* closes the first-run screen (PSP2iActivity.setupDone) */
+    JNIEnv *env;
+    jclass c = activity_class(&env);
+    if (!c) return;
+    jmethodID m = (*env)->GetStaticMethodID(env, c, "setupDone", "()V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+}
+
 static int android_data_folder(char *out, size_t cap) {
     JNIEnv *env;
     jclass c = activity_class(&env);
@@ -1013,6 +1023,7 @@ static uint8_t *find_game(const char *root, size_t *len) {
             if (f) { fputs("PSP fonts skipped; delete this file to be asked for them again.\n", f); fclose(f); }
             fprintf(stderr, "psp2i: no PSP fonts (skipped; not asked again: %s)\n", skip);
         }
+        android_setup_done();
     }
 #else
     if (!path_exists(p)) fprintf(stderr, "psp2i: no fonts in %s; the game's text may not show\n", p);

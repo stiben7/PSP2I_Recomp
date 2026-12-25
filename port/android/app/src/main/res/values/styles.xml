@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the app's own dialogs (storage, folders, multiplayer): the Infinity red, black and grey -->
+    <style name="PSP2iDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#D61C29</item>
+        <item name="android:colorBackground">#1C1C20</item>
+        <item name="android:textColorPrimary">#F2F2F5</item>
+        <item name="android:textColorSecondary">#A3A6AD</item>
+    </style>
+</resources>
