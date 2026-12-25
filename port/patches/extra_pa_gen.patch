@@ -1,0 +1,270 @@
+--- a/port/gen/recomp_funcs.c
++++ b/port/gen/recomp_funcs.c
+@@ -1534278,6 +1534278,7 @@
+     psp_write32(r_sp + 32, r_v0);
+     { uint32_t _spc = r_sp; psp_func_08ACDB60(); PSP_SP_CALL(0x08ACDB60u, _spc, r_sp); }
+     if (r_ra != 0x089E5600u) return;  /* returned past this call: keep unwinding */
++    { extern int extra_pa_obj_has_r(uint32_t obj); if (!r_v0 && extra_pa_obj_has_r(r_s0)) r_v0 = 1; }   /* HAND EDIT (extra_pa): R tab like a rod's */
+     /* 089E5600  beq        $v0, $zero, 0x089E5668 */
+     { int _c = (r_v0 == r_zero);
+     /* 089E5604  addiu      $s4, $zero, 1 */
+@@ -1535310,6 +1535311,9 @@
+     { uint32_t _spc = r_sp; psp_func_08A3E460(); PSP_SP_CALL(0x08A3E460u, _spc, r_sp); }
+     if (r_ra != 0x089E5BB8u) return;  /* returned past this call: keep unwinding */
+     /* 089E5BB8  xori       $v0, $v0, 0x1C */
++    /* HAND EDIT (extra_pa): a melee weapon or gun with R arts takes the technique weapons' HUD branch
++     * (R tab on the palette, R names while R1 is held) */
++    { extern int extra_pa_hud_r(void); if (extra_pa_hud_r() >= 0) r_v0 = 0; }
+     r_v0 = r_v0 ^ 0x1Cu;
+     /* 089E5BBC  bnel       $v0, $zero, 0x089E5C18 */
+     if (r_v0 != r_zero) {
+@@ -1535373,6 +1535377,7 @@
+     r_v0 = psp_read32(r_v0 + 532);
+     /* 089E5C20  ext        $v0, $v0, 1, 1 */
+     r_v0 = psp_ext(r_v0, 1, 1);
++    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_v0 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): R1 is their R */
+     /* 089E5C24  bne        $v0, $v1, 0x089E5C54 */
+     { int _c = (r_v0 != r_v1);
+     /* 089E5C28  lbu        $a0, 292($s1) */
+@@ -1536391,6 +1536396,7 @@
+     r_ra = 0x089E6088u;
+     /* 089E6084  ext        $a1, $a1, 1, 1 */
+     r_a1 = psp_ext(r_a1, 1, 1);
++    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes take R1 as R */
+     { uint32_t _spc = r_sp; psp_func_08ACCD9C(); PSP_SP_CALL(0x08ACCD9Cu, _spc, r_sp); }
+     if (r_ra != 0x089E6088u) return;  /* returned past this call: keep unwinding */
+     /* 089E6088  lw         $v1, 272($s2) */
+@@ -1536405,6 +1536411,7 @@
+     r_ra = 0x089E60A0u;
+     /* 089E609C  ext        $a1, $a1, 1, 1 */
+     r_a1 = psp_ext(r_a1, 1, 1);
++    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes take R1 as R */
+     { uint32_t _spc = r_sp; psp_func_08ACCDB8(); PSP_SP_CALL(0x08ACCDB8u, _spc, r_sp); }
+     if (r_ra != 0x089E60A0u) return;  /* returned past this call: keep unwinding */
+     /* 089E60A0  lw         $a0, 48($v0) */
+@@ -1538377,7 +1538384,50 @@
+     /* falls through into the next function */
+     psp_func_089E6944();
+ }
+-void psp_func_089E6940(void) { psp_body_089E6940(0x089E6940u); }
++void psp_func_089E6940(void) { /* HAND EDIT (extra_pa): the HUD's Triangle/Square icons (s6/s7) and R state (s3) follow R1, and
++     * the R name buffers (slot 2 R+Square 0x08ED8E80, slot 3 R+Triangle 0x08ED8EB4) get the R art names */
++    extern int extra_pa_hud(uint32_t obj, uint32_t *tri, uint32_t *squ, uint32_t *r, uint32_t item_word[2]);
++    { extern int extra_pa_fx(uint32_t out[4]); uint32_t _f[4];   /* a swapped melee art: rebuild the character's art effect (0x08AB4DC8) */
++      if (extra_pa_fx(_f)) {
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _a2 = r_a2, _a3 = r_a3, _v0 = r_v0, _v1 = r_v1, _t0 = r_t0, _t1 = r_t1;
++        r_a0 = _f[0]; r_a1 = _f[1]; r_a2 = _f[2]; r_a3 = _f[3]; r_ra = 0;
++        psp_dispatch(0x08AB4DC8u);
++        r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_a2 = _a2; r_a3 = _a3; r_v0 = _v0; r_v1 = _v1; r_t0 = _t0; r_t1 = _t1;
++      } }
++    { extern int extra_pa_pin_ops(uint32_t ops[4][3]); uint32_t _o[4][3];   /* keep the R arts' effects loaded */
++      const int _n = extra_pa_pin_ops(_o);
++      if (_n) {
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _a2 = r_a2, _a3 = r_a3, _v0 = r_v0, _v1 = r_v1,
++                       _t0 = r_t0, _t1 = r_t1, _t2 = r_t2, _t3 = r_t3;
++        for (int _i = 0; _i < _n; _i++) {
++            r_a0 = _o[_i][1] + 3; r_a1 = _o[_i][2]; r_a2 = 0; r_a3 = 1; r_ra = 0;
++            psp_dispatch(_o[_i][0] ? 0x08AAD47Cu : 0x08AAE1ECu);
++        }
++        r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_a2 = _a2; r_a3 = _a3; r_v0 = _v0; r_v1 = _v1;
++        r_t0 = _t0; r_t1 = _t1; r_t2 = _t2; r_t3 = _t3;
++      } }
++    uint32_t _it[2]; const int _m = extra_pa_hud(r_s1, &r_s6, &r_s7, &r_s3, _it);
++    { extern int extra_pa_tech_guard(void);   /* a technique weapon guarding on R2: its normal Triangle/Square techs, not the R ones */
++      if (extra_pa_tech_guard() && psp_read8(r_s1 + 45) >= 24) {
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _a2 = r_a2, _a3 = r_a3, _v0 = r_v0, _v1 = r_v1;
++        for (int _b = 3; _b >= 2; _b--) {   /* +200(button, r = 0): 3 = Triangle (s6), 2 = Square (s7) */
++            r_a0 = r_s1; r_a1 = (uint32_t)_b; r_a2 = 0; r_ra = 0;
++            psp_dispatch(psp_read32(psp_read32(r_s1) + 200));
++            const uint32_t _icon = r_v0 == 4 ? 58u : r_v0 + 40u;
++            if (_b == 3) r_s6 = _icon; else r_s7 = _icon;
++        }
++        r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_a2 = _a2; r_a3 = _a3; r_v0 = _v0; r_v1 = _v1; r_s3 = 0;
++      } }
++    for (int _k = 0; _k < 2; _k++) {
++        const uint32_t _buf = _k ? 0x08ED8EB4u : 0x08ED8E80u;
++        if (_m & (4 << _k)) psp_write16(_buf, 0);
++        if (!(_m & (1 << _k))) continue;
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _v0 = r_v0, _v1 = r_v1, _a2 = r_a2, _a3 = r_a3;
++        r_sp -= 32; psp_write32(r_sp + 16, _it[_k]);
++        r_a0 = _buf; r_a1 = r_sp + 16; r_ra = 0; psp_func_08ACD5F8();
++        r_sp += 32; r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_v0 = _v0; r_v1 = _v1; r_a2 = _a2; r_a3 = _a3;
++    }
++    psp_body_089E6940(0x089E6940u); }
+ 
+ /* ---------------------------------------------------------------
+  * psp_func_089E6944  --  96 instructions, 384 bytes
+@@ -1540837,7 +1540887,9 @@
+     PSP_SP_CHECK(0x089E75FCu);
+     return;
+ }
+-void psp_func_089E7588(void) { psp_body_089E7588(0x089E7588u); }
++void psp_func_089E7588(void) {   /* HAND EDIT (extra_pa): an R art's button flash goes to the button pressed (see extra_pa_glow_redirect) */
++    { extern int extra_pa_glow_redirect(void); if (extra_pa_glow_redirect() == 2) { psp_func_089E7604(); return; } }
++    psp_body_089E7588(0x089E7588u); }
+ void psp_at_089E75F0(void) { psp_body_089E7588(0x089E75F0u); }
+ void psp_at_089E75F4(void) { psp_body_089E7588(0x089E75F4u); }
+ 
+@@ -1540931,7 +1540983,9 @@
+     PSP_SP_CHECK(0x089E7678u);
+     return;
+ }
+-void psp_func_089E7604(void) { psp_body_089E7604(0x089E7604u); }
++void psp_func_089E7604(void) {   /* HAND EDIT (extra_pa): an R art's button flash goes to the button pressed (see extra_pa_glow_redirect) */
++    { extern int extra_pa_glow_redirect(void); if (extra_pa_glow_redirect() == 1) { psp_func_089E7588(); return; } }
++    psp_body_089E7604(0x089E7604u); }
+ void psp_at_089E766C(void) { psp_body_089E7604(0x089E766Cu); }
+ void psp_at_089E7670(void) { psp_body_089E7604(0x089E7670u); }
+ 
+@@ -1541020,7 +1541074,9 @@
+     PSP_SP_CHECK(0x089E76E8u);
+     return;
+ }
+-void psp_func_089E7680(void) { psp_body_089E7680(0x089E7680u); }
++void psp_func_089E7680(void) {   /* HAND EDIT (extra_pa): an R art's button flash goes to the button pressed (see extra_pa_glow_redirect) */
++    { extern int extra_pa_glow_redirect(void); extern void psp_func_089E76F0(void); if (extra_pa_glow_redirect() == 2) { psp_func_089E76F0(); return; } }
++    psp_body_089E7680(0x089E7680u); }
+ void psp_at_089E76E4(void) { psp_body_089E7680(0x089E76E4u); }
+ void psp_at_089E76E8(void) { psp_body_089E7680(0x089E76E8u); }
+ 
+@@ -1541109,7 +1541165,9 @@
+     PSP_SP_CHECK(0x089E7758u);
+     return;
+ }
+-void psp_func_089E76F0(void) { psp_body_089E76F0(0x089E76F0u); }
++void psp_func_089E76F0(void) {   /* HAND EDIT (extra_pa): an R art's button flash goes to the button pressed (see extra_pa_glow_redirect) */
++    { extern int extra_pa_glow_redirect(void); extern void psp_func_089E7680(void); if (extra_pa_glow_redirect() == 1) { psp_func_089E7680(); return; } }
++    psp_body_089E76F0(0x089E76F0u); }
+ void psp_at_089E7754(void) { psp_body_089E76F0(0x089E7754u); }
+ void psp_at_089E7758(void) { psp_body_089E76F0(0x089E7758u); }
+ 
+@@ -1579139,7 +1579197,9 @@
+     /* 089F2F08  addiu      $v0, $zero, 24 */
+     r_v0 = r_zero + 24;
+     /* 089F2F0C  bne        $v1, $v0, 0x089F2F4C */
+-    { int _c = (r_v1 != r_v0);
++    /* HAND EDIT (extra_pa): with the mod on, melee and gun types 1-23 open the rod's slot window too */
++    { extern int g_extra_pa_window;
++      int _c = (r_v1 != r_v0) && !(g_extra_pa_window && r_v1 >= 1 && r_v1 <= 23);
+     /* 089F2F10  addiu      $v0, $v1, -25 */
+       r_v0 = r_v1 + -25;
+       if (_c) goto L_089F2F4C; }
+@@ -1579513,6 +1579573,12 @@
+     /* 089F30EC  addiu      $v1, $zero, 3 */
+     r_v1 = r_zero + 3;
+     /* 089F30F0  bne        $v0, $v1, 0x089F3128 */
++    /* HAND EDIT (extra_pa): melee/gun slot window: cursor 0 = Triangle (slot 1), 2 = R+Triangle (3),
++     * 3 = R+Square (2); cursor 1 (plain Square, the normal attack) assigns nothing */
++    { extern int extra_pa_window_slot(uint32_t obj, uint32_t cursor);
++      if (r_v0 != r_v1) { const int _s = extra_pa_window_slot(r_s0, r_s2);
++        if (_s == -2) goto L_089F3150;
++        if (_s >= 0) { r_a3 = (uint32_t)_s; goto L_089F3128; } } }
+     { int _c = (r_v0 != r_v1);
+     /* 089F30F4  addu       $a3, $zero, $zero */
+       r_a3 = r_zero + r_zero;
+@@ -1804339,7 +1804405,18 @@
+     PSP_SP_CHECK(0x08A38CCCu);
+     return;
+ }
+-void psp_func_08A389FC(void) { psp_body_08A389FC(0x08A389FCu); }
++void psp_func_08A389FC(void) {   /* HAND EDIT (extra_pa): a swapped melee art's effect is rebuilt before the
++     * character changes state, so a Photon Art's first phase already has its own glow */
++    { extern int extra_pa_fx(uint32_t out[4]); uint32_t _f[4];
++      if (extra_pa_fx(_f)) {
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _a2 = r_a2, _a3 = r_a3, _v0 = r_v0, _v1 = r_v1,
++                       _t0 = r_t0, _t1 = r_t1, _t2 = r_t2, _t3 = r_t3;
++        r_a0 = _f[0]; r_a1 = _f[1]; r_a2 = _f[2]; r_a3 = _f[3]; r_ra = 0;
++        psp_dispatch(0x08AB4DC8u);
++        r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_a2 = _a2; r_a3 = _a3; r_v0 = _v0; r_v1 = _v1;
++        r_t0 = _t0; r_t1 = _t1; r_t2 = _t2; r_t3 = _t3;
++      } }
++    psp_body_08A389FC(0x08A389FCu); }
+ void psp_at_08A38A94(void) { psp_body_08A389FC(0x08A38A94u); }
+ void psp_at_08A38ACC(void) { psp_body_08A389FC(0x08A38ACCu); }
+ void psp_at_08A38AF4(void) { psp_body_08A389FC(0x08A38AF4u); }
+@@ -1868689,6 +1868766,7 @@
+     /* 08A4CAD4  sltiu      $a0, $v0, 1 */
+     r_a0 = psp_sltu(r_v0, (uint32_t)1);
+ L_08A4CAD8: PSP_MARK(0x08A4CAD8u);
++    { extern int extra_pa_tech_guard(void); if (extra_pa_tech_guard()) r_a0 = 1; }   /* HAND EDIT (extra_pa): a rod with R techs set may guard on R2 */
+     /* 08A4CAD8  j          0x08A4CAE4 */
+     /* 08A4CADC  addu       $v1, $a0, $zero */
+     r_v1 = r_a0 + r_zero;
+@@ -2138085,7 +2138163,8 @@
+     PSP_SP_CHECK(0x08AA289Cu);
+     return;
+ }
+-void psp_func_08AA286C(void) { psp_body_08AA286C(0x08AA286Cu); }
++void psp_func_08AA286C(void) { /* HAND EDIT (extra_pa): R slots go to record bytes 27-30 */ extern int extra_pa_set_hook(uint32_t, uint32_t, uint32_t);
++    if (extra_pa_set_hook(r_a0, r_a1, r_a2)) { r_v0 = 1; return; } psp_body_08AA286C(0x08AA286Cu); }
+ 
+ /* ---------------------------------------------------------------
+  * psp_func_08AA28A4  --  101 instructions, 560 bytes
+@@ -2141314,7 +2141393,17 @@
+     { uint32_t _spc = r_sp; psp_func_08AA3938(); PSP_SP_CALL(0x08AA3938u, _spc, r_sp); }
+     return;
+ }
+-void psp_func_08AA383C(void) { psp_body_08AA383C(0x08AA383Cu); }
++void psp_func_08AA383C(void) { /* HAND EDIT (extra_pa): slots 3 (R+Triangle) and 2 (R+Square) read as items for the palette */
++    extern int extra_pa_slot_item(uint32_t obj, uint32_t slot, uint32_t *item_word);
++    uint32_t _w;
++    if (extra_pa_slot_item(r_a0, r_a2, &_w)) {
++        const uint32_t _ra = r_ra, _out = r_a1;
++        r_sp -= 32; psp_write32(r_sp + 16, _w);
++        r_a0 = _out; r_a1 = r_sp + 16; r_ra = 0; psp_func_08ACD5F8();
++        _w = psp_read32(r_sp + 16); r_sp += 32; r_ra = _ra;
++        r_v0 = ((_w & 0xFFu) << 24) | (((_w >> 8) & 0xFFu) << 16) | (((_w >> 16) & 0xFFu) << 8) | (_w >> 24);
++        return; }
++    psp_body_08AA383C(0x08AA383Cu); }
+ void psp_at_08AA3870(void) { psp_body_08AA383C(0x08AA3870u); }
+ void psp_at_08AA38C4(void) { psp_body_08AA383C(0x08AA38C4u); }
+ void psp_at_08AA3920(void) { psp_body_08AA383C(0x08AA3920u); }
+@@ -2141640,7 +2141729,8 @@
+     PSP_SP_CHECK(0x08AA3A98u);
+     return;
+ }
+-void psp_func_08AA3A3C(void) { psp_body_08AA3A3C(0x08AA3A3Cu); }
++void psp_func_08AA3A3C(void) { /* HAND EDIT (extra_pa): also report the R slots */ extern void extra_pa_find_hook(uint32_t, uint32_t);
++    const uint32_t _o = r_a0, _i = r_a1; psp_body_08AA3A3C(0x08AA3A3Cu); extra_pa_find_hook(_o, _i); }
+ void psp_at_08AA3A88(void) { psp_body_08AA3A3C(0x08AA3A88u); }
+ void psp_at_08AA3A8C(void) { psp_body_08AA3A3C(0x08AA3A8Cu); }
+ void psp_at_08AA3A90(void) { psp_body_08AA3A3C(0x08AA3A90u); }
+@@ -2147016,7 +2147106,8 @@
+     PSP_SP_CHECK(0x08AA5604u);
+     return;
+ }
+-void psp_func_08AA55D4(void) { psp_body_08AA55D4(0x08AA55D4u); }
++void psp_func_08AA55D4(void) { /* HAND EDIT (extra_pa): R slots go to record bytes 27-30 */ extern int extra_pa_set_hook(uint32_t, uint32_t, uint32_t);
++    if (extra_pa_set_hook(r_a0, r_a1, r_a2)) { r_v0 = 1; return; } psp_body_08AA55D4(0x08AA55D4u); }
+ 
+ /* ---------------------------------------------------------------
+  * psp_func_08AA560C  --  94 instructions, 460 bytes
+@@ -2149009,7 +2149100,17 @@
+     /* falls through into the next function */
+     psp_func_08AA6040();
+ }
+-void psp_func_08AA5F5C(void) { psp_body_08AA5F5C(0x08AA5F5Cu); }
++void psp_func_08AA5F5C(void) { /* HAND EDIT (extra_pa): slots 3 (R+Triangle) and 2 (R+Square) read as items for the palette */
++    extern int extra_pa_slot_item(uint32_t obj, uint32_t slot, uint32_t *item_word);
++    uint32_t _w;
++    if (extra_pa_slot_item(r_a0, r_a2, &_w)) {
++        const uint32_t _ra = r_ra, _out = r_a1;
++        r_sp -= 32; psp_write32(r_sp + 16, _w);
++        r_a0 = _out; r_a1 = r_sp + 16; r_ra = 0; psp_func_08ACD5F8();
++        _w = psp_read32(r_sp + 16); r_sp += 32; r_ra = _ra;
++        r_v0 = ((_w & 0xFFu) << 24) | (((_w >> 8) & 0xFFu) << 16) | (((_w >> 16) & 0xFFu) << 8) | (_w >> 24);
++        return; }
++    psp_body_08AA5F5C(0x08AA5F5Cu); }
+ void psp_at_08AA5F8C(void) { psp_body_08AA5F5C(0x08AA5F8Cu); }
+ void psp_at_08AA5FC8(void) { psp_body_08AA5F5C(0x08AA5FC8u); }
+ void psp_at_08AA603C(void) { psp_body_08AA5F5C(0x08AA603Cu); }
+@@ -2149773,7 +2149874,8 @@
+     PSP_SP_CHECK(0x08AA63F8u);
+     return;
+ }
+-void psp_func_08AA639C(void) { psp_body_08AA639C(0x08AA639Cu); }
++void psp_func_08AA639C(void) { /* HAND EDIT (extra_pa): also report the R slots */ extern void extra_pa_find_hook(uint32_t, uint32_t);
++    const uint32_t _o = r_a0, _i = r_a1; psp_body_08AA639C(0x08AA639Cu); extra_pa_find_hook(_o, _i); }
+ void psp_at_08AA63E8(void) { psp_body_08AA639C(0x08AA63E8u); }
+ void psp_at_08AA63EC(void) { psp_body_08AA639C(0x08AA63ECu); }
+ void psp_at_08AA63F0(void) { psp_body_08AA639C(0x08AA63F0u); }

@@ -30,6 +30,8 @@
 #include "textlog.h"
 #include "dlc_text.h"
 #include "pa_colour.h"
+#include "parec.h"
+#include "extra_pa.h"
 #endif
 
 #include <math.h>
@@ -268,6 +270,7 @@ static SDL_Gamepad *g_pad[MAX_PADS];
 static uint8_t stick_byte(int16_t v) { return (uint8_t)((v + 32768) >> 8); }
 static int g_pad_toggle;
 
+static int g_r1, g_r2;   /* which physical R is held (both send the game R) */
 static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     static const struct { SDL_GamepadButton b; uint32_t bit; } MAP[] = {
         { SDL_GAMEPAD_BUTTON_SOUTH, P_CROSS }, { SDL_GAMEPAD_BUTTON_EAST, P_CIRCLE },
@@ -279,6 +282,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     };
     uint32_t bits = 0;
     g_pad_toggle = 0;
+    g_r1 = g_r2 = 0;
 #ifndef SDL_PLATFORM_ANDROID
     const bool *keys = SDL_GetKeyboardState(NULL);
     if (SDL_GetKeyboardFocus() == g_win) {
@@ -302,7 +306,8 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         if (!p) continue;
         for (size_t k = 0; k < sizeof MAP / sizeof MAP[0]; k++) if (SDL_GetGamepadButton(p, MAP[k].b)) bits |= MAP[k].bit;
         if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) bits |= P_L;
-        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) bits |= P_R;
+        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) { bits |= P_R; g_r2 = 1; }
+        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) g_r1 = 1;
         const int16_t x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
         if (abs(x) + abs(y) > best) { best = abs(x) + abs(y); *ax = stick_byte(x); *ay = stick_byte(y); }
         const int16_t u = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), v = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY);
@@ -662,11 +667,15 @@ static void on_vblank(void) {
             }
         }
         const uint32_t game = ui_frame(pad | g_touch_bits, npads, toggle, &fx);
+#ifdef PSP2I_PAREC
+        parec_frame(game, g_r1, g_r2);
+#endif
         menu_apply(fx);
         if (ui_is_open()) { ax = ay = rx = ry = 128; }
         if (!g_menu.rs_on) rx = ry = 128;
         cheats_tick(game);
-        psp_ctrl_set(ui_is_open() ? game : target_lock_buttons(game), ax, ay);   /* L target lock: Hold or Toggle */
+        const uint32_t to_game = extra_pa_frame(game, g_r1, g_r2, (g_touch_bits & P_R) != 0, ui_is_open());   /* R1/R2 split and R Photon Arts (Additional PA mod) */
+        psp_ctrl_set(ui_is_open() ? to_game : target_lock_buttons(to_game), ax, ay);   /* L target lock: Hold or Toggle */
         camera_set_stick(rx, ry);
         {   /* the right stick turns the character only where the field camera is not running */
             static uint64_t last_calls; static int quiet;
@@ -1042,6 +1051,10 @@ int main(int argc, char **argv) {
     textlog_init(g_base);
     dlc_text_init(g_base);
     pa_colour_init(g_base);
+    extra_pa_init(g_base);
+#ifdef PSP2I_PAREC
+    parec_init(g_base);
+#endif
     gl_ge_set_gpu_vertex(ui_gpu_vertex());
     {   /* HD texture pack (PPSSPP format): the game folder first, then PPSSPP's own folders */
         char d[1200];

@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <psprecomp/mem.h>
+#ifdef PSP2I_PAREC
+#include "parec.h"
+#endif
 
 #define PA_COLOURS 0x08180000u   /* unused kernel memory, zero on every run checked */
 #define CHR_WEAPON 0x2B0u
@@ -49,6 +52,9 @@ void pa_colour_init(const char *base) {
 void pa_colour_set_mod(int on) { g_mod = on != 0; g_on = g_ini || g_mod; }
 
 uint32_t pa_colour(uint32_t col, uint32_t chr) {
+#ifdef PSP2I_PAREC
+    parec_note_chr(chr);
+#endif
     if (!g_on || !col || chr < 0x08800000u || chr >= 0x0A000000u) return col;
     const uint32_t wep = psp_read32(chr + CHR_WEAPON);
     if (wep < 0x08800000u || wep >= 0x0A000000u) return col;

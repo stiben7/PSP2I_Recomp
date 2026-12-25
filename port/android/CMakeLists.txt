@@ -57,12 +57,18 @@ add_library(main SHARED
     ${PORT}/host/textlog.c
     ${PORT}/host/dlc_text.c
     ${PORT}/host/pa_colour.c
+    ${PORT}/host/parec.c
+    ${PORT}/host/extra_pa.c
     ${PORT}/host/target_lock.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})
 target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split
                            ${PSPRECOMP_DIR}/tools/allegrexrecomp)
 target_compile_definitions(main PRIVATE PSP2I_GLES)
+option(PSP2I_PAREC "Photon Art input recorder (diagnostic, slower)" OFF)
+if(PSP2I_PAREC)
+    target_compile_definitions(main PRIVATE PSP2I_TRACE_ENTER PSP2I_PAREC)
+endif()
 if(NOT HAVE_GAME_CODE)
     target_compile_definitions(main PRIVATE PSP2I_NO_GAME_CODE)
 endif()

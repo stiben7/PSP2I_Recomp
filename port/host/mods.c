@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "cheats.h"
+#include "extra_pa.h"
 #include "pa_colour.h"
 #include "texpack.h"
 
@@ -21,6 +22,7 @@ typedef struct {
     char dir[128], name[96], hint[200];
     char tex[1200], codes[1200], files[1200], boost[1200];   /* "" if it has none */
     int on, at_start, pack, pa_element;   /* pa_element: photon_arts=element in mod.ini */
+    int extra_pa;                         /* extra_photon_arts=on in mod.ini (port/host/extra_pa.c) */
 } mod;
 static mod g_mod[MAX_MODS];
 static int g_n;
@@ -54,12 +56,13 @@ static void read_about(mod *m) {
             else if (!strcasecmp(k, "version")) snprintf(ver, sizeof ver, "%s", v);
             else if (!strcasecmp(k, "description")) snprintf(desc, sizeof desc, "%s", v);
             else if (!strcasecmp(k, "photon_arts")) m->pa_element = !strcasecmp(v, "element");
+            else if (!strcasecmp(k, "extra_photon_arts")) m->extra_pa = !strcasecmp(v, "on");
         }
         fclose(f);
     }
-    char what[64] = "";
-    snprintf(what, sizeof what, "%s%s%s%s", m->tex[0] ? "textures, " : "", m->files[0] ? "game files, " : "", m->codes[0] ? "codes, " : "",
-             m->boost[0] || m->pa_element ? "effect colours, " : "");
+    char what[80] = "";
+    snprintf(what, sizeof what, "%s%s%s%s%s", m->tex[0] ? "textures, " : "", m->files[0] ? "game files, " : "", m->codes[0] ? "codes, " : "",
+             m->boost[0] || m->pa_element ? "effect colours, " : "", m->extra_pa ? "combat, " : "");
     const size_t n = strlen(what);
     if (n) { what[n - 2] = 0; what[0] = (char)toupper((unsigned char)what[0]); }
     else snprintf(what, sizeof what, "Nothing usable in this folder");
@@ -121,6 +124,13 @@ static void colours(void) {
     pa_colour_set_mod(pa);
 }
 
+/* combat: R+Triangle / R+Square Photon Arts for melee weapons and guns (port/host/extra_pa.c) */
+static void combat(void) {
+    int on = 0;
+    for (int i = 0; i < g_n; i++) if (g_mod[i].on) on |= g_mod[i].extra_pa;
+    extra_pa_set_mod(on);
+}
+
 static void readme(void) {
     char p[1200];
     snprintf(p, sizeof p, "%s/README.txt", g_root);
@@ -136,7 +146,8 @@ static void readme(void) {
           "  files/PSP_GAME/...   files that replace the ones on the disc, in the same folders\n"
           "  cheats.ini           codes in the CWCheat format; all of them are on while the mod is on\n"
           "  boost.txt            effect colours: \"<texture hash> <gain> [RRGGBB]\" or \"<hash> tint RRGGBB RRGGBB\"\n"
-          "  photon_arts=element  (in mod.ini) Photon Arts take the colour of the weapon's element\n\n"
+          "  photon_arts=element  (in mod.ini) Photon Arts take the colour of the weapon's element\n"
+          "  extra_photon_arts=on (in mod.ini) melee weapons and guns get R+Triangle and R+Square Photon Arts\n\n"
           "When two mods change the same thing, the one later in the alphabet wins.\n", f);
     fclose(f);
 }
@@ -186,6 +197,7 @@ void mods_init(const char *base) {
     if (g_nfile) { psp_io_set_redirect(redirect); fprintf(stderr, "mods: %d disc files replaced\n", g_nfile); }
     textures();
     colours();
+    combat();
 }
 
 void mods_load_codes(void) {
@@ -206,6 +218,7 @@ void mods_set(int i, int on) {
     m->on = on != 0;
     cheats_pack_enable(m->pack, m->on);
     if (m->boost[0] || m->pa_element) colours();
+    if (m->extra_pa) combat();
     if (m->tex[0]) textures();
     if (m->tex[0] || m->boost[0]) gl_ge_reload_pack();
 }

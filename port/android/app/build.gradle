@@ -44,6 +44,7 @@ android {
             cmake {
                 arguments "-DSDL_DIR=${sdlDir}", '-DANDROID_STL=c++_shared',
                           "-DCMAKE_JOB_POOLS=compile=${psp2iJobs}", '-DCMAKE_JOB_POOL_COMPILE=compile'
+                if (project.hasProperty('parec')) arguments '-DPSP2I_PAREC=ON'   // Photon Art input recorder (diagnostic)
                 targets 'main', 'psp2i_atrac'
             }
         }
