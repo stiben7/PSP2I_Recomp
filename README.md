@@ -177,6 +177,18 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **Mods**: folders with a `mod.ini` that replace game files or add textures, each switchable in the Mods tab.
 * **My mods** (in [`mods/`](mods/README.md)):
   * **Additional PA for melee and range**: melee weapons and guns get R+△ and R+□ Photon Arts, set in the game's own Photon Art slot window and used with R1, with the rod's R tab, names, icons and glow. R2 is guard.
+
+    Inspired by PSO2, where every weapon can carry several Photon Arts at once. The game's own Photon Art window gets two new buttons, **R + △** and **R + □**:
+
+    ![Assigning a Photon Art to R + triangle](docs/android/mod_pa_menu.jpg)
+
+    Holding R switches the palette to the R arts, with the R tab lit (normal on the left, R held on the right):
+
+    ![Palette, normal and with R held](docs/android/mod_pa_palette.jpg)
+
+    In a fight, with Boost Photon Colors on (the fire element trail on the left):
+
+    ![Photon Arts in a fight](docs/android/mod_pa_action.jpg)
   * **Boost Photon Colors**: brighter element colours on weapon swings, and Photon Arts in the colour of the weapon's element.
 
 ### Building this fork
