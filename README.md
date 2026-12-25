@@ -181,6 +181,8 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 
 * **Cheats**: reads PPSSPP / CWCheat files (`cheats/NPJH50332.ini` in the game folder, or PPSSPP's own `PSP/Cheats/NPJH50332.ini`). Cheats that patch the game's code also work: the 71 functions those codes touch are run by an interpreter while they are patched (`port/android/cheat_funcs.txt`). Your saves are copied to `save_backups/<date>` the first time a cheat is switched on each session.
 * **Mods**: folders with a `mod.ini` that replace game files or add textures, each switchable in the Mods tab.
+> **Note on the mods:** I have only tested them on my AYN Odin 2 Portal, so they might not work on every device. If a mod doesn't work for you, please [open an issue](https://github.com/stiben7/PSP2I_Recomp/issues) with your device name and what happened, and add your `psp2i_log.txt` if you can.
+
 * **My mods** (in [`mods/`](mods/README.md)):
   * **Additional PA for melee and range**: melee weapons and guns get R+△ and R+□ Photon Arts, set in the game's own Photon Art slot window and used with R1, with the rod's R tab, names, icons and glow. R2 is guard.
 
