@@ -14,6 +14,8 @@ AI-generated code and suggestions are reviewed, tested, and integrated as part o
 
 ## Android edition (this fork)
 
+This fork is built on [zmbkilla's PSP2I_Recomp](https://github.com/zmbkilla/PSP2I_Recomp) and its [psprecomp](https://github.com/zmbkilla/psprecomp) runtime: the recompilation itself is their work, and all credit for it goes to them. *Phantasy Star Portable 2 Infinity* belongs to SEGA; this is an unofficial fan project and contains no game files.
+
 In my fork I made an Android build tuned for handhelds, which I test on my AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740). I added optional graphics upgrades, a new interface, cheats, mods and an optional HD texture layer. Every graphics effect I added is optional and can be turned off in the settings panel.
 
 > **AI disclosure:** I built this Android edition with the help of AI tools: **Claude Code** for code, reverse engineering and debugging; **SeedVR2** for upscaling portraits and textures; and **Codex (ChatGPT)** for enhancing the enemy portraits. I review and test every change on my own device.
@@ -412,6 +414,14 @@ The game's ATRAC3plus music is decoded by **FFmpeg**'s ATRAC decoder, built as i
 ### PSP2i Community
 
 Thanks to the **Phantasy Star Portable 2 Infinity community** for research and documentation of the game and providing mods like the fan translated patch. Thanks to Blade for the logo
+
+### This fork
+
+* **[zmbkilla](https://github.com/zmbkilla)**: the PSP2i recompilation and psprecomp, which this fork is built on.
+* **Rozalin**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration), the base HD texture pack. **M4he**: [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack).
+* **[AWKatz](https://github.com/AWKatz/PSP2I_Recomp_Online)**: the dedicated server I plan to build online play on.
+* **SeedVR2** (ByteDance Seed) for the upscales, and the **Michroma** font (SIL Open Font License).
+* **SEGA** for Phantasy Star Portable 2 Infinity and its art.
 
 ## Licences
 
