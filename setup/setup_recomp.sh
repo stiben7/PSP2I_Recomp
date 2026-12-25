@@ -102,7 +102,7 @@ step 3 target "Which version to build"
 if [ "$OS" = Darwin ]; then HOSTT=mac; else HOSTT=linux; fi
 if [ -z "$TARGET" ] && [ "$NONINT" = 0 ]; then
     if [ "$HOSTT" = mac ]; then say "1 = Mac (built on this Mac)"; else say "1 = Linux (built on this PC)"; fi
-    say "2 = Android (an .apk, built on this computer)"
+    say "2 = Android (an .apk, built on this computer): the unofficial remaster"
     say "3 = Windows (built on Windows, with setup_recomp.bat)"
     read -r -p "Version to build [1]: " a
     case "$a" in 2) TARGET=android ;; 3) TARGET=windows ;; *) TARGET=$HOSTT ;; esac

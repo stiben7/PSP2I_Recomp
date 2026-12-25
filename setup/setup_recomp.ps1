@@ -97,7 +97,7 @@ Say "Disc image: $Iso"
 Step 3 "target" "Which version to build"
 if (-not $Target -and -not $NonInteractive) {
     Say "1 = Windows (built on this PC)"
-    Say "2 = Android (an .apk, built on this PC)"
+    Say "2 = Android (an .apk, built on this PC): the unofficial remaster"
     Say "3 = Mac (built on a Mac, with setup_recomp.sh)"
     Say "4 = Linux (built on Linux, with setup_recomp.sh)"
     $Target = switch ((Read-Host "Version to build [1]").Trim()) { "2" { "android" } "3" { "mac" } "4" { "linux" } default { "windows" } }

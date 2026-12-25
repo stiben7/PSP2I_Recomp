@@ -28,6 +28,17 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 
 <a href="https://ko-fi.com/zvenx"><img src="https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white" alt="Support this project on Ko-fi"></a>
 
+### How to get it
+
+There is no APK to download: it would contain the game's code, which belongs to SEGA. The setup script builds it on your computer from **your own dump** of the game.
+
+1. Download `psp2i-setup.zip` from [Releases](../../releases) and unzip it.
+2. Windows: double-click `setup_recomp.bat`. macOS or x86_64 Linux: `bash setup_recomp.sh`.
+3. Give it your .iso, choose **2 (Android)**, and a folder with about 9 GB free. The APK ends up in `<folder>/Android/psp2i-android.apk`.
+4. Install it, then pick a data folder, your .iso and (optionally) your PSP fonts on the first-run screen.
+
+HD textures are a separate download: see [HD texture pack](#hd-texture-pack-optional-separate-download-in-progress).
+
 ### Roadmap
 
 What I'm working on next, easiest first. Graphics comes first, then online play, then the Windows and macOS versions, then mods.
@@ -221,7 +232,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 git clone --recursive -b psp2i-unofficial-remaster+arm64recomp https://github.com/stiben7/PSP2I_Recomp.git
 ```
 
-The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds my runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
+For a normal build, use the setup script ([How to get it](#how-to-get-it)): it clones this branch, generates the game code from your EBOOT and applies `port/patches/game_gen.patch` (my hand edits to the generated code). The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds my runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
 
 ### Other fixes
 
@@ -236,6 +247,7 @@ The APK contains **no textures**. HD textures are an optional install, in two pa
 
 1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
 2. **My HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
+3. **Enemy textures**: `psp2i-hd-enemies.zip` from the same release, for **Textures Medium** (SeedVR2) and **High** (ChatGPT). Unzip it over the HD layer.
 
 **Install**
 
