@@ -219,14 +219,14 @@ void ui_init(menu_state *m) {
 
 /* ------------------------------------------------------------------ the settings list */
 
-enum { T_GRAPHICS, T_PERF, T_CONTROLS, T_UI, T_AUDIO, T_CHEATS, T_MODS, T_N };
-static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "INTERFACE", "AUDIO", "CHEATS", "MODS" };
+enum { T_GRAPHICS, T_PERF, T_CONTROLS, T_UI, T_AUDIO, T_SAVES, T_CHEATS, T_MODS, T_N };
+static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "INTERFACE", "AUDIO", "SAVES", "CHEATS", "MODS" };
 
 enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_REFL, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM };
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -281,9 +281,13 @@ static const item TAB3[] = {
     { I_VOL_MUSIC, K_SLIDER, "Music", NULL, 0, 100, 10 },
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
 };
-static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, NULL, NULL };
+static const item TAB_SAVES[] = {
+    { I_SAVE_IMPORT, K_ACTION, "Import saves", "From PPSSPP or a PSP: pick its SAVEDATA folder. Your saves now are backed up first", 0, 0, 0 },
+    { I_SAVE_KEYS, K_ACTION, "Keys file", "Your own psp_keys.txt, needed to read PSP and PPSSPP saves. Applies the next time the game starts", 0, 0, 0 },
+};
+static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, TAB_SAVES, NULL, NULL };
 #define N_OF(a) ((int)(sizeof a / sizeof a[0]))   /* counted from the lists: a typed count hid items added later */
-static const int TAB_LEN[T_N] = { N_OF(TAB0), N_OF(TAB1), N_OF(TAB2), N_OF(TAB_UI), N_OF(TAB3), 0, 0 };
+static const int TAB_LEN[T_N] = { N_OF(TAB0), N_OF(TAB1), N_OF(TAB2), N_OF(TAB_UI), N_OF(TAB3), N_OF(TAB_SAVES), 0, 0 };
 
 static int choice_count(int id) {
     switch (id) {
@@ -441,6 +445,10 @@ static void step_item(const item *it, int dir) {
         if (it->id == I_OSD_RESET) {
             C.osd_x = 0.012f; C.osd_y = 0.02f; C.cog_x = 0.955f; C.cog_y = 0.09f;
             g_fx |= MFX_TOUCH;
+        }
+        if (it->id == I_SAVE_IMPORT || it->id == I_SAVE_KEYS) {   /* the system picker, on a thread of its own (sdl_main.c) */
+            extern void android_import(int keys);
+            android_import(it->id == I_SAVE_KEYS);
         }
         return;
     }
@@ -670,7 +678,7 @@ static layout lay(int cw, int ch, float slide) {
     L.close = (box){ L.panel.x + pw - 120 * u, 20 * u, 96 * u, 88 * u };
     L.rail = (box){ L.panel.x, L.header.h, 300 * u, (float)ch - L.header.h };
     L.content = (box){ L.rail.x + L.rail.w, L.header.h, pw - L.rail.w, (float)ch - L.header.h };
-    for (int i = 0; i < T_N; i++) L.tab[i] = (box){ L.rail.x + 18 * u, L.rail.y + (28 + i * 104) * u, L.rail.w - 36 * u, 88 * u };
+    for (int i = 0; i < T_N; i++) L.tab[i] = (box){ L.rail.x + 18 * u, L.rail.y + (24 + i * 94) * u, L.rail.w - 36 * u, 80 * u };
     L.row_h = 104 * u;
     return L;
 }
@@ -1124,6 +1132,21 @@ static void text_fit(float x, float y, float size, const char *s, col c, int ali
     text(x, y, size, b, c, align, weight, spacing);
 }
 
+/* The chosen settings row's hint in full, when the row has to cut it short (it stops at the value box) */
+static const char *row_note(void) {
+    static char b[300];
+    b[0] = 0;
+    if (is_list(g_tab) || g_sel[g_tab] >= TAB_LEN[g_tab]) return b;
+    const int r = g_sel[g_tab], n = TAB_LEN[g_tab];
+    const item *it = &TABS[g_tab][r];
+    const layout L = lay(g_cw, g_ch, 1.0f);
+    const float u = L.u;
+    const box rb = row_box(&L, r, n), vb = value_box(&L, rb);
+    const float size = rb.h <= 70 * u ? 18 * u : 20 * u;
+    if (it->hint && text_w(it->hint, size, 0.5f * u) > vb.x - rb.x - 58 * u) snprintf(b, sizeof b, "%s", it->hint);
+    return b;
+}
+
 /* The chosen row in full, for the ones the list has to cut short. */
 static const char *list_note(void) {
     static char b[300];
@@ -1256,8 +1279,9 @@ static void draw_panel(float slide) {
         const int two = hint && rb.h > 52 * u;
         const float ty = rb.y + rb.h / 2 - (two ? small ? 28 : 34 : 17) * u;
         text(rb.x + 34 * u, ty, (two && small ? 26 : 30) * u, it->label, focus ? WHITE : TH->label, 0, 0.03f, 0.5f * u);
-        if (two) text(rb.x + 34 * u, ty + (small ? 32 : 40) * u, (small ? 18 : 20) * u, hint, restart ? TH->warn : GREY, 0, 0, 0.5f * u);
         const box vb = value_box(&L, rb);
+        if (two) text_fit(rb.x + 34 * u, ty + (small ? 32 : 40) * u, (small ? 18 : 20) * u, hint, restart ? TH->warn : GREY, 0, 0, 0.5f * u,
+                          vb.x - rb.x - 58 * u);   /* stops at the value box; the chosen row's hint is in full at the bottom */
         char v[48];
         value_text(it, v, sizeof v);
         if (it->kind == K_SLIDER) {
@@ -1269,7 +1293,7 @@ static void draw_panel(float slide) {
             text(vb.x + vb.w - 10 * u, cy - 16 * u, 28 * u, v, WHITE, 2, 0.04f, 0);
         } else if (it->kind == K_ACTION) {
             rect(vb, 10 * u, TH->action_bg);
-            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, "RESET", WHITE, 1, 0.08f, 3 * u);
+            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_KEYS ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
         } else {
             rect(vb, 10 * u, TH->chip);
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", focus ? RED : DIM, 0, 0.1f, 0);
@@ -1284,8 +1308,8 @@ static void draw_panel(float slide) {
         rect((box){ L.content.x + L.content.w - 18 * u, y0 + h * (float)t / (float)n, 6 * u, h * (float)v / (float)n }, 3 * u, RED);
     }
     text_fit(L.content.x + 34 * u, (float)g_ch - 70 * u, 21 * u, is_list(g_tab) ? list_note()[0] ? list_note() : "D-pad: choose and change   Cross: change   Touch: drag to scroll, tap to change"
-                                                                                   : "D-pad: choose and change   Cross: change   Touch: tap a value, drag a slider",
-         is_list(g_tab) && list_note()[0] ? GREY : DIM, 0, 0, 0.5f * u, L.content.w - 80 * u);
+                                                                                   : row_note()[0] ? row_note() : "D-pad: choose and change   Cross: change   Touch: tap a value, drag a slider",
+         (is_list(g_tab) ? list_note()[0] : row_note()[0]) ? GREY : DIM, 0, 0, 0.5f * u, L.content.w - 80 * u);
 }
 
 void ui_draw(int cw, int ch) {

@@ -542,6 +542,101 @@ public class PSP2iActivity extends SDLActivity {
         }
     }
 
+    /* ---- Settings > Saves ---- */
+    private static final java.util.concurrent.atomic.AtomicBoolean sImporting = new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static void toast(final String msg) {
+        final PSP2iActivity a = sSelf;
+        if (a != null) a.runOnUiThread(() -> android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_LONG).show());
+    }
+
+    /* the save folders (NPJH50332...) in what was picked: the folder itself, its children, SAVEDATA/ or PSP/SAVEDATA/ */
+    private static java.util.List<String[]> findSaves(ContentResolver cr, Uri tree) {
+        final java.util.List<String[]> out = new java.util.ArrayList<>();
+        final String root = DocumentsContract.getTreeDocumentId(tree);
+        String name = null;
+        try (Cursor c = cr.query(DocumentsContract.buildDocumentUriUsingTree(tree, root), COLUMNS, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(1);
+        } catch (Exception e) {
+        }
+        if (name != null && name.toUpperCase().startsWith("NPJH50332")) { out.add(new String[] { root, name }); return out; }
+        String dir = root;
+        String sd = findChild(cr, tree, dir, "SAVEDATA");
+        if (sd == null) { final String psp = findChild(cr, tree, dir, "PSP"); if (psp != null) sd = findChild(cr, tree, psp, "SAVEDATA"); }
+        if (sd != null) dir = sd;
+        try (Cursor c = cr.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir), COLUMNS, null, null, null)) {
+            while (c != null && c.moveToNext())
+                if (Document.MIME_TYPE_DIR.equals(c.getString(2)) && c.getString(1).toUpperCase().startsWith("NPJH50332"))
+                    out.add(new String[] { c.getString(0), c.getString(1) });
+        } catch (Exception e) {
+        }
+        return out;
+    }
+
+    public static void importSaves() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
+        try {
+            final Uri tree = pick(true);
+            if (tree == null) return;
+            final ContentResolver cr = a.getContentResolver();
+            final java.util.List<String[]> saves = findSaves(cr, tree);
+            if (saves.isEmpty()) { toast("No PSP2i saves (NPJH50332...) there. Pick PPSSPP's or the PSP's SAVEDATA folder."); return; }
+            final File dst = new File(data, "GameData/ms/PSP/SAVEDATA");
+            String backup = null;
+            final File[] now = dst.listFiles();
+            if (now != null && now.length > 0) {
+                backup = "save_backups/import_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date());
+                final File b = new File(data, backup + "/SAVEDATA");
+                if (!b.mkdirs()) { toast("Could not back up your saves first, so nothing was imported."); return; }
+                copyMissing(dst, b);
+            }
+            int n = 0;
+            for (String[] sv : saves) {
+                final File out = new File(dst, sv[1]);
+                if ((out.isDirectory() || out.mkdirs()) && copyTree(cr, tree, sv[0], out)) n++;
+            }
+            final boolean keys = new File(data, "keys/psp_keys.txt").exists();
+            toast("Imported " + n + " save folder" + (n == 1 ? "" : "s") + (backup != null ? ". Your old saves are in " + backup : "")
+                  + (keys ? "." : ". To read them, also add your keys file (Saves > Keys file)."));
+        } finally {
+            sImporting.set(false);
+        }
+    }
+
+    public static void importKeys() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
+        try {
+            final Uri uri = pick(false);
+            if (uri == null) return;
+            final File dir = new File(data, "keys"), out = new File(dir, "psp_keys.txt");
+            if (!dir.isDirectory() && !dir.mkdirs()) { toast("Could not make the keys folder."); return; }
+            final java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            try (InputStream in = a.getContentResolver().openInputStream(uri)) {
+                byte[] b = new byte[8192];
+                int r;
+                while ((r = in.read(b)) > 0) { buf.write(b, 0, r); if (buf.size() > 65536) break; }
+            } catch (Exception e) {
+                toast("Could not read that file.");
+                return;
+            }
+            if (buf.size() == 0 || buf.size() > 65536) { toast("That doesn't look like a keys file (psp_keys.txt)."); return; }
+            if (out.exists()) out.renameTo(new File(dir, "psp_keys.txt.bak"));
+            try (OutputStream o = new FileOutputStream(out)) {
+                buf.writeTo(o);
+            } catch (Exception e) {
+                toast("Could not save the keys file.");
+                return;
+            }
+            toast("Keys file saved. Restart the game to use it.");
+        } finally {
+            sImporting.set(false);
+        }
+    }
+
     private static final String[] COLUMNS = {
         Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
     };

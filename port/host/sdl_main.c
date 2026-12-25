@@ -872,6 +872,23 @@ static int android_copy_fonts(void) {
     return ok;
 }
 
+/* Settings > Saves: PSP2iActivity.importSaves / importKeys open the system picker and copy; on a thread of
+   its own so the game keeps running while the picker is up */
+static int import_thread(void *arg) {
+    JNIEnv *env;
+    jclass c = activity_class(&env);
+    if (!c) return 0;
+    jmethodID m = (*env)->GetStaticMethodID(env, c, arg ? "importKeys" : "importSaves", "()V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+    return 0;
+}
+void android_import(int keys) {   /* the Java side ignores a second press while its picker is up */
+    SDL_Thread *t = SDL_CreateThread(import_thread, "import", keys ? (void *)1 : NULL);
+    if (t) SDL_DetachThread(t);
+}
+
 static void android_setup_done(void) {   /* closes the first-run screen (PSP2iActivity.setupDone) */
     JNIEnv *env;
     jclass c = activity_class(&env);
