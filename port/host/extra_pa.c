@@ -41,12 +41,13 @@ int g_extra_pa_window;
 #define P_TRI 0x1000u
 #define P_SQU 0x8000u
 #define REC_TYPE 5      /* record +5: weapon type */
+#define HAS_ART 24  /* record +24: the weapon type again while it has an art, 0 when its art was removed */
 #define ART 25          /* record +25/+26: the Photon Art the game uses, and its level */
 #define R_TRI 27        /* +27/+28: the R+Triangle art; +29/+30: R+Square (level 0 = empty) */
 #define R_SQU 29
 
 static int g_on, g_logs;
-static struct { int on; uint32_t rec, id; uint8_t pa, lv, slot; } g_swap;   /* what to put back */
+static struct { int on; uint32_t rec, id; uint8_t b24, pa, lv, slot; } g_swap;   /* what to put back */
 /* A melee art's glow and particles come from a per-character effect record (list at *0x08ED8CC4, +12
  * weapon type, +13 art, +14 level) that the game builds only when an art is set on the weapon
  * (0x08AA560C calls 0x08AB4DC8(character slot, type, art, level)). So a swap queues that call, and the
@@ -118,10 +119,39 @@ int extra_pa_set_hook(uint32_t obj, uint32_t item, uint32_t slot) {
     return 1;
 }
 
+/* before the weapon's "clear slot" (+252: melee 0x08AA58D4, gun 0x08AA2C64). The game's own clear ignores
+ * the slot and empties the weapon's art, so choosing an art that is already on R+Triangle (slot 3) or
+ * R+Square (slot 2) took it from the wrong place. Here those slots empty their R bytes instead, like a
+ * rod's R techs */
+int extra_pa_clear_hook(uint32_t obj, uint32_t slot) {
+    if (!g_extra_pa_window || (slot != 2 && slot != 3) || !valid(obj) || !melee_or_gun(psp_read8(obj + 45))) return 0;
+    const uint32_t at = obj + 40 + (slot == 3 ? R_TRI : R_SQU);
+    if (!psp_read8(at + 1)) return 0;
+    fprintf(stderr, "extra pa: %s cleared (was art %u lv %u) on weapon %x\n", slot == 3 ? "R+Triangle" : "R+Square",
+            psp_read8(at), psp_read8(at + 1), psp_read32(obj + 40));
+    psp_write8(at, 0); psp_write8(at + 1, 0);
+    return 1;
+}
+
+/* the menu's "remove art from slot" (0x08A295F0, called from 0x089F3000 with the weapon object in s0):
+ * for a melee weapon or gun it gives up when record +24 says the weapon has no art of its own, so an R art
+ * could not be removed from a weapon whose main art was removed. For slots 2/3 holding an R art the hand
+ * edit sends the remove request (0x08A27074, what 0x08A295F0 does once its checks pass) itself. (Setting
+ * +24 for the call instead was wrong: the request keeps a copy of the record and writes it back later, so
+ * the removed main art came back in the menu.) */
+int extra_pa_remove_direct(uint32_t obj, uint32_t slot) {
+    if (!g_extra_pa_window || (slot != 2 && slot != 3) || !valid(obj)) return 0;
+    if (!melee_or_gun(psp_read8(obj + 45)) || !psp_read8(obj + 40 + (slot == 3 ? R_TRI : R_SQU) + 1)) return 0;
+    return psp_read8(obj + 40 + HAS_ART) == 0;
+}
+
 static void undo(void) {
     if (!g_swap.on) return;
     const uint32_t rec = g_swap.rec;
-    if (psp_read32(rec) == g_swap.id) { psp_write8(rec + ART, g_swap.pa); psp_write8(rec + ART + 1, g_swap.lv); fx_queue(rec, g_swap.pa, g_swap.lv); }
+    if (psp_read32(rec) == g_swap.id) {
+        psp_write8(rec + HAS_ART, g_swap.b24); psp_write8(rec + ART, g_swap.pa); psp_write8(rec + ART + 1, g_swap.lv);
+        if (g_swap.lv) fx_queue(rec, g_swap.pa, g_swap.lv);
+    }
     g_swap.on = 0;
 }
 
@@ -170,7 +200,8 @@ uint32_t extra_pa_frame(uint32_t game, int r1, int r2, int touch_r, int menu_ope
     if (g_swap.on && g_swap.slot == want) { if (pressed) fx_queue(rec, psp_read8(rec + ART), psp_read8(rec + ART + 1)); return game; }
     undo();
     g_swap.on = 1; g_swap.rec = rec; g_swap.id = id; g_swap.slot = (uint8_t)want;
-    g_swap.pa = psp_read8(rec + ART); g_swap.lv = psp_read8(rec + ART + 1);
+    g_swap.b24 = psp_read8(rec + HAS_ART); g_swap.pa = psp_read8(rec + ART); g_swap.lv = psp_read8(rec + ART + 1);
+    psp_write8(rec + HAS_ART, type);   /* a weapon with no art of its own has 0 here, and its art button then does nothing */
     psp_write8(rec + ART, psp_read8(rec + want)); psp_write8(rec + ART + 1, psp_read8(rec + want + 1));
     fx_queue(rec, psp_read8(rec + want), psp_read8(rec + want + 1));
     if (g_logs++ < 60) fprintf(stderr, "extra pa: %s on weapon %x type %u: art %u lv %u (normal %u lv %u)\n",
