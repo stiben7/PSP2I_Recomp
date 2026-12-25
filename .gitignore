@@ -82,3 +82,7 @@ port/android/app/.cxx/
 port/android/local.properties
 
 keys/
+
+# local build copies (APKs hold recompiled game code: never commit)
+port/android/engine_backup/
+.DS_Store

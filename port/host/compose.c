@@ -240,7 +240,7 @@ void npc_models_remap(uint32_t *pack, uint32_t *entry) {
    from them, one for each copy of them in the NPC pack. <base>/npc_models/events.p2ov: 'P2OV', u32 2, u32 count, then per archive u32 pack,
    u32 entry, u64 disc offset of the original, u32 length, the 64 bytes the disc holds there, the archive. They are
    bigger than their slots: the read of each archive gets them, and the reads of its neighbours get the disc. */
-#define NPC_EV_MAX 16
+#define NPC_EV_MAX 48
 static struct { uint32_t pack, entry, len; uint64_t at; uint8_t *data; int installed; } g_ev[NPC_EV_MAX];
 static int g_nev;
 static void ev_load(void) {

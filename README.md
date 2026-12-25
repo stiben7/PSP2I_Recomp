@@ -39,6 +39,19 @@ There is no APK to download: it would contain the game's code, which belongs to 
 
 HD textures are a separate download: see [HD texture pack](#hd-texture-pack-optional-separate-download-in-progress).
 
+### What's new
+
+**26 December 2026: PSU-style lighting and shading**
+
+I compared the game with Phantasy Star Universe's PC client to see where its deeper look comes from. PSU has no colour grading and its textures have the same brightness; the difference is real shadows, glare, and how characters and areas are shaded. These options bring that over. All are in **Settings → Graphics**, off by default, and can be switched while playing.
+
+* **Character lighting: PSU style.** A fourth choice next to Off, Soft and Full. Characters get a clear lit side and shaded side with a warm and cool tint, a soft rim, and a light streak across the hair like PSU's.
+* **Sun shading** (Off / Gentle / Strong). Walls, slopes and the sides of objects that face away from the light are darker, while flat ground keeps its brightness. It uses the same light direction as the shadows, so rooms and fields get corners and depth. Needs Real shadows.
+* **Color filter: Natural.** Sits between PSU less and PSU accurate: the contrast of the first with the darker mid-tones of the second, so lamps and glows stand out. Enhanced is gone, since it was hard to tell from Off.
+* **Shadow light: Area light (experimental).** Tries to find each map's own light direction from its painted shading, so shadows fall the way the area is lit. It only locks on in some areas; elsewhere the fixed light is used.
+* **Rounding (experimental).** Cuts the triangles of characters, enemies and objects finer on the GPU and rounds them, so shoulders and arms lose their corners. It works, but it cost me about 9 fps on my Odin 2 Portal, and thin details and reflections can sink into the skin. Off unless you want to try it.
+* The shadows no longer drag behind the camera when Area light is on.
+
 ### Roadmap
 
 What I'm working on next, easiest first. Graphics comes first, then online play, then the Windows and macOS versions, then mods.
@@ -109,7 +122,11 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Object shadows**: trees, plants, furniture and scenery cast shadows too, with a longer shadow draw distance.
 * **Contact shadows**: small, soft shadows where things touch the ground.
 * **Ambient occlusion** (Off / Low / High): softly darkens corners, creases and the spots where objects meet.
-* **Character lighting** (Off / Soft / Full): Full also shades the characters themselves.
+* **Character lighting** (Off / Soft / Full / PSU style): Full also shades the characters themselves. PSU style gives them a lit and a shaded side, a rim and a hair streak, as in Phantasy Star Universe.
+* **Sun shading** (Off / Gentle / Strong): sides of the scenery that face away from the light are darker; flat ground stays as it is. Needs Real shadows.
+* **Shadow light** (Fixed / Area light): Area light is experimental and looks for each map's own light direction.
+* **Color filter** (Off / PSU less / Natural / PSU accurate): contrast, saturation and gamma of the final picture, for PSU's deeper look.
+* **Rounding** (experimental, off by default): rounds the corners of models on the GPU. Heavy.
 * **Glow** (0–100 slider): bloom around blades, spells, lamps and screens.
 
   Glow at 0, 50 and 100:

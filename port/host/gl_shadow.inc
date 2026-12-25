@@ -67,9 +67,14 @@ static GLint u_shc_sm, u_shc_k;
 static uint64_t n_sh_frames, n_sh_casts, n_sh_hidden, n_sh_far, n_sh_late, n_sh_over;
 
 void gl_ge_set_shadows(int mode) { g_sh_mode = mode < 0 || mode > 3 ? 0 : mode; }
-void gl_ge_set_char_light(int mode) { g_sh_char = mode < 0 || mode > 2 ? 0 : mode; }
+static volatile int g_sh_sun;   /* sun shading on the areas: 0 off, 1 gentle, 2 strong */
+void gl_ge_set_sun_shading(int m) { g_sh_sun = m < 0 || m > 2 ? 0 : m; }
+static volatile int g_sh_psu;   /* character lighting in the PSU style: a clear lit and shaded side, a band of light on hair */
+void gl_ge_set_char_light(int mode) { g_sh_psu = mode == 3; g_sh_char = mode < 0 || mode > 3 ? 0 : mode == 3 ? 2 : mode; }
 static volatile int g_refl;            /* reflections: 0 off, 1 low, 2 medium, 3 high; only where the character light is */
 void gl_ge_set_reflections(int mode) { g_refl = mode < 0 || mode > 3 ? 0 : mode; }
+static volatile int g_sh_src;          /* where the shadow light comes from: 0 one fixed heading of the map, 1 the game's own light */
+void gl_ge_set_shadow_light(int src) { g_sh_src = src == 1; }
 void gl_ge_set_shadow_extras(int objects, int contact, int ao) {
     g_sh_obj = objects != 0; g_sh_con = contact != 0; g_sh_ao = ao < 0 || ao > 2 ? 0 : ao;
 }
@@ -213,7 +218,7 @@ GLSL_HEADER
 static const char *SHR_FS =
 "#ifdef GL_ES\nprecision highp sampler2DShadow;\n#endif\n"
 "uniform sampler2D D; uniform sampler2D M; uniform sampler2D O; uniform sampler2DShadow Z; uniform sampler2D Y; uniform sampler2D N; uniform vec4 NS;\n"
-"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3];\n"
+"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3]; uniform vec4 SL; uniform vec4 SU;\n"
 "out vec4 o_c;\n"
 SH_EYE_GLSL
 /* How much of the light is blocked in one part of the map (left: which of the three): the average of 3 x 3 or 5 x 5 filtered reads
@@ -369,8 +374,23 @@ SH_EYE_GLSL
 "  }\n"
 "\n#endif\n"
 "  dark *= K.x;\n"
-"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); }\n"
-"  float left = (1.0 - dark) * open;\n"
+/* sun shading (SL: to the light, how strong; SU: up): the map's sides that face away from the light are darker, flat
+   ground keeps its brightness. The way a surface faces comes from the depths around the pixel. Not on figures. */
+"  float sun = 1.0;\n"
+"  if (SL.w > 0.0 && !body) {\n"
+"    float dl = texelFetch(D, max(at - ivec2(1, 0), ivec2(0)), 0).r, dr = texelFetch(D, at + ivec2(1, 0), 0).r, du = texelFetch(D, max(at - ivec2(0, 1), ivec2(0)), 0).r, dd = texelFetch(D, at + ivec2(0, 1), 0).r;\n"
+"    vec2 px = gl_FragCoord.xy;\n"
+"    vec3 hx = abs(dr - d) < abs(d - dl) ? eye_at(px + vec2(1, 0), dr, F.z) - e.xyz : e.xyz - eye_at(px - vec2(1, 0), dl, F.z);\n"
+"    vec3 hy = abs(dd - d) < abs(d - du) ? eye_at(px + vec2(0, 1), dd, F.z) - e.xyz : e.xyz - eye_at(px - vec2(0, 1), du, F.z);\n"
+"    vec3 n = cross(hx, hy); if (dot(n, e.xyz) > 0.0) n = -n;\n"
+"    n = normalize(n + vec3(1e-9));\n"
+"    float flat_ = 1.0 - SL.w * (1.0 - smoothstep(-0.45, 0.95, dot(SU.xyz, SL.xyz)));\n"
+"    float here = 1.0 - SL.w * (1.0 - smoothstep(-0.45, 0.95, dot(n, SL.xyz)));\n"
+"    sun = mix(1.0, min(here / flat_, 1.0), 1.0 - smoothstep(F.x, F.y, w));\n"
+"  }\n"
+"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); sun = mix(1.0, sun, fog); }\n"
+/* a side turned from the light is dark already: a shadow on it adds little */
+"  float left = min(1.0 - dark, sun) * open;\n"
 "  if (left >= 0.998) discard;\n"
 "  o_c = vec4(vec3(left), 1.0);\n"
 "}\n";
@@ -497,6 +517,59 @@ static int      g_ob_kn;
 static uint32_t g_ob_knv, g_ob_kni;
 static uint64_t n_ob_absent, n_sh_menu;
 static float g_sh_up[3] = { 0, 1, 0 }, g_sh_L[3] = { 0.30f, 0.85f, 0.43f };
+/* The game's own light on the first character of the frame: the strongest directional one that is switched on.
+   g_sh_gl: its heading as the game gives it (towards the light, same space as the map axes), g_sh_gd: its colour,
+   g_sh_gok: 1 when there is one this frame. g_sh_gs: the heading in use, eased over frames so it never jumps. */
+static float g_sh_gl[3], g_sh_gd[3], g_sh_gs[3];
+static int g_sh_gok, g_sh_gs_ok;
+/* The area's own light, read from the map: its ground and walls carry painted light (vertex colours), brighter
+   where they face the sun or the lamps. Brightness is fitted against the way each face points, in the map's own
+   axes, so the answer stays with the map however the camera turns. g_ar: sums of the fit, g_ar_L: the heading
+   found (map axes), g_ar_r2: how well it fits (0 to 1). The game's light on characters rides with the camera,
+   so it cannot be used for shadows. */
+static double g_ar[5][5];
+static float g_ar_L[3], g_ar_r2, g_ar_ax[3][3];
+static int g_ar_ok, g_ar_axok, g_ar_ls_ok;
+static float g_ar_Ls[3];   /* the heading in use, map axes: eased here, on the map, so turning the camera cannot drag it */
+static uint64_t g_ar_n, g_ar_solved;
+static void sh_area_reset(void) { memset(g_ar, 0, sizeof g_ar); g_ar_ok = 0; g_ar_n = 0; g_ar_solved = 0; g_sh_gs_ok = 0; g_ar_ls_ok = 0; }
+static void sh_game_light(const float *u, int bits) {
+    float best = 0.0f; g_sh_gok = 0;
+    for (int l = 0; l < 4; l++) {
+        const int b = (bits >> (8 * l)) & 0xFF;
+        if (!(b & 1) || ((b >> 1) & 3) != 0) continue;            /* off, or a point or spot light */
+        const float *p = u + 4 * (PSP_TL_U_LIGHTS + 8 * l), *d = p + 16;
+        const float w = 0.3f * d[0] + 0.59f * d[1] + 0.11f * d[2];
+        float v[3] = { p[0], p[1], p[2] };
+        if (w <= best || !sh_norm(v)) continue;
+        best = w; memcpy(g_sh_gl, v, 12); memcpy(g_sh_gd, d, 12); g_sh_gok = 1;
+    }
+}
+/* The light to cast shadows with. Fixed: high, leaning to one heading of the map. Game: the game's light, kept
+   at least about 35 degrees above the ground (a low or under-floor light would give endless or no shadows). */
+static void sh_pick_light(const float *up, const float *ax, const float *az, float *L) {
+    for (int k = 0; k < 3; k++) L[k] = up[k] + 0.45f * ax[k] + 0.35f * az[k];
+    sh_norm(L);
+    if (!g_sh_src) { g_sh_gs_ok = 0; return; }
+    memcpy(g_ar_ax[0], ax, 12); memcpy(g_ar_ax[1], up, 12); memcpy(g_ar_ax[2], az, 12); g_ar_axok = 1;
+    if (g_ar_ok) {
+        float A[3], h[3], G[3];
+        if (!g_ar_ls_ok) { memcpy(g_ar_Ls, g_ar_L, 12); g_ar_ls_ok = 1; }
+        else { for (int k = 0; k < 3; k++) g_ar_Ls[k] += 0.05f * (g_ar_L[k] - g_ar_Ls[k]); if (!sh_norm(g_ar_Ls)) memcpy(g_ar_Ls, g_ar_L, 12); }
+        for (int k = 0; k < 3; k++) A[k] = g_ar_Ls[0] * ax[k] + g_ar_Ls[1] * up[k] + g_ar_Ls[2] * az[k];
+        const float d = sh_dot(A, up);
+        for (int k = 0; k < 3; k++) h[k] = A[k] - d * up[k];
+        const float hl = sqrtf(sh_dot(h, h));
+        if (hl > 0.05f) {
+            const float t = d > 0.05f ? fminf(hl / d, 1.4f) : 1.4f;   /* how far it leans */
+            for (int k = 0; k < 3; k++) G[k] = up[k] + h[k] / hl * t;
+        } else memcpy(G, up, 12);
+        if (sh_norm(G)) {
+            memcpy(g_sh_gs, G, 12); g_sh_gs_ok = 1;   /* straight from the map: no easing on screen */
+        }
+    }
+    if (g_sh_gs_ok) memcpy(L, g_sh_gs, 12);
+}
 /* floor heights under the round decals, measured along the map's up from the camera: this frame, the one before */
 static float g_gr[2][16];
 static int   g_gr_n[2];
@@ -595,6 +668,7 @@ static void ob_reset(void) {
     g_ob_kn = 0; g_ob_knv = g_ob_kni = 0;
     g_ob_wiped = g_ob_frame;
     n_ob_reset++;
+    sh_area_reset();   /* a new area: its light is found afresh */
 }
 typedef struct { float at; int part; } ob_key;
 static int ob_cmp(const void *a, const void *b) {
@@ -1083,6 +1157,78 @@ static void cap_frame(void) {
 }
 
 /* Called for each batch of 3D draws just sent to the GPU. */
+/* One map piece: add some of its faces to the fit of the area's light. */
+static void sh_note_shade(const GLint *li) {
+    if (!g_sh_src || !g_ar_axok || B.self || !B.stride || B.vend <= B.base || B.nidx < 3) return;
+    const int vt = li[4 * PSP_TL_I_LAYOUT0 + 2], fp = (vt >> 7) & 3, fc = (vt >> 2) & 7, po = li[4 * PSP_TL_I_LAYOUT2], co = li[4 * PSP_TL_I_LAYOUT1 + 2];
+    if (!fp || fc < 4 || co < 0) return;
+    const uint32_t nv = (B.vend - B.base) / B.stride, nt = (uint32_t)B.nidx / 3;
+    const int cs = fp == 3 ? 4 : fp;
+    float m[12];
+    sh_model(B.u, m);
+    const uint8_t *src = g_tlb_v + B.base;
+    const uint32_t step = nt > 120 ? nt / 120 : 1;
+    for (uint32_t t = 0; t < nt; t += step) {
+        float P[3][3], lum = 0.0f;
+        int bad = 0;
+        for (int c = 0; c < 3 && !bad; c++) {
+            const uint32_t ix = g_tlb_i[3 * t + c];
+            if (ix >= nv) { bad = 1; break; }
+            const uint8_t *v = src + ix * B.stride;
+            float q[3];
+            for (int k = 0; k < 3; k++) q[k] = sh_comp(v + po + k * cs, fp, 1);
+            for (int r = 0; r < 3; r++) P[c][r] = m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3];
+            float R, G, Bl;
+            if (fc == 7) { R = v[co] / 255.0f; G = v[co + 1] / 255.0f; Bl = v[co + 2] / 255.0f; }
+            else {
+                uint16_t h; memcpy(&h, v + co, 2);
+                if (fc == 4) { R = (h & 31) / 31.0f; G = ((h >> 5) & 63) / 63.0f; Bl = (h >> 11) / 31.0f; }
+                else if (fc == 5) { R = (h & 31) / 31.0f; G = ((h >> 5) & 31) / 31.0f; Bl = ((h >> 10) & 31) / 31.0f; }
+                else { R = (h & 15) / 15.0f; G = ((h >> 4) & 15) / 15.0f; Bl = ((h >> 8) & 15) / 15.0f; }
+            }
+            lum += (0.3f * R + 0.59f * G + 0.11f * Bl) / 3.0f;
+        }
+        if (bad) continue;
+        float e1[3], e2[3], nr[3], ce[3];
+        for (int k = 0; k < 3; k++) { e1[k] = P[1][k] - P[0][k]; e2[k] = P[2][k] - P[0][k]; ce[k] = P[0][k] + P[1][k] + P[2][k]; }
+        sh_cross(e1, e2, nr);
+        if (!sh_norm(nr)) continue;
+        if (sh_dot(nr, ce) > 0.0f) for (int k = 0; k < 3; k++) nr[k] = -nr[k];   /* what is seen faces the camera */
+        const double X[5] = { 1.0, sh_dot(nr, g_ar_ax[0]), sh_dot(nr, g_ar_ax[1]), sh_dot(nr, g_ar_ax[2]), lum };
+        for (int a = 0; a < 5; a++) for (int b = 0; b < 5; b++) g_ar[a][b] += X[a] * X[b];
+        g_ar_n++;
+    }
+}
+/* Solve the fit now and then: brightness = base + heading . facing. */
+static void sh_area_solve(void) {
+    if (!g_sh_src || g_ar_n < g_ar_solved + 4000) return;
+    g_ar_solved = g_ar_n;
+    double A[4][5];
+    for (int a = 0; a < 4; a++) { for (int b = 0; b < 4; b++) A[a][b] = g_ar[a][b]; A[a][4] = g_ar[a][4]; }
+    for (int c = 0; c < 4; c++) {
+        int pv = c;
+        for (int r = c + 1; r < 4; r++) if (fabs(A[r][c]) > fabs(A[pv][c])) pv = r;
+        if (fabs(A[pv][c]) < 1e-9) return;
+        if (pv != c) for (int k = 0; k < 5; k++) { const double x = A[c][k]; A[c][k] = A[pv][k]; A[pv][k] = x; }
+        for (int r = 0; r < 4; r++) if (r != c) { const double f = A[r][c] / A[c][c]; for (int k = c; k < 5; k++) A[r][k] -= f * A[c][k]; }
+    }
+    double be[4], fit = 0.0;
+    for (int c = 0; c < 4; c++) { be[c] = A[c][4] / A[c][c]; fit += be[c] * g_ar[c][4]; }
+    const double nn = g_ar[0][0], my = g_ar[0][4] / nn, tot = g_ar[4][4] - nn * my * my;
+    const float r2 = tot > 1e-9 ? (float)((fit - nn * my * my) / tot) : 0.0f;
+    float L[3] = { (float)be[1], (float)be[2], (float)be[3] };
+    const float strength = sqrtf(sh_dot(L, L));
+    const int ok = sh_norm(L) && r2 > 0.06f && strength > 0.03f && L[1] > 0.15f;
+    g_ar_r2 = r2;
+    if (ok) { memcpy(g_ar_L, L, 12); g_ar_ok = 1; }
+    static uint64_t said;
+    if (g_ar_n > said + 40000 || said > g_ar_n) {
+        said = g_ar_n;
+        fprintf(stderr, "gl: area light: %llu faces, heading %.2f %.2f %.2f (side, up, ahead on the map), strength %.2f, fit %.2f: %s\n",
+                (unsigned long long)g_ar_n, L[0], L[1], L[2], strength, r2, ok ? "used" : g_ar_ok ? "kept the last" : "not clear, fixed light");
+    }
+}
+
 static void sh_note(const GLint *li, uint32_t ifirst) {
     (void)ifirst;
     const psp_gpu_state *st = &B.st;
@@ -1092,6 +1238,7 @@ static void sh_note(const GLint *li, uint32_t ifirst) {
     if (!(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
         /* map: count which axes most of it is drawn with */
         if (g_sh_done) return;
+        sh_note_shade(li);
         if (g_sh_mode && g_sh_obj) {
             if (g_sh_t && g_sh_t != B.t) sh_frame();
             g_sh_t = B.t;
@@ -1154,7 +1301,7 @@ static void sh_note(const GLint *li, uint32_t ifirst) {
         g_sh_nia += ni;
     } else { sh_run_add(g_sh_ni, ni, &eb, 0); g_sh_ni += ni; }
     g_sh_nv += nv;
-    if (!g_sh_n++) g_sh_bits = li[4 * PSP_TL_I_LIGHT];
+    if (!g_sh_n++) { g_sh_bits = li[4 * PSP_TL_I_LIGHT]; sh_game_light(B.u, g_sh_bits); }
 }
 
 /* The picture of the round shadow, learned from the plain ones. A boss may draw the same picture in another way
@@ -1249,7 +1396,7 @@ static int sh_programs(void) {
     return 1;
 }
 
-typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o; } shr_prog;
+typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o, sl, su; } shr_prog;
 static shr_prog g_shr[16];
 static const shr_prog *shr_get(int level, int body, int shade) {
     shr_prog *q = &g_shr[level | (body && level) << 2 | shade << 3];
@@ -1259,7 +1406,7 @@ static const shr_prog *shr_get(int level, int body, int shade) {
     if (!(q->prog = gl_program("shadow apply", XVS_SRC, src))) return NULL;
     static const struct { const char *n; size_t at; } U[] = {
         { "SM", offsetof(shr_prog, sm) }, { "P", offsetof(shr_prog, p) }, { "V", offsetof(shr_prog, v) }, { "F", offsetof(shr_prog, f) }, { "K", offsetof(shr_prog, k) },
-        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) } };
+        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) }, { "SL", offsetof(shr_prog, sl) }, { "SU", offsetof(shr_prog, su) } };
     for (size_t i = 0; i < sizeof U / sizeof *U; i++) *(GLint *)((char *)q + U[i].at) = glGetUniformLocation(q->prog, U[i].n);
     static const struct { const char *n; int unit; } T[] = { { "D", 0 }, { "Z", 1 }, { "M", 3 }, { "O", 4 }, { "Y", 5 }, { "N", 6 } };
     glUseProgram(q->prog);
@@ -1478,7 +1625,9 @@ static void sh_light_heading(void) {
     for (int i = 0; i < g_shv_n; i++) if (!v || g_shv[i].n > v->n) v = &g_shv[i];
     if (!v) return;
     float L[3];
-    for (int k = 0; k < 3; k++) { L[k] = v->y[k] + 0.45f * v->x[k] + 0.35f * v->z[k]; g_sh_up[k] = v->y[k]; }
+    for (int k = 0; k < 3; k++) g_sh_up[k] = v->y[k];
+    if (g_sh_src && g_sh_gs_ok) memcpy(L, g_sh_gs, 12);          /* the heading the shadows used last */
+    else { for (int k = 0; k < 3; k++) L[k] = v->y[k] + 0.45f * v->x[k] + 0.35f * v->z[k]; }
     if (sh_norm(L)) memcpy(g_sh_L, L, sizeof L);
 }
 /* xyz the light, w how much of it: for the draw about to be sent. Bodies only, not glows or shine on top. */
@@ -1486,7 +1635,7 @@ static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o) {
     memcpy(o, g_sh_L, 12);
     const int on = g_sh_char && (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_LIT) && st->tex && st->ztest && st->zwrite && !st->clear &&
                    !(st->blend && (st->bsrc != 2 || st->bdst != 3 || st->beq != 0));
-    o[3] = !on ? 0.0f : g_sh_char == 2 ? 1.0f : 0.6f;
+    o[3] = !on ? 0.0f : g_sh_psu ? (B.hair ? 3.0f : 2.0f) : g_sh_char == 2 ? 1.0f : 0.6f;
 }
 
 /* xyz the world's up, w how strong the reflections: for the draw about to be sent, lit like a character */
@@ -1502,7 +1651,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     if (g_sh_mode && g_sh_obj && !g_sh_done && g_sh_t == t) ob_absent();
     const int n = g_sh_mode && g_sh_t == t ? g_sh_n : 0;
     const float *P = u + 4 * PSP_TL_U_PROJ;
-    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && g_sh_con)))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
+    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && (g_sh_con || g_sh_sun))))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
     static GLint most;
     if (!most) glGetIntegerv(0x0D33 /* GL_MAX_TEXTURE_SIZE */, &most);
     const int size = g_sh_mode == 3 && most >= 3 * 3072 ? 3072 : g_sh_mode >= 2 ? 2048 : 1024;
@@ -1516,9 +1665,10 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     if (v) { memcpy(up, v->y, 12); memcpy(ax, v->x, 12); memcpy(az, v->z, 12); memcpy(org, v->o, 12); }
     if (g_ob_map_ok) memcpy(org, g_ob_map.o, 12);   /* not the sky's: the edges would crawl with every step */
     float L[3], r[3], q[3];
-    for (int k = 0; k < 3; k++) L[k] = up[k] + 0.45f * ax[k] + 0.35f * az[k];
-    sh_norm(L);
-    sh_cross(ax, L, r); sh_norm(r);
+    sh_area_solve();
+    sh_pick_light(up, ax, az, L);
+    sh_cross(ax, L, r);
+    if (!sh_norm(r)) { sh_cross(az, L, r); sh_norm(r); }
     sh_cross(L, r, q);
 
     float sm[16], wide[16];
@@ -1636,6 +1786,8 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
             m[8 + k] = (P[8 + k] * vs[2] + w * (o[2] + 1.5f)) * sz - w;
             m[12 + k] = w;
         }
+        /* rounding pushes a figure's surface out a little, and these are its unrounded shapes: a little nearer, so they still cover it */
+        if (g_round && g_tlv[1].p.prog) for (int r = 0; r < 4; r++) m[4 * r + 3] += m[4 * r + 2] * 0.25f;
         const float seen[2] = { 2.0f * (float)vw / (float)t->sw - 1.0f, 2.0f * (float)vh / (float)t->sh - 1.0f };
         if (g_sh_obj) for (int k = 3; k > 1; k--) sh_draw_casters(m, ifirst, 0.004f, 0, 0, seen, NULL, k);
         sh_draw_casters(m, ifirst, 0.004f, 0, 0, seen, NULL, 1);
@@ -1707,6 +1859,8 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glUniform4f(q_->f, SH_FAR0, SH_FAR1, g_rs, 4.0f * SH_REACH);
     glUniform4f(q_->o, ao ? 0.85f : 0.0f, con ? 1.0f : 0.0f, n ? 1.0f : 0.0f, n && g_sh_char == 2 ? 0.5f : 0.0f);
     glUniform4f(q_->ns, n && g_sh_quick ? (float)SH_NEAR : 0.0f, 0, 0, 0);
+    glUniform4f(q_->sl, L[0], L[1], L[2], g_sh_done || !g_sh_mode ? 0.0f : g_sh_sun == 2 ? 0.42f : g_sh_sun ? 0.26f : 0.0f);   /* once a frame; the figures are only marked with real shadows on */
+    glUniform4f(q_->su, up[0], up[1], up[2], 0.0f);
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, n ? g_near_tex : 0); glBindSampler(6, 0);
     glActiveTexture(GL_TEXTURE0 + 4); glBindTexture(GL_TEXTURE_2D, ao || con ? g_ao_tex[0] : 0); glBindSampler(4, 0);
     glActiveTexture(GL_TEXTURE0 + 3); glBindTexture(GL_TEXTURE_2D, g_shm_tex); glBindSampler(3, 0);
@@ -1729,8 +1883,9 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     if (n_sh_frames <= 3 || n_sh_frames % 1800 == 0) {
         /* what the game lights the first character with, to compare with the heading chosen above */
         const int bits = g_sh_bits;
-        fprintf(stderr, "gl: shadows frame %llu: %d casters (%u triangles, %d cut-out), %d map axes (best %u), up %.2f %.2f %.2f, light %.2f %.2f %.2f, game lights %08X\n",
-                (unsigned long long)n_sh_frames, n, (g_sh_ni + g_sh_nia) / 3, g_sh_nseg, g_shv_n, v ? v->n : 0u, up[0], up[1], up[2], L[0], L[1], L[2], (unsigned)bits);
+        fprintf(stderr, "gl: shadows frame %llu: %d casters (%u triangles, %d cut-out), %d map axes (best %u), up %.2f %.2f %.2f, light %.2f %.2f %.2f (%s), game lights %08X: %s %.2f %.2f %.2f colour %.2f %.2f %.2f\n",
+                (unsigned long long)n_sh_frames, n, (g_sh_ni + g_sh_nia) / 3, g_sh_nseg, g_shv_n, v ? v->n : 0u, up[0], up[1], up[2], L[0], L[1], L[2], g_sh_src ? (g_ar_ok ? "area" : "area, not found yet") : "fixed", (unsigned)bits,
+                g_sh_gok ? "strongest" : "none", g_sh_gl[0], g_sh_gl[1], g_sh_gl[2], g_sh_gd[0], g_sh_gd[1], g_sh_gd[2]);
     }
     return 1;
 }

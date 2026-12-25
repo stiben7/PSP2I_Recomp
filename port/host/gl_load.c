@@ -30,11 +30,30 @@ static GLuint shader(const char *what, GLenum type, const char *src) {
     if (!ok) {
         char log[2048];
         glGetShaderInfoLog(s, (GLsizei)sizeof log, NULL, log);
-        fprintf(stderr, "gl: %s %s shader: %s\n", what, type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
+        fprintf(stderr, "gl: %s %s shader: %s\n", what, type == GL_VERTEX_SHADER ? "vertex" : type == GL_FRAGMENT_SHADER ? "fragment" : "tessellation", log);
         glDeleteShader(s);
         return 0;
     }
     return s;
+}
+
+/* the same with the two tessellation stages between */
+GLuint gl_program_tess(const char *what, const char *vs, const char *tcs, const char *tes, const char *fs) {
+    GLuint s[4] = { shader(what, GL_VERTEX_SHADER, vs), shader(what, 0x8E88 /* GL_TESS_CONTROL_SHADER */, tcs),
+                    shader(what, 0x8E87 /* GL_TESS_EVALUATION_SHADER */, tes), shader(what, GL_FRAGMENT_SHADER, fs) };
+    GLuint p = s[0] && s[1] && s[2] && s[3] ? glCreateProgram() : 0;
+    for (int i = 0; i < 4; i++) { if (p && s[i]) glAttachShader(p, s[i]); if (s[i]) glDeleteShader(s[i]); }
+    if (!p) return 0;
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetProgramInfoLog(p, (GLsizei)sizeof log, NULL, log);
+        fprintf(stderr, "gl: %s program: %s\n", what, log);
+        return 0;
+    }
+    return p;
 }
 
 GLuint gl_program(const char *what, const char *vs, const char *fs) {

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <ctype.h>
 
 #include <psprecomp/hle.h>
 #include <psprecomp/mem.h>
@@ -308,7 +309,15 @@ typedef struct {
     uint32_t fgen; int texty;   /* HD text: glyph generation it was composed with; it holds text */
     int charsel;                /* the character select screen's backdrop */
     uint32_t dhash;             /* the pack's data hash, when it was looked up */
+    int hair;                   /* one of the game's hair textures (hair_tex.h) */
 } tex_entry;
+#include "hair_tex.h"
+static int g_tex_hair;   /* the texture just fetched for a draw is hair */
+static int hair_is(uint32_t h) {
+    int lo = 0, hi = (int)(sizeof HAIR_TEX / sizeof HAIR_TEX[0]) - 1;
+    while (lo <= hi) { const int m = (lo + hi) / 2; if (HAIR_TEX[m] == h) return 1; if (HAIR_TEX[m] < h) lo = m + 1; else hi = m - 1; }
+    return 0;
+}
 extern uint32_t texpack_last_data;
 /* the grey backdrop of the character select screen ("Continue", "Toggle character display"): only that
    screen draws it, so the right stick may turn the character there and nowhere else outside the salon */
@@ -474,10 +483,23 @@ GLSL_HEADER
 "    vec3 n = normalize(v_n), e = normalize(-v_p);\n"
 "    float ne = dot(n, e); if (ne < -0.3) { n = -n; ne = -ne; } ne = max(ne, 0.0);\n"
 "    float nl = dot(n, CL.xyz);\n"
-"    float key = mix(0.80, 1.12, smoothstep(-0.55, 0.85, nl));\n"
-"    float rim = pow(1.0 - ne, 3.5) * smoothstep(-0.35, 0.6, nl) * 0.42;\n"
-"    float shine = pow(max(dot(n, normalize(CL.xyz + e)), 0.0), 36.0) * 0.12;\n"
+/* CL.w: up to 1 the amount; 2 the PSU style (a clear lit and shaded side); 3 the same on hair, which also gets a
+   band of light across its strands (they run down the head; RF.xyz is up) */
+"    bool psu = CL.w > 1.5;\n"
+"    float tk = smoothstep(-0.30, 0.70, nl);\n"
+"    float key = psu ? mix(0.60, 1.14, tk) : mix(0.80, 1.12, smoothstep(-0.55, 0.85, nl));\n"
+"    float rim = pow(1.0 - ne, 3.5) * smoothstep(-0.35, 0.6, nl) * (psu ? 0.30 : 0.42);\n"
+"    float shine = pow(max(dot(n, normalize(CL.xyz + e)), 0.0), 36.0) * (psu ? 0.10 : 0.12);\n"
 "    vec3 b = c.rgb * key + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
+"    if (psu) b = c.rgb * key * vec3(1.0 + 0.035 * tk - 0.03 * (1.0 - tk), 1.0, 1.0 - 0.035 * tk + 0.05 * (1.0 - tk)) + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
+"    if (CL.w > 2.5) {\n"
+"      vec3 tg = RF.xyz - n * dot(n, RF.xyz) + n * 0.10;\n"
+"      if (dot(tg, tg) > 1e-6) {\n"
+"        float th = dot(normalize(tg), normalize(CL.xyz + e));\n"
+"        float band = pow(sqrt(max(1.0 - th * th, 0.0)), 70.0) * smoothstep(-0.1, 0.5, nl) * smoothstep(0.0, 0.25, ne) * 0.55;\n"
+"        b += band * (c.rgb * 0.9 + 0.25 + 0.2 * dot(c.rgb, vec3(0.3, 0.59, 0.11)));\n"
+"      }\n"
+"    }\n"
 /* optional reflections: hard, grey surfaces (metal, armour, shells) mirror a bright sky and a dark ground */
 "    if (RF.w > 0.0) {\n"
 "      float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);\n"
@@ -488,7 +510,7 @@ GLSL_HEADER
 "      float spec = pow(max(dot(r, CL.xyz), 0.0), 80.0);\n"
 "      b = mix(b, b * env, metal * fres * RF.w) + spec * RF.w * (0.10 + 0.45 * metal) * (c.rgb + 0.35);\n"
 "    }\n"
-"    c.rgb = clamp(mix(c.rgb, b, CL.w), 0.0, 1.0);\n"
+"    c.rgb = clamp(mix(c.rgb, b, min(CL.w, 1.0)), 0.0, 1.0);\n"
 "  }\n"
 "  if (misc.y != 0u) c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n"
 "  if (at.x != 0u) {\n"
@@ -507,7 +529,7 @@ static const char *TLVS_SRC =
 GLSL_HEADER
 "uniform vec4 U[82]; uniform ivec4 LI[4]; uniform vec4 vp;\n"
 "uniform usamplerBuffer VB;\n"
-"out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p;\n"
+"out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p; out vec3 v_rn;\n"
 "uint wd(int a) { return texelFetch(VB, a >> 2).r; }\n"
 "uint b8(int a) { return (wd(a) >> uint((a & 3) * 8)) & 0xFFu; }\n"
 "uint b16(int a) { return (wd(a) >> uint((a & 2) * 8)) & 0xFFFFu; }\n"
@@ -590,7 +612,7 @@ GLSL_HEADER
 "  vec3 wp = m43(0, mp), wn = vec3(0.0, 0.0, 1.0);\n"
 "  bool lit = (flags & 1) != 0;\n"
 "  int mapm = LI[2].z;\n"
-"  if (lit || mapm == 2) {\n"
+"  if (lit || mapm == 2 || no >= 0) {\n"
 "    if ((flags & 4) != 0) mn = -mn;\n"
 "    wn = m33(0, mn);\n"
 "    float l = sqrt(dot(wn, wn));\n"
@@ -598,6 +620,7 @@ GLSL_HEADER
 "  }\n"
 "  if (lit) col = light(col / 255.0, wp, wn) * 255.0;\n"
 "  v_n = lit && no >= 0 ? m33(3, wn) : vec3(0.0); v_p = m43(3, wp);\n"
+"  v_rn = no >= 0 ? m33(3, wn) : vec3(0.0);\n"
 "  vec2 t;\n"
 "  if (mapm == 1) {\n"
 "    int src = LI[2].w;\n"
@@ -618,6 +641,86 @@ GLSL_HEADER
 "  gl_Position = vec4(cl.x * U[37].x * s2.x + cl.w * (U[38].x * s2.x - 1.0), cl.y * U[37].y * s2.y + cl.w * (U[38].y * s2.y - 1.0), (cl.z * U[37].z + cl.w * U[38].z) * (2.0 / 65535.0) - cl.w, cl.w);\n"
 "  v_uv = t * vp.zw; v_c = col / 255.0;\n"
 "  v_f = clamp((U[81].x + q.z) * U[81].y, 0.0, 1.0);\n"
+"}\n";
+
+/* Rounding (Graphics menu, off by default): lit models are drawn as patches. Each triangle is cut into smaller ones,
+   more the larger it is on the screen, and the new points are pushed out toward the round surface that the
+   directions at its three corners describe (Phong tessellation). A flat face, whose corners all look the way the
+   face does, stays flat; so do unlit things, which have no directions.
+   RND: x on, y most segments to an edge, z PSP pixels to a segment, w how far to the round surface */
+static const char *TLTC_SRC =
+GLSL_HEADER
+"layout(vertices = 3) out;\n"
+"uniform vec4 vp; uniform vec4 RND; uniform vec4 RC;\n"
+"in vec2 r_uv[]; in vec4 r_c[]; in float r_f[]; in vec3 r_n[]; in vec3 r_p[]; in vec3 r_rn[];\n"
+"out vec2 t_uv[]; out vec4 t_c[]; out float t_f[]; out vec3 t_n[]; out vec3 t_p[]; out vec3 t_rn[];\n"
+/* how many pieces an edge is cut into: from its two ends alone, so both triangles at it agree. One, where the
+   round surface would be less than a third of a PSP pixel from the straight edge. */
+"float seg(int a, int b) {\n"
+"  vec4 p = gl_in[a].gl_Position, q = gl_in[b].gl_Position;\n"
+"  if (p.w <= 0.0 || q.w <= 0.0) return 1.0;\n"
+"  float px = length((p.xy / p.w - q.xy / q.w) * vp.xy * 0.5);\n"
+"  vec3 e = r_p[b] - r_p[a]; float len = length(e);\n"
+"  if (len <= 0.0) return 1.0;\n"
+"  float out_ = (abs(dot(e, normalize(r_rn[a]))) + abs(dot(e, normalize(r_rn[b])))) * 0.125 * RND.w * px / len;\n"
+"  if (out_ < 0.33) return 1.0;\n"
+"  return clamp(ceil(px / RND.z), 1.0, RND.y);\n"
+"}\n"
+/* a triangle with no area joins two strips, often across a seam where one place has two directions: rounded, it
+   would open into a sliver */
+"bool thin(vec3 a, vec3 b, vec3 c) {\n"
+"  vec3 x = b - a, y = c - a, z = c - b; float l = max(dot(x, x), max(dot(y, y), dot(z, z)));\n"
+"  vec3 n = cross(x, y);\n"
+"  return dot(n, n) < 0.000001 * l * l;\n"
+"}\n"
+"void main() {\n"
+"  gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;\n"
+"  t_uv[gl_InvocationID] = r_uv[gl_InvocationID]; t_c[gl_InvocationID] = r_c[gl_InvocationID]; t_f[gl_InvocationID] = r_f[gl_InvocationID];\n"
+"  t_n[gl_InvocationID] = r_n[gl_InvocationID]; t_p[gl_InvocationID] = r_p[gl_InvocationID]; t_rn[gl_InvocationID] = r_rn[gl_InvocationID];\n"
+"  if (gl_InvocationID == 0) {\n"
+"    bool on = RND.x > 0.5 && dot(r_rn[0], r_rn[0]) > 0.01 && dot(r_rn[1], r_rn[1]) > 0.01 && dot(r_rn[2], r_rn[2]) > 0.01 && !thin(r_p[0], r_p[1], r_p[2]);\n"
+"    float a = on ? seg(1, 2) : 1.0, b = on ? seg(2, 0) : 1.0, c = on ? seg(0, 1) : 1.0;\n"
+"    gl_TessLevelOuter[0] = a; gl_TessLevelOuter[1] = b; gl_TessLevelOuter[2] = c;\n"
+"    gl_TessLevelInner[0] = max(a, max(b, c));\n"
+/* wholly off the screen: nothing to cut */
+"    vec4 p0 = gl_in[0].gl_Position, p1 = gl_in[1].gl_Position, p2 = gl_in[2].gl_Position;\n"
+"    if ((p0.x > p0.w && p1.x > p1.w && p2.x > p2.w) || (p0.x < -p0.w && p1.x < -p1.w && p2.x < -p2.w) ||\n"
+"        (p0.y > p0.w && p1.y > p1.w && p2.y > p2.w) || (p0.y < -p0.w && p1.y < -p1.w && p2.y < -p2.w)) gl_TessLevelOuter[0] = 0.0;\n"
+/* turned away, and the draw leaves such faces out (RC.x: 1 those wound counter-clockwise, 2 the others): nothing to cut either.
+   Not the ones seen nearly edge on: rounded, part of them may come round to the front. */
+"    if (RC.x > 0.5 && p0.w > 0.0 && p1.w > 0.0 && p2.w > 0.0) {\n"
+"      vec2 a0 = p0.xy / p0.w * vp.xy * 0.5, a1 = p1.xy / p1.w * vp.xy * 0.5, a2 = p2.xy / p2.w * vp.xy * 0.5;\n"
+"      float ar = (a1.x - a0.x) * (a2.y - a0.y) - (a2.x - a0.x) * (a1.y - a0.y);\n"
+"      float lim = 0.15 * max(dot(a1 - a0, a1 - a0), max(dot(a2 - a0, a2 - a0), dot(a2 - a1, a2 - a1)));\n"
+"      if (RC.x < 1.5 ? ar > lim : ar < -lim) gl_TessLevelOuter[0] = 0.0;\n"
+"    }\n"
+"  }\n"
+"}\n";
+static const char *TLTE_SRC =
+GLSL_HEADER
+"layout(triangles, equal_spacing, ccw) in;\n"
+"uniform vec4 U[82]; uniform vec4 vp; uniform vec4 RND;\n"
+"in vec2 t_uv[]; in vec4 t_c[]; in float t_f[]; in vec3 t_n[]; in vec3 t_p[]; in vec3 t_rn[];\n"
+"out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p;\n"
+"void main() {\n"
+"  vec3 b = gl_TessCoord;\n"
+"  v_uv = b.x * t_uv[0] + b.y * t_uv[1] + b.z * t_uv[2];\n"
+"  v_c = b.x * t_c[0] + b.y * t_c[1] + b.z * t_c[2];\n"
+"  v_f = b.x * t_f[0] + b.y * t_f[1] + b.z * t_f[2];\n"
+"  v_n = b.x * t_n[0] + b.y * t_n[1] + b.z * t_n[2];\n"
+"  vec3 p = b.x * t_p[0] + b.y * t_p[1] + b.z * t_p[2];\n"
+"  vec3 ex = t_p[1] - t_p[0], ey = t_p[2] - t_p[0], ez = t_p[2] - t_p[1], fn = cross(ex, ey);\n"
+"  float el = max(dot(ex, ex), max(dot(ey, ey), dot(ez, ez)));\n"
+"  if (RND.x > 0.5 && dot(t_rn[0], t_rn[0]) > 0.01 && dot(t_rn[1], t_rn[1]) > 0.01 && dot(t_rn[2], t_rn[2]) > 0.01 && dot(fn, fn) >= 0.000001 * el * el) {\n"
+"    vec3 r = vec3(0.0);\n"
+"    for (int i = 0; i < 3; i++) { vec3 n = normalize(t_rn[i]); r += b[i] * (p - dot(p - t_p[i], n) * n); }\n"
+"    p = mix(p, r, RND.w);\n"
+"  }\n"
+"  v_p = p;\n"
+"  vec4 q = vec4(p, 1.0);\n"
+"  vec4 cl = vec4(dot(U[6], q), dot(U[7], q), dot(U[8], q), dot(U[9], q));\n"
+"  vec2 s2 = 2.0 / vp.xy;\n"
+"  gl_Position = vec4(cl.x * U[37].x * s2.x + cl.w * (U[38].x * s2.x - 1.0), cl.y * U[37].y * s2.y + cl.w * (U[38].y * s2.y - 1.0), (cl.z * U[37].z + cl.w * U[38].z) * (2.0 / 65535.0) - cl.w, cl.w);\n"
 "}\n";
 
 static const char *XVS_SRC =
@@ -1357,6 +1460,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st);
 static tex_entry *tex_get(const psp_gpu_state *st) {
     tex_entry *e = tex_get_inner(st);
     if (e && e->charsel) g_charsel_frame = frame_no();
+    g_tex_hair = e && e->hair;
     return e;
 }
 static tex_entry *tex_get_inner(const psp_gpu_state *st) {
@@ -1394,6 +1498,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         const int ent = texpack_find_current();
         e->charsel = texpack_last_data == CHARSEL_BACKDROP;
         e->dhash = texpack_last_data;
+        e->hair = !from_vram && hair_is(e->dhash);
         dump = ent < 0 && !from_vram && texpack_dumping();
         /* CLUT8 character sheets: built from HD parts (compose.c), ahead of a finished picture from the pack
            (those bake in old eyes and soft hair); the finished picture still fills what no HD part covers */
@@ -1879,6 +1984,18 @@ static int rt_resolve_copy(rt_entry *r) {
 typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc, fxm; } draw_prog;
 static draw_prog g_dp, g_tlp;
 static GLint  u_tl_u, u_tl_li, u_tl_cl, u_tl_rf;
+/* the two programs the vertex work can use: [0] plain, [1] with rounding. g_tlp and the u_tl_ locations are the one in use */
+static struct { draw_prog p; GLint u, li, cl, rf, group[4], rnd, rc; int rc_sent;
+                float sent_u[PSP_TL_NU * 4], cl_sent[4], rf_sent[4]; GLint sent_i[PSP_TL_NI * 4]; int sent; } g_tlv[2];   /* and what each was last sent */
+static float g_tl_cl_sent[4], g_tl_rf_sent[4];
+static volatile int g_round;          /* wanted: 0 off, 1 on */
+static int g_round_on;                /* the program in use */
+void gl_ge_set_rounding(int on) { g_round = on != 0; }
+/* test knobs (settings lines round_max, round_px): most pieces to an edge, PSP pixels to a piece */
+static volatile float g_round_max = 4.0f, g_round_px = 6.0f, g_round_alpha = 0.75f;
+static volatile int g_round_tune;
+void gl_ge_set_rounding_tune(float most, float px, float alpha) { if (most >= 1.0f) g_round_max = most; if (px >= 1.0f) g_round_px = px; if (alpha >= 0.0f) g_round_alpha = alpha; g_round_tune = 1; }
+static void tl_pick(const GLint *li);
 
 static const int TL_GROUPS[][2] = { { 0, 13 }, { 13, 24 }, { 37, 10 }, { 47, 35 } };
 static GLint u_tl_group[4];
@@ -2042,6 +2159,7 @@ static void twin_flush(void) {
                 glDrawArrays(GL_TRIANGLES, q->first, q->count);
             } else {
                 for (int j = 0; j < PSP_TL_NU * 4; j++) u2[j] = q->up[j] + f * (q->u[j] - q->up[j]);
+                tl_pick(q->li);
                 draw_state(&q->st, t, q->d, q->tex[k], &g_tlp, q->uvs);
                 glBindVertexArray(g_tlvao);
                 tl_send_u(u2);
@@ -2384,6 +2502,7 @@ static struct {
     float uvs[2];
     uint32_t base, stride, vend;
     int nidx;
+    int hair;   /* drawn with a hair texture */
 } B;
 static uint64_t n_tl_gl_draws, n_tl_merged;
 
@@ -2427,17 +2546,16 @@ tl_uploaded:;
     GLint li[PSP_TL_NI * 4];
     memcpy(li, B.i, sizeof li);
     li[4 * PSP_TL_I_LAYOUT0 + 1] = (GLint)(vfirst + B.base);
+    tl_pick(li);
     draw_state(&B.st, B.t, B.d, B.tex, &g_tlp, B.uvs);
     tl_send_u(B.u);
     {
-        static float sent[4] = { 0, 0, 0, 0 };   /* a new program starts with zeros */
         float cl[4];
         sh_char_light(&B.st, li, cl);
-        if ((cl[3] > 0.0f || sent[3] > 0.0f) && memcmp(cl, sent, sizeof cl)) { glUniform4f(u_tl_cl, cl[0], cl[1], cl[2], cl[3]); memcpy(sent, cl, sizeof cl); }
-        static float rsent[4] = { 0, 0, 0, 0 };
+        if ((cl[3] > 0.0f || g_tl_cl_sent[3] > 0.0f) && memcmp(cl, g_tl_cl_sent, sizeof cl)) { glUniform4f(u_tl_cl, cl[0], cl[1], cl[2], cl[3]); memcpy(g_tl_cl_sent, cl, sizeof cl); }   /* a new program starts with zeros */
         float rf[4];
         sh_reflect(li, cl, rf);
-        if ((rf[3] > 0.0f || rsent[3] > 0.0f) && memcmp(rf, rsent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(rsent, rf, sizeof rf); }
+        if ((rf[3] > 0.0f || g_tl_rf_sent[3] > 0.0f || cl[3] > 1.5f) && memcmp(rf, g_tl_rf_sent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(g_tl_rf_sent, rf, sizeof rf); }
     }
     tl_issue(li, ifirst, B.nidx, B.cull);
     if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
@@ -2478,9 +2596,34 @@ static void tl_issue(const GLint *li, uint32_t ifirst, int nidx, int cull) {
         glFrontFace(GL_CCW);
         glCullFace(cull == 1 ? GL_FRONT : GL_BACK);
     }
-    glDrawElements(GL_TRIANGLES, nidx, GL_UNSIGNED_INT, (const void *)(uintptr_t)ifirst);
+    if (g_round_on) {
+        if (g_tlv[1].rc_sent != cull + 1) { glUniform4f(g_tlv[1].rc, (float)cull, 0, 0, 0); g_tlv[1].rc_sent = cull + 1; }
+        if (g_round_tune) { g_round_tune = 0; glUniform4f(g_tlv[1].rnd, 1.0f, g_round_max, g_round_px, g_round_alpha); fprintf(stderr, "gl: rounding: up to %.0f pieces, %.0f px each, strength %.2f\n", (double)g_round_max, (double)g_round_px, (double)g_round_alpha); }
+    }
+    glDrawElements(g_round_on ? 0x000E /* GL_PATCHES */ : GL_TRIANGLES, nidx, GL_UNSIGNED_INT, (const void *)(uintptr_t)ifirst);
     if (cull) glDisable(GL_CULL_FACE);
     n_tl_gl_draws++;
+}
+
+/* Which of the two programs draws this: the rounding one only for what it can round, things with directions
+   (the splitter costs time on every triangle it is given, the whole map included). Each program has its own
+   uniform locations and remembers what it was last sent. */
+static void tl_pick(const GLint *li) {
+    const int want = g_round && g_tlv[1].p.prog && li[4 * 1 + 3] >= 0;   /* anything with directions: the passes over one surface must all move alike */
+    static int said = -1;
+    if ((g_round != 0) != said) { said = g_round != 0; fprintf(stderr, "gl: rounding %s\n", said ? (g_tlv[1].p.prog ? "on" : "wanted, but unavailable") : "off"); }
+    if (want == g_round_on) return;
+    const int old = g_round_on;
+    memcpy(g_tlv[old].sent_u, g_tl_sent_u, sizeof g_tl_sent_u); memcpy(g_tlv[old].sent_i, g_tl_sent_i, sizeof g_tl_sent_i);
+    memcpy(g_tlv[old].cl_sent, g_tl_cl_sent, sizeof g_tl_cl_sent); memcpy(g_tlv[old].rf_sent, g_tl_rf_sent, sizeof g_tl_rf_sent);
+    g_tlv[old].sent = g_tl_sent;
+    g_round_on = want;
+    g_tlp = g_tlv[want].p;
+    u_tl_u = g_tlv[want].u; u_tl_li = g_tlv[want].li; u_tl_cl = g_tlv[want].cl; u_tl_rf = g_tlv[want].rf;
+    memcpy(u_tl_group, g_tlv[want].group, sizeof u_tl_group);
+    memcpy(g_tl_sent_u, g_tlv[want].sent_u, sizeof g_tl_sent_u); memcpy(g_tl_sent_i, g_tlv[want].sent_i, sizeof g_tl_sent_i);
+    memcpy(g_tl_cl_sent, g_tlv[want].cl_sent, sizeof g_tl_cl_sent); memcpy(g_tl_rf_sent, g_tlv[want].rf_sent, sizeof g_tl_rf_sent);
+    g_tl_sent = g_tlv[want].sent;
 }
 
 static int tl_place(uint32_t misalign, uint32_t vbytes, uint32_t *off, uint32_t *k) {
@@ -2664,10 +2807,10 @@ static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     depth_entry *d;
     GLuint tex;
     float uvs[2];
-    g_tex_self = 0;
+    g_tex_self = 0; g_tex_hair = 0;
     rt_entry *t = draw_target(st, &d, &tex, uvs);
     if (!t) return 1;
-    B.on = 1;
+    B.on = 1; B.hair = g_tex_hair;
     B.self = g_tex_self;
     B.cull = tl->cull;
     B.st = *st;
@@ -2916,7 +3059,7 @@ void gl_ge_set_color_filter(int mode) { g_color_filter = mode < 0 || mode > 3 ? 
 static void grade_uniform(GLint u) {
     if (u < 0) return;
     static const float V[4][3] = {   /* contrast, saturation, gamma */
-        { 0.0f, 1.0f, 1.0f }, { 1.0f, 1.06f, 1.0f }, { 1.05f, 1.06f, 1.04f }, { 1.10f, 1.12f, 1.08f } };
+        { 0.0f, 1.0f, 1.0f }, { 1.05f, 1.06f, 1.04f }, { 1.06f, 1.06f, 1.07f }, { 1.10f, 1.12f, 1.08f } };   /* off, PSU less, Natural, PSU accurate */
     glUniform4f(u, V[g_color_filter][0], V[g_color_filter][1], V[g_color_filter][2], 0.0f);
 }
 static int g_btex_w, g_btex_h;
@@ -3419,6 +3562,33 @@ static void tl_init(void) {
     u_tl_cl = glGetUniformLocation(g_tlp.prog, "CL");
     u_tl_rf = glGetUniformLocation(g_tlp.prog, "RF");
     glUniform1i(glGetUniformLocation(g_tlp.prog, "VB"), 2);
+    g_tlv[0].p = g_tlp; g_tlv[0].u = u_tl_u; g_tlv[0].li = u_tl_li; g_tlv[0].cl = u_tl_cl; g_tlv[0].rf = u_tl_rf;
+    memcpy(g_tlv[0].group, u_tl_group, sizeof u_tl_group);
+#ifdef PSP2I_GLES
+    if (p_glPatchParameteri) {
+        /* the same vertex shader, its outputs under other names: the last stage before the fragment shader owns v_... */
+        char *vs = gles32(TLVS_SRC), *tc = gles32(TLTC_SRC), *te = gles32(TLTE_SRC), *fs = gles32(FS_SRC);
+        static const char *const OUTS[] = { "v_uv", "v_c", "v_f", "v_n", "v_p", "v_rn" };
+        for (char *c = vs; c && *c; c++) {
+            if (c[0] != 'v' || c[1] != '_' || (c > vs && (isalnum((unsigned char)c[-1]) || c[-1] == '_'))) continue;
+            for (int k = 0; k < 6; k++) { const size_t n = strlen(OUTS[k]); if (!strncmp(c, OUTS[k], n) && !isalnum((unsigned char)c[n]) && c[n] != '_') { c[0] = 'r'; break; } }
+        }
+        GLuint p = vs && tc && te && fs ? gl_program_tess("ge vertex work, rounded", vs, tc, te, fs) : 0;
+        free(vs); free(tc); free(te); free(fs);
+        if (p) {
+            g_tlv[1].p.prog = p;
+            prog_uniforms(&g_tlv[1].p);
+            g_tlv[1].u = glGetUniformLocation(p, "U");
+            for (int k = 0; k < 4; k++) { char name[16]; snprintf(name, sizeof name, "U[%d]", TL_GROUPS[k][0]); g_tlv[1].group[k] = glGetUniformLocation(p, name); }
+            g_tlv[1].li = glGetUniformLocation(p, "LI"); g_tlv[1].cl = glGetUniformLocation(p, "CL"); g_tlv[1].rf = glGetUniformLocation(p, "RF");
+            g_tlv[1].rnd = glGetUniformLocation(p, "RND"); g_tlv[1].rc = glGetUniformLocation(p, "RC");
+            glUniform1i(glGetUniformLocation(p, "VB"), 2);
+            glUniform4f(g_tlv[1].rnd, 1.0f, 4.0f, 6.0f, 0.75f);
+            p_glPatchParameteri(0x8E72 /* GL_PATCH_VERTICES */, 3);
+            fprintf(stderr, "gl: rounding available\n");
+        } else fprintf(stderr, "gl: rounding unavailable (shaders)\n");
+    }
+#endif
     glUseProgram(0);
     {
         GLint texels = 0;

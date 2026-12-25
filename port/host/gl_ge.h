@@ -17,12 +17,16 @@ void gl_ge_set_tex_filter(int mode);   /* 0 game, 1 smooth, 2 sharp */
 void gl_ge_set_aniso(int n);           /* 1 off, 2..16 */
 void gl_ge_set_fxaa(int on);
 void gl_ge_set_shadows(int mode);      /* 0 the game's round ones, 1 low, 2 medium, 3 high */
-void gl_ge_set_char_light(int mode);   /* 0 off, 1 soft, 2 full */
+void gl_ge_set_char_light(int mode);   /* 0 off, 1 soft, 2 full, 3 full in the PSU style */
 void gl_ge_set_reflections(int mode);  /* 0 off, 1 low, 2 medium, 3 high; needs character lighting */
 void gl_ge_capture_scene(const char *path);
 void gl_ge_set_glow(int percent);
-void gl_ge_set_color_filter(int mode);   /* 0 off, 1 Enhanced, 2 PSU less, 3 PSU accurate: contrast, saturation and gamma of the final picture */
+void gl_ge_set_color_filter(int mode);   /* 0 off, 1 PSU less, 2 Natural, 3 PSU accurate: contrast, saturation and gamma of the final picture */
 void gl_ge_set_turn(float v, int ok);   /* right stick x: turns the character on menu screens */   /* 0 off */
+void gl_ge_set_shadow_light(int src);
+void gl_ge_set_rounding_tune(float most, float px, float alpha);
+void gl_ge_set_rounding(int on);     /* lit models cut finer and rounded on the GPU */
+void gl_ge_set_sun_shading(int m);   /* 0 off, 1 gentle, 2 strong */  /* 0 one fixed heading, 1 the game's own light */
 void gl_ge_set_shadow_extras(int objects, int contact, int ao);   /* ao: 0 off, 1 low, 2 high */
 int  gl_ge_aniso_max(void);
 void gl_ge_set_ui_scale(float s);

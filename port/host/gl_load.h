@@ -218,7 +218,8 @@ typedef struct __GLsync *GLsync;
     X(void, glGenQueries, (GLsizei, GLuint *)) X(void, glBeginQuery, (GLenum, GLuint)) X(void, glEndQuery, (GLenum)) \
     X(void, glGetQueryObjectiv, (GLuint, GLenum, GLint *)) X(void, glGetQueryObjectui64v, (GLuint, GLenum, GLuint64 *)) \
     X(void, glBufferStorageEXT, (GLenum, GLsizeiptr, const void *, GLbitfield)) \
-    X(void, glGenerateMipmap, (GLenum)) X(void, glInvalidateFramebuffer, (GLenum, GLsizei, const GLenum *))
+    X(void, glGenerateMipmap, (GLenum)) X(void, glInvalidateFramebuffer, (GLenum, GLsizei, const GLenum *)) \
+    X(void, glPatchParameteri, (GLenum, GLint))
 
 #define GL_DECLARE(ret, name, args) typedef ret (GLAPIENTRY *PFN_##name) args; extern PFN_##name p_##name;
 GL_FUNCS(GL_DECLARE)
@@ -340,5 +341,6 @@ GL_FUNCS_OPT(GL_DECLARE)
 int gl_load(void *(*get)(const char *name));
 
 GLuint gl_program(const char *what, const char *vs, const char *fs);
+GLuint gl_program_tess(const char *what, const char *vs, const char *tcs, const char *tes, const char *fs);
 
 #endif
