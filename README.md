@@ -93,6 +93,10 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Ambient occlusion** (Off / Low / High): softly darkens corners, creases and the spots where objects meet.
 * **Character lighting** (Off / Soft / Full): Full also shades the characters themselves.
 * **Glow** (0–100 slider): bloom around blades, spells, lamps and screens.
+
+  Glow at 0, 50 and 100:
+
+  ![Glow at 0, 50 and 100](docs/android/glow_levels.jpg)
 * **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
 * **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own, Low the HD texture pack, Medium adds my SeedVR2 upscales for every 3D texture, High uses Codex (ChatGPT) versions where there is one (enemies now). Below: Koltova's skin at each level.
 
@@ -186,10 +190,21 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 
     ![Palette, normal and with R held](docs/android/mod_pa_palette.jpg)
 
-    The R arts in a fight with a double saber: Spiral Dance on R + △ and Cyclone Dance on R + □:
+    The R arts in a fight with a double saber: Spiral Dance on R + △ and Cyclone Dance on R + □ (Glow at 35%, my usual setting):
 
     ![Photon Arts in a fight](docs/android/mod_pa_action.jpg)
   * **Boost Photon Colors**: brighter element colours on weapon swings, and Photon Arts in the colour of the weapon's element.
+
+    Every element gets Photon Arts in its own colour. Three examples (Glow at 35%, my usual setting):
+
+    **Thunder** (yellow):
+    ![Thunder Photon Arts](docs/android/mod_boost_thunder.jpg)
+
+    **Neutral**, 0% element (green):
+    ![Neutral Photon Arts](docs/android/mod_boost_neutral.jpg)
+
+    **Light** (white): a special recolour. In the original game light Photon Arts are grey, so the mod makes them a true white. I may add a toggle later for anyone who prefers the original grey.
+    ![Light Photon Arts](docs/android/mod_boost_light.jpg)
 
 ### Building this fork
 
