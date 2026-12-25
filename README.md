@@ -209,7 +209,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 ### Building this fork
 
 ```bash
-git clone --recursive -b android-fixes https://github.com/stiben7/PSP2I_Recomp.git
+git clone --recursive -b psp2i-unofficial-remaster+recomp https://github.com/stiben7/PSP2I_Recomp.git
 ```
 
 The `psprecomp` submodule points to [stiben7/psprecomp](https://github.com/stiben7/psprecomp/tree/android-fixes) (branch `android-fixes`), which holds my runtime changes. After that, follow [Building](#building) and use the Android setup script as upstream does.
