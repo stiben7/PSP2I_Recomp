@@ -94,6 +94,10 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own, Low the HD texture pack, Medium adds my SeedVR2 upscales for every 3D texture, High uses Codex (ChatGPT) versions where there is one (enemies now). Below: Koltova's skin at each level.
 
   ![Koltova at Very Low, Low, Medium and High](docs/android/textures_levels_koltova.jpg)
+
+  In game, the same café pillar at Very Low, Low, Medium and High (High only changes enemies so far, so rooms look like Medium):
+
+  ![Café at Very Low, Low, Medium and High](docs/android/textures_levels_room.jpg)
 * **HD movies** (off by default): an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound. The first upscales looked worse than the originals, so the original cutscenes play unless you switch this on.
 
 Rendering fixes:
@@ -119,18 +123,17 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 
 ### Interface
 
-Same screens with **HD UI** off and on:
+Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal:
 
-**Menu icons and labels**
+> **Work in progress:** some icons still need work, and some text spacing is off in places (for example a small gap inside a word), because the HD text uses a real font instead of the game's pixel letters. I'm fixing these as I find them.
+
+**Menu icons and the HP / PP box**
 ![Menu icons](docs/android/ui_menu.jpg)
-
-**HP / PP bar**
-![HP bar](docs/android/ui_hpbar.jpg)
 
 **Action palette**
 ![Palette](docs/android/ui_palette.jpg)
 
-**Weapon information, pages 1 to 3**
+**Weapon information**: page 1 with the weapon list, then pages 2 (Photon Arts) and 3 (description)
 ![Weapon information](docs/android/ui_weapon_info.jpg)
 
 **HUD sheet**: the game's sheet (left) and the HD one (right): redrawn R tab with a proper font, minimap arrow, and the small icons upscaled.
