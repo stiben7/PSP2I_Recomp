@@ -95,6 +95,9 @@ Same screens with **HD UI** off and on:
 
 * **Cheats**: reads PPSSPP / CWCheat files (`cheats/NPJH50332.ini` in the game folder, or PPSSPP's own `PSP/Cheats/NPJH50332.ini`). Cheats that patch the game's code also work: the 71 functions those codes touch are run by an interpreter while they are patched (`port/android/cheat_funcs.txt`). Your saves are copied to `save_backups/<date>` the first time a cheat is switched on each session.
 * **Mods**: folders with a `mod.ini` that replace game files or add textures, each switchable in the Mods tab.
+* **My mods** (in [`mods/`](mods/README.md)):
+  * **Additional PA for melee and range**: melee weapons and guns get R+△ and R+□ Photon Arts, set in the game's own Photon Art slot window and used with R1, with the rod's R tab, names, icons and glow. R2 is guard.
+  * **Boost Photon Colors**: brighter element colours on weapon swings, and Photon Arts in the colour of the weapon's element.
 
 ### Building this fork
 

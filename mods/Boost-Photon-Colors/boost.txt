@@ -1,0 +1,12 @@
+# BOOST PHOTON COLORS (a modification, not a restoration): brighter element colours on weapon effects.
+# Lines: <data hash> <gain> [RRGGBB]: the tint is raised by up to <gain>, same hue, never past full strength;
+# with RRGGBB the texture is drawn as added light in that colour. <hash> tint RRGGBB RRGGBB swaps one tint.
+# weapon slash arcs: every element (fire 148,0,35 -> 255,0,60)
+c599f450 2.0
+4b4b73e5 2.0
+# weapon swing trail (one texture for every element): light's dark grey 50,50,50 -> near white
+29a9a995 5.0
+# light element sparkle: the game subtracts blue (looks black): drawn as added beige light instead
+7af6307c 1 F5E6CC
+# ice swing trail: the game tints it deep blue 9,47,212 (navy on dark floors) -> lighter ice blue
+29a9a995 tint 092FD4 5AA8FF
