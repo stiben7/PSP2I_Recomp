@@ -40,13 +40,14 @@ flowchart LR
         direction TB
         G0["HD UI, shadows, AO, glow<br/>Textures Very Low to High"]:::done
         G1["PSU color filter"]:::next
+        G1b["HD clothes follow the<br/>Textures setting"]:::todo
         G2["Last blurry UI icons"]:::todo
         G3["Wall posters"]:::todo
         G4["Story scenes and<br/>loading screens"]:::todo
         G5["NPC detailed heads<br/>in missions"]:::todo
         G6["Last enemy textures"]:::todo
         G7["Shadow touch-ups"]:::todo
-        G0 --> G1 --> G2 --> G3 --> G4 --> G5 --> G6 --> G7
+        G0 --> G1 --> G1b --> G2 --> G3 --> G4 --> G5 --> G6 --> G7
     end
 
     subgraph O["2 · Online"]
