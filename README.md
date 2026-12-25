@@ -101,10 +101,18 @@ All of these are in **Settings → Graphics** and can be switched while playing:
   In game, the same café pillar at Very Low, Low, Medium and High (High only changes enemies so far, so rooms look like Medium):
 
   ![Café at Very Low, Low, Medium and High](docs/android/textures_levels_room.jpg)
+
+  In a fight with Koltova and Vahra: Very Low (top left), Low (top right), Medium (bottom left), High (bottom right):
+
+  ![Field at Very Low, Low, Medium and High](docs/android/textures_levels_field.jpg)
 * **Character models** (Simple / Detailed): Detailed gives your character the higher-detail head and body the game itself uses in the salon and on the save select screen, everywhere in the game. Simple keeps the lighter field models. For now the change needs a game restart. Below: Simple (left) and Detailed (right).
 
   ![Simple and Detailed character models](docs/android/models_heads.jpg)
 * **HD movies** (off by default): an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound. The first upscales looked worse than the originals, so the original cutscenes play unless you switch this on.
+
+In the same fight, all shadows and ambient occlusion off (left) and on (right):
+
+![Shadows off and on in a fight](docs/android/shadows_field.jpg)
 
 Rendering fixes:
 
