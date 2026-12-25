@@ -186,7 +186,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 
     ![Palette, normal and with R held](docs/android/mod_pa_palette.jpg)
 
-    The R arts in a fight with a twin saber: Spiral Dance on R + △ and Cyclone Dance on R + □:
+    The R arts in a fight with a double saber: Spiral Dance on R + △ and Cyclone Dance on R + □:
 
     ![Photon Arts in a fight](docs/android/mod_pa_action.jpg)
   * **Boost Photon Colors**: brighter element colours on weapon swings, and Photon Arts in the colour of the weapon's element.
