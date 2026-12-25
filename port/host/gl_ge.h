@@ -21,6 +21,7 @@ void gl_ge_set_char_light(int mode);   /* 0 off, 1 soft, 2 full */
 void gl_ge_set_reflections(int mode);  /* 0 off, 1 low, 2 medium, 3 high; needs character lighting */
 void gl_ge_capture_scene(const char *path);
 void gl_ge_set_glow(int percent);
+void gl_ge_set_color_filter(int mode);   /* 0 off, 1 Enhanced, 2 PSU less, 3 PSU accurate: contrast, saturation and gamma of the final picture */
 void gl_ge_set_turn(float v, int ok);   /* right stick x: turns the character on menu screens */   /* 0 off */
 void gl_ge_set_shadow_extras(int objects, int contact, int ao);   /* ao: 0 off, 1 low, 2 high */
 int  gl_ge_aniso_max(void);

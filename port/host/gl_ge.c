@@ -2908,7 +2908,17 @@ int gl_ge_present(uint32_t addr, uint32_t stride, int fmt, uint32_t *out, int w,
 }
 
 static GLuint g_bprog, g_btex;
-static GLint u_bscale;
+static GLint u_bscale, u_bgrade;
+/* Color filter (menu GRAPHICS): 0 off, 1 Enhanced (a slight colour boost only), 2 PSU less, 3 PSU accurate. The PSP picture is flat and pale, made for its unlit screen; PSU on PC and
+   Xbox 360 has deeper shadows and fuller colour. Applied to the final picture: contrast, saturation, gamma. */
+static int g_color_filter;
+void gl_ge_set_color_filter(int mode) { g_color_filter = mode < 0 || mode > 3 ? 0 : mode; }
+static void grade_uniform(GLint u) {
+    if (u < 0) return;
+    static const float V[4][3] = {   /* contrast, saturation, gamma */
+        { 0.0f, 1.0f, 1.0f }, { 1.0f, 1.06f, 1.0f }, { 1.05f, 1.06f, 1.04f }, { 1.10f, 1.12f, 1.08f } };
+    glUniform4f(u, V[g_color_filter][0], V[g_color_filter][1], V[g_color_filter][2], 0.0f);
+}
 static int g_btex_w, g_btex_h;
 
 static const char *BVS_SRC =
@@ -2923,12 +2933,28 @@ GLSL_HEADER
 static const char *BFS_SRC =
 GLSL_HEADER
 "uniform sampler2D F; in vec2 v_uv; out vec4 o_c;\n"
-"void main() { o_c = vec4(texture(F, v_uv).rgb, 1.0); }\n";
+"uniform vec4 G;\n"
+"vec3 grade(vec3 c) {\n"
+"  if (G.x <= 0.0) return c;\n"
+"  c = pow(c, vec3(G.z));\n"
+"  c = (c - 0.5) * G.x + 0.5;\n"
+"  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
+"  return clamp(mix(vec3(l), c, G.y), 0.0, 1.0);\n"
+"}\n"
+"void main() { o_c = vec4(grade(texture(F, v_uv).rgb), 1.0); }\n";
 
 /* FXAA 3.11-style (console quality) on the final picture, at the screen's resolution. */
 static const char *FXAA_SRC =
 GLSL_HEADER
 "uniform sampler2D F; uniform vec4 S; uniform vec2 P; in vec2 v_uv; out vec4 o_c;\n"
+"uniform vec4 G;\n"
+"vec3 grade(vec3 c) {\n"
+"  if (G.x <= 0.0) return c;\n"
+"  c = pow(c, vec3(G.z));\n"
+"  c = (c - 0.5) * G.x + 0.5;\n"
+"  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
+"  return clamp(mix(vec3(l), c, G.y), 0.0, 1.0);\n"
+"}\n"
 "float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
 "void main() {\n"
 "  vec2 uv = v_uv;\n"
@@ -2937,17 +2963,17 @@ GLSL_HEADER
 "  float nw = L(texture(F, uv + vec2(-1.0, -1.0) * P).rgb), ne = L(texture(F, uv + vec2(1.0, -1.0) * P).rgb);\n"
 "  float sw = L(texture(F, uv + vec2(-1.0, 1.0) * P).rgb), se = L(texture(F, uv + vec2(1.0, 1.0) * P).rgb);\n"
 "  float lo = min(lm, min(min(nw, ne), min(sw, se))), hi = max(lm, max(max(nw, ne), max(sw, se)));\n"
-"  if (hi - lo < max(0.0312, hi * 0.125)) { o_c = vec4(m, 1.0); return; }\n"
+"  if (hi - lo < max(0.0312, hi * 0.125)) { o_c = vec4(grade(m), 1.0); return; }\n"
 "  vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));\n"
 "  float r = max((nw + ne + sw + se) * 0.03125, 0.0078125);\n"
 "  d = clamp(d / (min(abs(d.x), abs(d.y)) + r), -8.0, 8.0) * P;\n"
 "  vec3 a = 0.5 * (texture(F, uv + d * (1.0/3.0 - 0.5)).rgb + texture(F, uv + d * (2.0/3.0 - 0.5)).rgb);\n"
 "  vec3 b = a * 0.5 + 0.25 * (texture(F, uv - d * 0.5).rgb + texture(F, uv + d * 0.5).rgb);\n"
 "  float lb = L(b);\n"
-"  o_c = vec4((lb < lo || lb > hi) ? a : b, 1.0);\n"
+"  o_c = vec4(grade((lb < lo || lb > hi) ? a : b), 1.0);\n"
 "}\n";
 static GLuint g_fprog;
-static GLint u_fscale, u_fpix;
+static GLint u_fscale, u_fpix, u_fgrade;
 
 static int blit_ready(void) {
     if (!g_ok) return 0;
@@ -2955,6 +2981,7 @@ static int blit_ready(void) {
         g_bprog = gl_program("present", BVS_SRC, BFS_SRC);
         if (!g_bprog) return 0;
         u_bscale = glGetUniformLocation(g_bprog, "S");
+        u_bgrade = glGetUniformLocation(g_bprog, "G");
     }
     return 1;
 }
@@ -2971,7 +2998,7 @@ static void blit_draw(float sx, float sy, int x, int y, int vw, int vh, int cw, 
     glViewport(x, ch - y - vh, vw, vh);
     if (g_fxaa && !g_fprog) {
         g_fprog = gl_program("fxaa", BVS_SRC, FXAA_SRC);
-        if (g_fprog) { u_fscale = glGetUniformLocation(g_fprog, "S"); u_fpix = glGetUniformLocation(g_fprog, "P"); }
+        if (g_fprog) { u_fscale = glGetUniformLocation(g_fprog, "S"); u_fpix = glGetUniformLocation(g_fprog, "P"); u_fgrade = glGetUniformLocation(g_fprog, "G"); }
         else g_fxaa = 0;
     }
     const int tw = g_blit_tw, th = g_blit_th;
@@ -2980,10 +3007,12 @@ static void blit_draw(float sx, float sy, int x, int y, int vw, int vh, int cw, 
         glUseProgram(g_fprog);
         glUniform4f(u_fscale, sx, sy, 0.0f, 0.0f);
         glUniform2f(u_fpix, 1.0f / (float)tw, 1.0f / (float)th);
+        grade_uniform(u_fgrade);
         glBindSampler(0, sampler(1, 1, 1) );
     } else {
         glUseProgram(g_bprog);
         glUniform4f(u_bscale, sx, sy, 0.0f, 0.0f);
+        grade_uniform(u_bgrade);
         glBindSampler(0, sampler(g_rs != 1.0f, 1, 1));
     }
     glBindVertexArray(g_xvao);
@@ -3173,6 +3202,7 @@ int gl_draw_overlay(const uint32_t *px, int w, int h, int x, int y, int vw, int 
     (void)cw;
     glUseProgram(g_bprog);
     glUniform4f(u_bscale, 1.0f, 1.0f, 0.0f, 0.0f);
+    grade_uniform(u_bgrade);
     glBindSampler(0, sampler(0, 1, 1));
     glBindVertexArray(g_xvao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
