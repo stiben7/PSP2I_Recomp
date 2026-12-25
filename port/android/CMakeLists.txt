@@ -51,6 +51,7 @@ add_library(main SHARED
     ${PORT}/host/compose.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
+    ${PORT}/host/mods_builtin.c
     ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c
     ${PORT}/host/movie_hd.c
     ${PORT}/host/font_hd.c

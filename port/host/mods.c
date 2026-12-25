@@ -1,4 +1,5 @@
 #include "mods.h"
+#include "mods_builtin.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -152,10 +153,34 @@ static void readme(void) {
     fclose(f);
 }
 
+/* The mods every build carries (mods_builtin.c): their files are written when missing, and the first time this
+   build's set is installed they are switched on. After that the Mods tab's choice (psp2i.ini) stands. */
+static void builtin_mods(void) {
+    char p[1300], mark[1300];
+    snprintf(mark, sizeof mark, "%s/.builtin_v1", g_root);
+    const int first = !exists(mark);
+    for (const builtin_file *b = BUILTIN_MODS; b->dir; b++) {
+        snprintf(p, sizeof p, "%s/%s", g_root, b->dir);
+        mkdir(p, 0777);
+        snprintf(p, sizeof p, "%s/%s/%s", g_root, b->dir, b->file);
+        if (!exists(p)) {
+            FILE *f = fopen(p, "wb");
+            if (f) { fwrite(b->data, 1, (size_t)b->len, f); fclose(f); fprintf(stderr, "mods: installed %s/%s\n", b->dir, b->file); }
+        }
+        if (first) {
+            int have = 0;
+            for (int k = 0; k < g_nwant; k++) if (!strcmp(g_want[k], b->dir)) have = 1;
+            if (!have && g_nwant < MAX_MODS) g_want[g_nwant++] = strdup(b->dir);
+        }
+    }
+    if (first) { FILE *f = fopen(mark, "w"); if (f) { fputs("The built-in mods were switched on once; the Mods tab decides from now on.\n", f); fclose(f); } }
+}
+
 void mods_init(const char *base) {
     snprintf(g_root, sizeof g_root, "%s/mods", base);
     mkdir(g_root, 0777);
     readme();
+    builtin_mods();
     DIR *d = opendir(g_root);
     if (!d) return;
     for (struct dirent *e; (e = readdir(d)) && g_n < MAX_MODS;) {

@@ -667,6 +667,11 @@ static void on_vblank(void) {
                     rf = fopen(dp, "wb");
                     if (rf) { fwrite(psp_mem.vram, 1, 0x00200000, rf); fclose(rf); }
                 }
+                snprintf(dp, sizeof dp, "%s/set_now", g_base);
+                if (stat(dp, &dst) == 0) {   /* debug: apply settings lines from a file, no input needed */
+                    extern void ui_set_now(const char *path);
+                    ui_set_now(dp); remove(dp);
+                }
                 snprintf(dp, sizeof dp, "%s/watch_tex", g_base);
                 if (stat(dp, &dst) == 0) {   /* debug: log every texture drawn for 15 s */
                     remove(dp);

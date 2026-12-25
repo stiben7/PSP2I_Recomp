@@ -30,7 +30,7 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 
 ### Roadmap
 
-What I'm working on next, easiest first. Graphics comes first, then online play, then mods.
+What I'm working on next, easiest first. Graphics comes first, then online play, then the Windows and macOS versions, then mods.
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,12 @@ flowchart LR
         O1["Online play<br/>(dedicated server)"]:::todo
     end
 
-    subgraph M["3 · Mods"]
+    subgraph P["3 · PC"]
+        direction TB
+        P1["Windows and macOS<br/>versions"]:::todo
+    end
+
+    subgraph M["4 · Mods"]
         direction TB
         M0["Extra Photon Arts<br/>Boost Photon Colors"]:::done
         M1["Eyepatch for all races"]:::todo
@@ -72,7 +77,7 @@ flowchart LR
         M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
     end
 
-    G --> O --> M
+    G --> O --> P --> M
 ```
 
 Green is done, blue is what I'm doing now, grey is planned. Online play will build on [AWKatz's dedicated server](https://github.com/AWKatz/PSP2I_Recomp_Online).

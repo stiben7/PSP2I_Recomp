@@ -3,8 +3,8 @@ param(
     [string]$Iso = "",
     [string]$Target = "",
     [string]$Dest = "",
-    [string]$RepoUrl = "https://github.com/zmbkilla/PSP2I_Recomp.git",
-    [string]$Branch = "",
+    [string]$RepoUrl = "https://github.com/stiben7/PSP2I_Recomp.git",
+    [string]$Branch = "psp2i-unofficial-remaster+arm64recomp",
     [switch]$NonInteractive,
     [switch]$AcceptMsvcLicense,
     [switch]$AcceptAndroidLicense,
@@ -504,8 +504,15 @@ Step 9 "generate" "Generating the game's C code from your EBOOT"
 $port = Join-Path $src "port"
 Push-Location $port
 try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $port "gen") | Out-Null
     Run $recomp @("emit", $eboot.FullName, "gen", "recomp", "--hooks", "hooks.txt", "--fixes", "fixes.txt", "--switches", "switches.txt", "--fps30", "fps30.txt") "Generating the code"
 } finally { Pop-Location }
+# this fork's hand edits to the generated code (mods, chat, models, DLC names): port\patches\*.patch, in name order
+# They call the Android host's code, so only the APK gets them.
+if ($Target -eq "android") { Get-ChildItem -Path (Join-Path $port "patches") -Filter *.patch -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+    Run "git" @("-C", $src, "apply", $_.FullName) "Applying $($_.Name) to the generated code"
+    Say "Applied $($_.Name)."
+} }
 
 if ($Target -eq "android") {
     Step 10 "compile" "Building the APK (this takes a while)"

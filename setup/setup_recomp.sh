@@ -1,8 +1,8 @@
 #!/bin/bash
 
 set -u
-ISO=""; TARGET=""; DEST=""; BRANCH=""; JOBS=2
-REPO="https://github.com/zmbkilla/PSP2I_Recomp.git"
+ISO=""; TARGET=""; DEST=""; BRANCH="psp2i-unofficial-remaster+arm64recomp"; JOBS=2
+REPO="https://github.com/stiben7/PSP2I_Recomp.git"
 NONINT=0; A_CLT=0; A_BREW=0; A_PKG=0; A_ALIC=0; A_CLEAN=0; A_DELTOOLS=0; A_DELPKG=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -420,8 +420,17 @@ PY
 say "EBOOT OK: Phantasy Star Portable 2 Infinity (NPJH50332)."
 
 emit_gen() {
+    mkdir -p "$SRC/port/gen"
     (cd "$SRC/port" && "$RECOMP" emit "$EBOOT" gen recomp --hooks hooks.txt --fixes fixes.txt --switches switches.txt --fps30 fps30.txt) ||
         fail "generating the code failed."
+    # this fork's hand edits to the generated code (mods, chat, models, DLC names): port/patches/*.patch, in name order.
+    # They call the Android host's code, so only the APK gets them.
+    [ "$TARGET" = android ] || return 0
+    for p in "$SRC"/port/patches/*.patch; do
+        [ -f "$p" ] || continue
+        git -C "$SRC" apply "$p" || fail "applying $(basename "$p") to the generated code failed."
+        say "Applied $(basename "$p")."
+    done
 }
 copy_licenses() {
     mkdir -p "$1"

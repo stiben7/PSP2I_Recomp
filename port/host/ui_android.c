@@ -188,6 +188,24 @@ void ui_apply_all(void) {
     framerate_set_fixed_step(C.step_fixed);
     perf_set_pinning(C.pin);
 }
+/* debug: a file named set_now in the data folder holds settings lines (as in psp2i.ini); they are applied at once,
+   without saving, so screenshots can be taken at each setting with no input */
+void ui_set_now(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[512];
+    int tex = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "textures=", 9) || !strncmp(line, "hd_ui=", 6)) tex = 1;
+        if (ui_ini_line(line)) fprintf(stderr, "set_now: %s\n", line);
+    }
+    fclose(f);
+    ui_apply_all();
+    texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed();
+    char_models_patch();
+    if (tex) { extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); }
+}
 int ui_gpu_vertex(void) { return C.gpuv; }
 int ui_texture_dump(void) { return C.dump; }
 int ui_hd_ui(void) { return C.hdui; }
