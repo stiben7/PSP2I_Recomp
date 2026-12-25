@@ -28,6 +28,7 @@
 #include "cheats.h"
 #include "mods.h"
 #include "target_lock.h"
+extern int g_r3_lock;   /* sdl_main.c: R3 sends L */
 #include <string.h>
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -49,6 +50,7 @@ static struct {
     int touch_mode;                   /* 0 off, 1 auto (hidden with a gamepad), 2 on */
     int combo;                        /* Select + Start opens the panel */
     int lock_toggle;                  /* L target lock: 0 hold (the game's way), 1 press to lock, press again to unlock */
+    int r3_lock;                      /* R3: 0 free, 1 a second L (lock-on); g_r3_lock in sdl_main.c */
     int dump, hdui;                   /* dump new textures; HD UI (menus, icons, text) */
     int shadows;                      /* 0 off (the game's round ones), 1 low, 2 high */
     int char_light;                   /* 0 off, 1 soft, 2 full */
@@ -57,6 +59,8 @@ static struct {
     int sh_obj, sh_con, ao;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
     int models;                       /* character models: 0 simple (the game), 1 detailed (the salon's) */
+    int npcm;                         /* NPC models: 0 simple, 1 detailed (the story NPCs' larger _0 models) */
+    int etex;                         /* Textures, one below the engine's: -1 very low (the PSP's), 0 low (the old pack), 1 medium (SeedVR2), 2 high (ChatGPT) */
 } C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1 };
 
 static menu_state *M;
@@ -68,6 +72,7 @@ static const char *const ANISO_N[] = { "Off", "2x", "4x", "8x", "16x" };
 static const char *const TEXF_N[] = { "Game", "Smooth", "Sharp" };
 static const char *const DRAWD_N[] = { "Normal", "Far" };
 static const char *const MODELS_N[] = { "Simple", "Detailed" };
+static const char *const ETEX_N[] = { "Very Low", "Low", "Medium", "High" };
 static const char *const SCALE_N[] = { "Native (272p)", "720p", "1080p", "1440p" };
 static const char *const FPS_N[] = { "30", "60" };
 static const char *const STEP_N[] = { "Adaptive", "Fixed" };
@@ -96,6 +101,9 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "anisotropy"))) C.aniso = atoi(v) < 1 ? 1 : atoi(v);
     else if ((v = val(l, "texture_filter"))) C.texf = !strncmp(v, "smooth", 6) ? 1 : !strncmp(v, "sharp", 5) ? 2 : 0;
     else if ((v = val(l, "draw_distance"))) C.drawd = !strncmp(v, "far", 3);
+    else if ((v = val(l, "npc_models"))) { C.npcm = !strncmp(v, "detailed", 8); g_npc_models_detailed = C.npcm; }
+    else if ((v = val(l, "textures"))) { C.etex = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "medium", 6) ? 1 : !strncmp(v, "very_low", 8) ? -1 : 0; texpack_set_textures(C.etex + 1); }
+    else if ((v = val(l, "enemy_textures"))) { C.etex = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "medium", 6) ? 1 : 0; texpack_set_textures(C.etex + 1); }   /* the older key */
     else if ((v = val(l, "character_models"))) { C.models = !strncmp(v, "detailed", 8); g_char_models_detailed = C.models; }
     else if ((v = val(l, "frame_step"))) C.step_fixed = strncmp(v, "adaptive", 8) != 0;
     else if ((v = val(l, "ui_theme"))) C.theme = !strncmp(v, "classic", 7);
@@ -115,15 +123,16 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "touch_controls"))) C.touch_mode = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "on", 2) ? 2 : 1;
     else if ((v = val(l, "touch"))) { if (!strncmp(v, "off", 3)) C.touch_mode = 0; }   /* the older key */
     else if ((v = val(l, "menu_combo"))) C.combo = strncmp(v, "off", 3) != 0;
+    else if ((v = val(l, "r3_button"))) { C.r3_lock = !strncmp(v, "lock", 4); g_r3_lock = C.r3_lock; }
     else if ((v = val(l, "target_lock"))) { C.lock_toggle = !strncmp(v, "toggle", 6); target_lock_set_toggle(C.lock_toggle); }
     else return 0;
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "ambient_occlusion=", "glow=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "ambient_occlusion=", "glow=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "game_font=", "hd_movies=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "settings_button=", "settings_button_size=", "settings_button_opacity=",
-                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=" };
+                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=" };
 int ui_ini_owns(const char *line) {
     if (cheats_ini_owns(line) || mods_ini_owns(line)) return 1;
     for (size_t k = 0; k < sizeof OWNED / sizeof OWNED[0]; k++) if (!strncmp(line, OWNED[k], strlen(OWNED[k]))) return 1;
@@ -144,6 +153,8 @@ void ui_ini_write(FILE *f) {
             C.ao == 2 ? "high" : C.ao ? "low" : "off");
     fprintf(f, "glow=%d\n", C.glow);
     fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
+    fprintf(f, "npc_models=%s\n", C.npcm ? "detailed" : "simple");
+    fprintf(f, "textures=%s\n", C.etex == 2 ? "high" : C.etex == 1 ? "medium" : C.etex < 0 ? "very_low" : "low");
     fprintf(f, "gpu_vertex=%s\nui_theme=%s\ntexture_dump=%s\nhd_ui=%s\n", C.gpuv ? "on" : "off", C.theme ? "classic" : "infinity", C.dump ? "on" : "off", C.hdui ? "on" : "off");
     fprintf(f, "hd_movies=%s\n", C.movies_hd ? "on" : "off");
     fprintf(f, "overlay=%s\noverlay_size=%d\noverlay_opacity=%d\noverlay_pos=%.4f,%.4f\n",
@@ -153,7 +164,7 @@ void ui_ini_write(FILE *f) {
             (double)C.cog_x, (double)C.cog_y);
     fprintf(f, "touch_controls=%s\nmenu_combo=%s\n", C.touch_mode == 0 ? "off" : C.touch_mode == 1 ? "auto" : "on",
             C.combo ? "on" : "off");
-    fprintf(f, "target_lock=%s\n", C.lock_toggle ? "toggle" : "hold");
+    fprintf(f, "target_lock=%s\nr3_button=%s\n", C.lock_toggle ? "toggle" : "hold", C.r3_lock ? "lock_on" : "free");
     cheats_ini_write(f);
     mods_ini_write(f);
 }
@@ -196,8 +207,8 @@ static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "
 enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_AO, I_CHAR, I_REFL, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
-       I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS };
+       I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -215,6 +226,8 @@ static const item TAB0[] = {
     { I_TEXF, K_CHOICE, "Texture filtering", "Game: as the PSP draws it", 0, 0, 0 },
     { I_DRAWD, K_CHOICE, "Draw distance", "Far keeps distant scenery and enemies drawn", 0, 0, 0 },
     { I_MODELS, K_CHOICE, "Character models", "Detailed: the salon's full heads and bodies everywhere. Applies the next time the game starts", 0, 0, 0 },
+    { I_NPCM, K_CHOICE, "NPC models", "Detailed: 14 story NPCs use their larger second models; 5 story NPCs use their event models. Applies in the next area", 0, 0, 0 },
+    { I_ETEX, K_CHOICE, "Textures", "Very Low: the PSP's.  Low: the HD pack.  Medium: SeedVR2 for all.  High: ChatGPT where there is one", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
     { I_MOVIE, K_CHOICE, "HD movies", "Upscaled cutscenes from the movies folder. Off: the original movies", 0, 0, 0 },
     { I_DUMP, K_CHOICE, "Dump new textures", "Saves textures the HD pack lacks to TEXTURES/NPJH50332/new", 0, 0, 0 },
@@ -233,6 +246,7 @@ static const item TAB2[] = {
     { I_RS_ON, K_CHOICE, "Right stick camera", NULL, 0, 0, 0 },
     { I_RS_SPEED, K_CHOICE, "Camera speed", NULL, 0, 0, 0 },
     { I_LOCK, K_CHOICE, "L target lock", "Hold: locked while L is held.  Toggle: press L to lock, press again to unlock", 0, 0, 0 },
+    { I_R3, K_CHOICE, "R3 button", "Free: R3 does nothing.  Lock-on: R3 works like L", 0, 0, 0 },
     { I_COMBO, K_CHOICE, "Open with Select + Start", "Hold both for half a second", 0, 0, 0 },
 };
 static const item TAB_UI[] = {
@@ -250,7 +264,8 @@ static const item TAB3[] = {
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
 };
 static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, NULL, NULL };
-static const int TAB_LEN[T_N] = { 15, 4, 7, 7, 3, 0, 0 };
+#define N_OF(a) ((int)(sizeof a / sizeof a[0]))   /* counted from the lists: a typed count hid items added later */
+static const int TAB_LEN[T_N] = { N_OF(TAB0), N_OF(TAB1), N_OF(TAB2), N_OF(TAB_UI), N_OF(TAB3), 0, 0 };
 
 static int choice_count(int id) {
     switch (id) {
@@ -261,6 +276,7 @@ static int choice_count(int id) {
     case I_REFL: return 4;
     case I_ANISO: return 5;
     case I_TEXF: return 3;
+    case I_ETEX: return 4;
     case I_FPS: return 2;
     case I_OSD: return 3;
     case I_TOUCH: case I_COG: return 3;
@@ -285,6 +301,8 @@ static int get_val(int id) {
     case I_TEXF: return C.texf;
     case I_DRAWD: return C.drawd;
     case I_MODELS: return C.models;
+    case I_ETEX: return C.etex + 1;
+    case I_NPCM: return C.npcm;
     case I_DUMP: return C.dump;
     case I_HDUI: return C.hdui;
     case I_MOVIE: return C.movies_hd;
@@ -306,6 +324,7 @@ static int get_val(int id) {
     case I_COG_SIZE: return C.cog_size;
     case I_COMBO: return C.combo;
     case I_LOCK: return C.lock_toggle;
+    case I_R3: return C.r3_lock;
     case I_VOL_MASTER: return M->vol[VOL_MASTER] * 10;
     case I_VOL_MUSIC: return M->vol[VOL_MUSIC] * 10;
     case I_VOL_SFX: return M->vol[VOL_SFX] * 10;
@@ -330,6 +349,8 @@ static void set_val(int id, int v) {
     case I_TEXF: C.texf = clampi(v, 0, 2); gl_ge_set_tex_filter(C.texf); break;
     case I_DRAWD: C.drawd = v != 0; break;
     case I_MODELS: C.models = v != 0; g_char_models_detailed = C.models; break;
+    case I_NPCM: C.npcm = v != 0; g_npc_models_detailed = C.npcm; break;
+    case I_ETEX: C.etex = clampi(v, 0, 3) - 1; texpack_set_textures(C.etex + 1); { extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); } break;
     case I_DUMP: C.dump = v != 0; texpack_set_dump(C.dump, NULL); break;
     case I_MOVIE: C.movies_hd = v != 0; movie_hd_set(C.movies_hd); break;
     case I_HDUI: C.hdui = v != 0; texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed(); break;
@@ -351,6 +372,7 @@ static void set_val(int id, int v) {
     case I_COG_SIZE: C.cog_size = clampi(v, 60, 160); break;
     case I_COMBO: C.combo = v != 0; break;
     case I_LOCK: C.lock_toggle = v != 0; target_lock_set_toggle(C.lock_toggle); break;
+    case I_R3: C.r3_lock = v != 0; g_r3_lock = C.r3_lock; break;
     case I_VOL_MASTER: M->vol[VOL_MASTER] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
     case I_VOL_MUSIC: M->vol[VOL_MUSIC] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
     case I_VOL_SFX: M->vol[VOL_SFX] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
@@ -373,10 +395,13 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_TEXF: snprintf(b, n, "%s", TEXF_N[v]); return;
     case I_DRAWD: snprintf(b, n, "%s", DRAWD_N[v]); return;
     case I_MODELS: snprintf(b, n, "%s", MODELS_N[v]); return;
+    case I_ETEX: snprintf(b, n, "%s", ETEX_N[clampi(v, 0, 3)]); return;
+    case I_NPCM: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_FPS: snprintf(b, n, "%s FPS", FPS_N[v]); return;
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
     case I_LOCK: snprintf(b, n, "%s", v ? "Toggle" : "Hold"); return;
+    case I_R3: snprintf(b, n, "%s", v ? "Lock-on" : "Free"); return;
     case I_THEME: snprintf(b, n, "%s", v ? "Classic" : "Infinity"); return;
     case I_OSD: snprintf(b, n, "%s", OSD_N[v]); return;
     case I_TOUCH: case I_COG: snprintf(b, n, "%s", MODE_N[v]); return;
@@ -418,6 +443,7 @@ static int g_npads;
 static int g_top[T_N];
 #define LIST_ROWS 9
 static int is_list(int t) { return t == T_CHEATS || t == T_MODS; }
+static void page_show(int n);
 static int list_len(int t) { return t == T_CHEATS ? cheats_rows() ? cheats_rows() + 2 : 0 : t == T_MODS ? mods_count() : 0; }
 static int list_head(int t, int r) { return t == T_CHEATS && r >= 2 && cheats_row_kind(r - 2) == CR_HEAD; }
 
@@ -587,8 +613,8 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
             if (act & B_RIGHT) list_step(g_tab, *sel, 1);
             if (pressed & B_CROSS) list_step(g_tab, *sel, 1);
         } else {
-            if (act & B_UP) *sel = (*sel + n - 1) % n;
-            if (act & B_DOWN) *sel = (*sel + 1) % n;
+            if (act & B_UP) { *sel = (*sel + n - 1) % n; page_show(n); }
+            if (act & B_DOWN) { *sel = (*sel + 1) % n; page_show(n); }
             if (act & B_LEFT) step_item(&list[*sel], -1);
             if (act & B_RIGHT) step_item(&list[*sel], 1);
             if (pressed & B_CROSS) step_item(&list[*sel], 1);
@@ -631,11 +657,29 @@ static layout lay(int cw, int ch, float slide) {
     return L;
 }
 
+/* Settings pages: rows shrink to fit down to a readable height; past that the page scrolls (g_top) */
+#define ROW_MIN 78
+static int page_rows(const layout *L, int n) {
+    const int v = (int)((L->content.h - 112 * L->u) / (ROW_MIN * L->u));
+    return n < v ? n : v < 1 ? 1 : v;
+}
+static int page_top(const layout *L, int n) { const int v = page_rows(L, n); return clampi(g_top[g_tab], 0, n > v ? n - v : 0); }
+static int row_shown(const layout *L, int i, int n) { const int t = page_top(L, n); return i >= t && i < t + page_rows(L, n); }
 static box row_box(const layout *L, int i, int n) {
     float rh = L->row_h;
     const float avail = L->content.h - 112 * L->u;
-    if (rh * (float)n > avail) rh = avail / (float)n;
+    const int v = page_rows(L, n);
+    if (rh * (float)v > avail) rh = avail / (float)v;
+    i -= page_top(L, n);
     return (box){ L->content.x + 24 * L->u, L->content.y + 24 * L->u + rh * (float)i, L->content.w - 48 * L->u, rh - 10 * L->u };
+}
+static void page_show(int n) {   /* scrolls until the chosen row shows */
+    const layout L = lay(g_cw, g_ch, 1.0f);
+    const int v = page_rows(&L, n), s = g_sel[g_tab];
+    int top = page_top(&L, n);
+    if (s < top) top = s;
+    if (s >= top + v) top = s - v + 1;
+    g_top[g_tab] = clampi(top, 0, n > v ? n - v : 0);
 }
 static box list_box(const layout *L, int slot) {
     const float rh = (L->content.h - 112 * L->u) / (float)LIST_ROWS;
@@ -706,7 +750,9 @@ int ui_touch(int kind, int64_t id, float x, float y) {
                 return 1;
             }
             const int n = TAB_LEN[g_tab];
+            if (inside(L.content, x, y)) { g_f[i].list = 2; g_f[i].top0 = page_top(&L, n); }   /* a drag scrolls a long page */
             for (int r = 0; r < n; r++) {
+                if (!row_shown(&L, r, n)) continue;
                 const box rb = row_box(&L, r, n);
                 if (!inside(rb, x, y)) continue;
                 const item *it = &TABS[g_tab][r];
@@ -727,6 +773,16 @@ int ui_touch(int kind, int64_t id, float x, float y) {
         if (fabsf(g_f[i].y0 - y) > 30 * L.u) g_f[i].row = -1;      /* a drag scrolls, it does not press */
         if (by || g_top[g_tab] != g_f[i].top0) g_top[g_tab] = clampi(g_f[i].top0 + by, 0, n > LIST_ROWS ? n - LIST_ROWS : 0);
     }
+    if (g_f[i].list == 2 && g_open && !is_list(g_tab) && !g_f[i].slider) {
+        const layout L = lay(g_cw, g_ch, 1.0f);
+        const int n = TAB_LEN[g_tab], v = page_rows(&L, n);
+        if (n > v) {
+            const float rh = (L.content.h - 112 * L.u) / (float)v, d = (g_f[i].y0 - y) / rh;
+            const int by = (int)(d < 0 ? d - 0.5f : d + 0.5f);
+            if (fabsf(g_f[i].y0 - y) > 30 * L.u) g_f[i].row = -1;
+            g_top[g_tab] = clampi(g_f[i].top0 + by, 0, n - v);
+        }
+    }
     if (g_f[i].target == TG_MENU && g_f[i].slider && g_open) {
         const layout L = lay(g_cw, g_ch, 1.0f);
         const int n = TAB_LEN[g_tab];
@@ -745,7 +801,7 @@ int ui_touch(int kind, int64_t id, float x, float y) {
             const layout L = lay(g_cw, g_ch, 1.0f);
             if (g_f[i].outside && !inside(L.panel, x, y)) set_open(0);
             else if (inside(L.close, x, y)) set_open(0);
-            else if (g_f[i].list) {
+            else if (g_f[i].list == 1) {
                 if (g_f[i].row >= 0 && is_list(g_tab)) {
                     const box vb = list_value(&L, list_box(&L, g_f[i].row - g_top[g_tab]));
                     list_step(g_tab, g_f[i].row, inside(vb, x, y) && x < vb.x + vb.w / 2 ? -1 : 1);
@@ -1170,6 +1226,7 @@ static void draw_panel(float slide) {
     if (is_list(g_tab)) draw_list(&L);
     const int n = TAB_LEN[g_tab];
     for (int r = 0; r < n; r++) {
+        if (!row_shown(&L, r, n)) continue;
         const item *it = &TABS[g_tab][r];
         const box rb = row_box(&L, r, n);
         const int focus = r == g_sel[g_tab];
@@ -1201,6 +1258,12 @@ static void draw_panel(float slide) {
             text(vb.x + vb.w - 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xBA", focus ? RED : DIM, 2, 0.1f, 0);
             text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 16 * u, 28 * u, v, WHITE, 1, 0.05f, 0);
         }
+    }
+    if (!is_list(g_tab) && n > page_rows(&L, n)) {   /* scroll bar: the page is longer than the screen */
+        const int v = page_rows(&L, n), t = page_top(&L, n);
+        const float y0 = L.content.y + 24 * u, h = L.content.h - 112 * u - 10 * u;
+        rect((box){ L.content.x + L.content.w - 18 * u, y0, 6 * u, h }, 3 * u, TH->track);
+        rect((box){ L.content.x + L.content.w - 18 * u, y0 + h * (float)t / (float)n, 6 * u, h * (float)v / (float)n }, 3 * u, RED);
     }
     text_fit(L.content.x + 34 * u, (float)g_ch - 70 * u, 21 * u, is_list(g_tab) ? list_note()[0] ? list_note() : "D-pad: choose and change   Cross: change   Touch: drag to scroll, tap to change"
                                                                                    : "D-pad: choose and change   Cross: change   Touch: tap a value, drag a slider",

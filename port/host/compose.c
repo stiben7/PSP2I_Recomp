@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <psprecomp/mem.h>
+#include <psprecomp/cpu.h>
+#include <psprecomp/hle.h>
 
 #define MAX_SHEETS 512   /* every character nearby uses 4 sheets; a busy lobby has dozens */
 #define MAX_RECS 24
@@ -211,4 +213,73 @@ void compose_report(FILE *f) {
 int g_char_models_detailed;
 void char_models_patch(void) {
     psp_write32(0x08E9768Cu, g_char_models_detailed ? 0x08E394CCu : 0x08E394B4u);
+}
+
+/* NPC models: the NPC pack (pack 0x30) holds 18 story NPCs twice, entries 44-61 and 62-79; 14 of the second set
+   are the larger "_0" models (np_xxx_900_mh_0 ...). Detailed opens those in place of the normal ones.
+   Entries 49 and 58 are left alone: their twins are not _0 models of the same NPC. Entry 17 is 603's other copy. */
+int g_npc_models_detailed;
+static uint32_t g_npc_pack, g_npc_entry, g_npc_ra;
+void npc_models_remap(uint32_t *pack, uint32_t *entry) {
+    g_npc_pack = *pack; g_npc_entry = *entry; g_npc_ra = psp_cpu.r[31];
+    if (*pack == 0x30u) {   /* TEST: every NPC pack lookup, once each */
+        static uint8_t seen[128];
+        if (*entry < 128u && !seen[*entry]) { seen[*entry] = 1; fprintf(stderr, "npc-models: pack 0x30 entry %u (from %08X)\n", *entry, g_npc_ra); }
+    }
+    if (!g_npc_models_detailed || *pack != 0x30u) return;
+    uint32_t to;
+    if (*entry == 17u) to = 77u;   /* 603's other copy */
+    else if (*entry >= 44u && *entry <= 59u && *entry != 49u && *entry != 58u) to = *entry + 18u;
+    else return;
+    static int logged;
+    if (logged < 40) { logged++; fprintf(stderr, "npc-models: entry %u -> %u (_0 model)\n", *entry, to); }
+    *entry = to;
+}
+
+/* NPC models, Detailed: the five story NPCs that have event models (929, 930, 933, 934, 935) get archives built
+   from them, one for each copy of them in the NPC pack. <base>/npc_models/events.p2ov: 'P2OV', u32 2, u32 count, then per archive u32 pack,
+   u32 entry, u64 disc offset of the original, u32 length, the 64 bytes the disc holds there, the archive. They are
+   bigger than their slots: the read of each archive gets them, and the reads of its neighbours get the disc. */
+#define NPC_EV_MAX 16
+static struct { uint32_t pack, entry, len; uint64_t at; uint8_t *data; int installed; } g_ev[NPC_EV_MAX];
+static int g_nev;
+static void ev_load(void) {
+    extern const char *psp2i_base_dir(void);
+    char p[1200]; snprintf(p, sizeof p, "%s/npc_models/events.p2ov", psp2i_base_dir());
+    FILE *f = fopen(p, "rb");
+    if (!f) { snprintf(p, sizeof p, "%s/npc_models/ev934.p2ov", psp2i_base_dir()); f = fopen(p, "rb"); }
+    if (!f) { fprintf(stderr, "npc-models: no %s\n", p); return; }
+    uint8_t h[12];
+    uint32_t n = 0;
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "P2OV", 4) && h[4] == 2) memcpy(&n, h + 8, 4);
+    for (uint32_t i = 0; i < n && g_nev < NPC_EV_MAX; i++) {
+        uint8_t r[20 + 64], disc[64];
+        if (fread(r, 1, sizeof r, f) != sizeof r) break;
+        uint32_t pack, entry, len; uint64_t at;
+        memcpy(&pack, r, 4); memcpy(&entry, r + 4, 4); memcpy(&at, r + 8, 8); memcpy(&len, r + 16, 4);
+        if (!len || len > (8u << 20)) break;
+        uint8_t *d = malloc(len);
+        if (!d || fread(d, 1, len, f) != len) { free(d); break; }
+        if (psp_io_iso_peek((int64_t)at, disc, 64) != 64 || memcmp(disc, r + 20, 64)) {
+            fprintf(stderr, "npc-models: event model for entry %u: the disc differs, not used\n", entry); free(d); continue;
+        }
+        g_ev[g_nev].pack = pack; g_ev[g_nev].entry = entry; g_ev[g_nev].at = at; g_ev[g_nev].len = len; g_ev[g_nev].data = d; g_nev++;
+        fprintf(stderr, "npc-models: event model for pack 0x%X entry %u loaded, %u bytes\n", pack, entry, len);
+    }
+    fclose(f);
+}
+void npc_models_after_lookup(uint32_t out, int ok) {
+    if (!g_npc_models_detailed || !ok || g_npc_pack != 0x30u) return;
+    static int tried;
+    if (!tried) { tried = 1; ev_load(); }
+    for (int i = 0; i < g_nev; i++) {
+        if (g_ev[i].pack != g_npc_pack || g_ev[i].entry != g_npc_entry) continue;
+        if (g_npc_ra != 0x08DA49ECu) { fprintf(stderr, "npc-models: entry %u read the other way (from %08X): left as it is\n", g_npc_entry, g_npc_ra); return; }
+        /* her archive stays where it is; the read of it (only that one) gets the new bytes, and the longer size */
+        if (!g_ev[i].installed) { psp_io_set_read_overlay((int64_t)g_ev[i].at, g_ev[i].data, g_ev[i].len); g_ev[i].installed = 1; }
+        psp_io_arm_read_overlay((int64_t)g_ev[i].at);
+        psp_write32(out + 8, g_ev[i].len);
+        static int logged; if (logged++ < 32) fprintf(stderr, "npc-models: entry %u -> its event model (%u bytes)\n", g_npc_entry, g_ev[i].len);
+        return;
+    }
 }

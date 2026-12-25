@@ -36,8 +36,19 @@ typedef struct {
 extern int psp_gpu_tex_raw(psp_tex_raw *o);
 
 #define TP_SLOTS 65536   /* power of two, well above the entry count */
-static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 1: the optional HD UI; -1: a mod */
+static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 1: the optional HD UI; 2: enemy textures; -1: a mod */
 static volatile int g_hdui = 1;
+/* Textures: 0 Very Low (the PSP's: the main pack's 3D images are left out), 1 Low (the main pack), 2 Medium (SeedVR2, hdui/enemies/medium,
+   over the main pack), 3 High (ChatGPT, hdui/enemies/high, over Medium). The main pack's 2D folders stay at every level: they go with HD UI. */
+static int g_texq = 1;
+/* which entry wins when two layers list one key: mods, then the main pack, then enemy textures, then the HD UI layer */
+static int layer_rank(int layer) { return layer == -1 ? -2 : layer == 2 ? -1 : layer == 1 ? 2 : layer; }   /* lower wins: mods, Medium/High, main, HD UI */
+static int is_2d(const char *v) {
+    static const char *const P[] = { "UI/", "ExtraPack/ui/", "ExtraPack/portraits/", "Images/" };
+    if (!strchr(v, '/')) return 1;
+    for (unsigned i = 0; i < sizeof P / sizeof *P; i++) if (!strncmp(v, P[i], strlen(P[i]))) return 1;
+    return 0;
+}
 static int g_nkey_hdui;
 static char **g_path;
 static int g_npath, g_nkey, g_cap;
@@ -94,7 +105,7 @@ static void key_add(uint64_t k, int path, int layer) {
     if (g_nkey >= TP_SLOTS / 2) return;
     uint32_t s = slot_of(k);
     while (g_slot[s].path && g_slot[s].key != k) s = (s + 1) & (TP_SLOTS - 1);
-    if (g_slot[s].path && layer > g_slot[s].layer) return;   /* the main pack wins */
+    if (g_slot[s].path && layer_rank(layer) > layer_rank(g_slot[s].layer)) return;   /* the main pack wins */
     if (!g_slot[s].path) { g_nkey++; if (layer == 1) g_nkey_hdui++; }
     g_slot[s].key = k; g_slot[s].path = path + 1; g_slot[s].layer = layer;
 }
@@ -139,6 +150,7 @@ static int parse_ini(const char *p, const char *prefix, int layer) {
         char mid[9], hs[9];
         memcpy(mid, k + n - 16, 8); mid[8] = 0;
         memcpy(hs, k + n - 8, 8); hs[8] = 0;
+        if (layer == 0 && g_texq == 0 && !is_2d(v)) continue;   /* Very Low: the PSP's own 3D textures */
         char full[2300];
         snprintf(full, sizeof full, "%s%s", prefix, v);
         const int pi = path_index(full);
@@ -236,6 +248,21 @@ float texpack_boost(uint32_t data_hash) {
     return 0.0f;
 }
 
+/* Textures Medium, then High over it (the same layer: the later file wins) */
+static void open_enemies(const char *dir) {
+    static const char *const Q[2] = { "medium", "high" };
+    for (int i = 0; i < g_texq - 1 && i < 2; i++) {
+        char p[1300], prefix[64];
+        snprintf(p, sizeof p, "%s/hdui/enemies/%s/textures.ini", dir, Q[i]);
+        snprintf(prefix, sizeof prefix, "hdui/enemies/%s/", Q[i]);
+        const int before = g_nkey;
+        if (parse_ini(p, prefix, 2) >= 0) fprintf(stderr, "texpack: enemy textures (%s): %d new keys\n", Q[i], g_nkey - before);
+    }
+}
+
+void texpack_set_textures(int q) { g_texq = q < 0 ? 0 : q > 3 ? 3 : q; }
+int texpack_textures(void) { return g_texq; }
+
 int texpack_open(const char *dir) {
     char p[1200];
     boost_load(dir);
@@ -246,6 +273,7 @@ int texpack_open(const char *dir) {
         if (parse_ini(p, "hdui/", 1) < 0) return 0;
         snprintf(g_dir, sizeof g_dir, "%s", dir);
         fprintf(stderr, "texpack: %s: no main pack, HD layer only: %d keys\n", dir, g_nkey_hdui);
+        open_enemies(dir);
         open_mods();
         return g_nkey;
     }
@@ -254,6 +282,7 @@ int texpack_open(const char *dir) {
     /* the optional HD UI layer: <pack>/hdui/textures.ini, switched by the HD UI setting */
     snprintf(p, sizeof p, "%s/hdui/textures.ini", dir);
     if (parse_ini(p, "hdui/", 1) >= 0) fprintf(stderr, "texpack: HD UI layer: %d keys\n", g_nkey_hdui);
+    open_enemies(dir);
     open_mods();
     return g_nkey;
 }
@@ -326,6 +355,26 @@ static int anypal_find(uint32_t h) {
     return -1;
 }
 
+/* debug: a file named watch_tex logs every texture drawn for the next 15 seconds, once each (pack image or miss) */
+extern int texpack_watch_gen;
+volatile int texpack_watch;   /* frames left; set by the trigger, counted down per vblank */
+static int watch_seen(uint64_t k) {
+    static uint64_t seen[4096]; static int gen = -1;
+    if (gen != texpack_watch_gen) { memset(seen, 0, sizeof seen); gen = texpack_watch_gen; }
+    k |= 1;
+    for (uint32_t s = slot_of(k) & 4095, n = 0; n < 4096; s = (s + 1) & 4095, n++) {
+        if (seen[s] == k) return 1;
+        if (!seen[s]) { seen[s] = k; return 0; }
+    }
+    return 1;
+}
+int texpack_watch_gen;
+static void watch_log(uint64_t key, int r, const psp_tex_raw *t) {
+    if (texpack_watch <= 0 || watch_seen(key)) return;
+    if (r >= 0) fprintf(stderr, "texwatch: %016llx %ux%u -> %s\n", (unsigned long long)key, t->w, t->h, g_path[r]);
+    else fprintf(stderr, "texwatch: %016llx %ux%u psm %u miss\n", (unsigned long long)key, t->w, t->h, t->psm);
+}
+
 int texpack_find_current(void) {
     g_miss_valid = 0;
     texpack_last_repal = 0;
@@ -367,6 +416,7 @@ int texpack_find_current(void) {
             g_hits[v]++;
             static uint8_t shown[16384];   /* each image logged once, the first time it is used */
             if (r < 16384 && !shown[r]) { shown[r] = 1; fprintf(stderr, "texpack: %08x%08x -> %s (%s)\n", mid[v], (uint32_t)h, g_path[r], V_NAME[v]); }
+            watch_log(((uint64_t)mid[v] << 32) | (uint32_t)h, r, &t);
             return r;
         }
     }
@@ -394,6 +444,7 @@ int texpack_find_current(void) {
     }
     g_misses++;
     g_miss_valid = 1;
+    watch_log(g_miss_key, -1, &t);
     if (!g_dump) {   /* debug: what was hashed, to compare against the pack offline */
         static int n;
         if (n < 60) {

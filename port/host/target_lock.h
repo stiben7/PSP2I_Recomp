@@ -7,3 +7,6 @@ uint32_t target_lock_can(uint32_t can, uint32_t in);
 uint32_t target_lock_held(uint32_t held, uint32_t in);
 /* Once per frame, the buttons going to the game: in Toggle, L is held from one press to the next. */
 uint32_t target_lock_buttons(uint32_t buttons);
+/* the chat window is open (lobby or mission): L1/R1 are its L and R */
+int chat_open_now(void);
+void target_lock_reset(void);

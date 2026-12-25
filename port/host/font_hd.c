@@ -378,7 +378,11 @@ static void on_glyph(uint32_t buf, uint32_t bpl, int fmt, int bw, int bh, int x0
     if (g_have_latin && (gi = stbtt_FindGlyphIndex(&g_latin, (int)code))) fi = &g_latin;
     else if (g_have_cjk && (gi = stbtt_FindGlyphIndex(&g_cjk, (int)code))) fi = &g_cjk;
     int gx0 = 0, gy0 = 0, gx1 = 0, gy1 = 0;
-    if (!fi || !stbtt_GetGlyphBox(fi, gi, &gx0, &gy0, &gx1, &gy1) || gx1 <= gx0 || gy1 <= gy0) { n_missing++; return; }
+    if (!fi || !stbtt_GetGlyphBox(fi, gi, &gx0, &gy0, &gx1, &gy1) || gx1 <= gx0 || gy1 <= gy0) {
+        static int nlog;   /* symbols no font has stay low-res: name them, so they can get a drawing of their own */
+        if (nlog++ < 64) fprintf(stderr, "font: no HD glyph for U+%04X (%dx%d ink)\n", (unsigned)code, w, h);
+        n_missing++; return;
+    }
 
     /* draw it into the original bitmap's box, less half a pixel of anti-aliasing each side */
     const int BW = pg->w * S, BH = pg->h * S;
@@ -416,7 +420,51 @@ static void on_glyph(uint32_t buf, uint32_t bpl, int fmt, int bw, int bh, int x0
     (void)code;
 }
 
-void font_hd_init(void) { psp_font_set_glyph_hook(on_glyph); load_fonts(); host_apply(); }
+/* The card counter's crosshair (four triangles pointing in, a dot in the middle) is not drawn with sceFont:
+   the game copies a ready 16x16 image into its text sheet, so it was never learned and stayed low-res. Its exact
+   levels (read from the text sheet, December 2026) are learned here with a drawing of their own, 80% of the
+   original's size so it keeps clear of the cell's edges and the number beside it. */
+static void learn_crosshair(void) {
+    static const char *const ROWS[16] = {
+        ".....ffffff.....", ".....ffffff.....", ".....6ffff6.....", "......6ff6......",
+        ".......66.......", "ff6..........6ff", "fff6...66...6fff", "ffff6.6ff6.6ffff",
+        "ffff6.6ff6.6ffff", "fff6...66...6fff", "ff6..........6ff", ".......66.......",
+        "......6ff6......", ".....6ffff6.....", ".....ffffff.....", ".....ffffff....." };
+    uint8_t lv[256];
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) { const char c = ROWS[y][x]; lv[y * 16 + x] = c == 'f' ? 15 : c == '6' ? 6 : 0; }
+    const int BW = 16 * S, SS = 8;
+    uint8_t *box = (uint8_t *)calloc((size_t)BW * BW, 1);
+    if (!box) return;
+    /* in the original's 16 px box: each triangle is a 6 px wide base 2 px deep that narrows to a point 5 px in */
+    static const float TRI[5][2] = { { 5, 0 }, { 11, 0 }, { 11, 2 }, { 8, 5.2f }, { 5, 2 } };
+    const float k = 0.8f;
+    for (int y = 0; y < BW; y++)
+        for (int x = 0; x < BW; x++) {
+            int hit = 0;
+            for (int sy = 0; sy < SS; sy++)
+                for (int sx = 0; sx < SS; sx++) {
+                    const float px = ((float)x + (sx + 0.5f) / SS) / S, py = ((float)y + (sy + 0.5f) / SS) / S;
+                    const float ux = (px - 8) / k, uy = (py - 8) / k;   /* shrunk about the centre */
+                    int in = ux * ux + uy * uy <= 1.55f * 1.55f;       /* the dot */
+                    for (int r = 0; r < 4 && !in; r++) {               /* the four triangles, turned about the centre */
+                        float qx = ux, qy = uy;
+                        if (r == 1) { qx = -uy; qy = ux; } else if (r == 2) { qx = -ux; qy = -uy; } else if (r == 3) { qx = uy; qy = -ux; }
+                        qx += 8; qy += 8;
+                        int c = 0;
+                        for (int i = 0, j = 4; i < 5; j = i++)
+                            if (((TRI[i][1] > qy) != (TRI[j][1] > qy)) &&
+                                qx < (TRI[j][0] - TRI[i][0]) * (qy - TRI[i][1]) / (TRI[j][1] - TRI[i][1]) + TRI[i][0]) c ^= 1;
+                        in = c;
+                    }
+                    hit += in;
+                }
+            box[(size_t)y * BW + x] = (uint8_t)(hit * 255 / (SS * SS));
+        }
+    learn(window_hash(lv, 16, 16, 16), 16, 16, lv, 16, 0, 0, box, BW, 0, 0);
+}
+
+void font_hd_init(void) { psp_font_set_glyph_hook(on_glyph); load_fonts(); host_apply(); learn_crosshair(); }
 void font_hd_set(int on) { g_on = on; if (g_ready) host_apply(); }
 void font_hd_set_font(const char *path) { snprintf(g_user_font, sizeof g_user_font, "%s", path ? path : ""); }
 int font_hd_on(void) { return g_on; }

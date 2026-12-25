@@ -38,6 +38,8 @@ void texpack_report(void *file);
    textures up again after a change (gl_ge_textures_changed). */
 void texpack_set_hdui(int on);
 int  texpack_hdui(void);
+void texpack_set_textures(int q);   /* Textures: 0 Very Low, 1 Low, 2 Medium, 3 High; takes effect at the next texpack_open/reload */
+int  texpack_textures(void);
 /* Texture dump: while on, every texture the pack does not have is saved once as
    <dir>/new/<key>.png, and a line for it is added to <dir>/new/textures_new.ini.
    dir is taken the first time one is given. */

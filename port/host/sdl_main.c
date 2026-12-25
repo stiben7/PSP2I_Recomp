@@ -271,6 +271,8 @@ static uint8_t stick_byte(int16_t v) { return (uint8_t)((v + 32768) >> 8); }
 static int g_pad_toggle;
 
 static int g_r1, g_r2;   /* which physical R is held (both send the game R) */
+static int g_l1;          /* L1 itself (L2 and R3 can send the game L too) */
+int g_r3_lock;           /* R3 button setting: 0 free, 1 works like L (lock-on) */
 static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     static const struct { SDL_GamepadButton b; uint32_t bit; } MAP[] = {
         { SDL_GAMEPAD_BUTTON_SOUTH, P_CROSS }, { SDL_GAMEPAD_BUTTON_EAST, P_CIRCLE },
@@ -282,7 +284,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     };
     uint32_t bits = 0;
     g_pad_toggle = 0;
-    g_r1 = g_r2 = 0;
+    g_r1 = g_r2 = g_l1 = 0;
 #ifndef SDL_PLATFORM_ANDROID
     const bool *keys = SDL_GetKeyboardState(NULL);
     if (SDL_GetKeyboardFocus() == g_win) {
@@ -300,6 +302,8 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         *ay = 128 + 127 * (keys[SDL_SCANCODE_K] - keys[SDL_SCANCODE_I]);
     }
 #endif
+    if (bits & P_L) g_l1 = 1;   /* keyboard L / R count as the shoulder buttons */
+    if (bits & P_R) g_r1 = 1;
     int best = 6000, rbest = 6000;
     for (int i = 0; i < MAX_PADS; i++) {
         SDL_Gamepad *p = g_pad[i];
@@ -308,12 +312,13 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) bits |= P_L;
         if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) { bits |= P_R; g_r2 = 1; }
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) g_r1 = 1;
+        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) g_l1 = 1;
         const int16_t x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
         if (abs(x) + abs(y) > best) { best = abs(x) + abs(y); *ax = stick_byte(x); *ay = stick_byte(y); }
         const int16_t u = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), v = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY);
         if (abs(u) + abs(v) > rbest) { rbest = abs(u) + abs(v); *rx = stick_byte(u); *ry = stick_byte(v); }
-        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK) || SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_GUIDE))
-            g_pad_toggle = 1;
+        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_GUIDE)) g_pad_toggle = 1;   /* R3 no longer opens the panel */
+        if (g_r3_lock && SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) bits |= P_L;
     }
     if (bits || best > 6000 || rbest > 6000) g_touch_shown = 0;
     if (g_swap_oc && ((bits & P_CIRCLE) != 0) != ((bits & P_CROSS) != 0)) bits ^= P_CIRCLE | P_CROSS;
@@ -634,6 +639,7 @@ static void on_vblank(void) {
         g_menu_fx = 0;
         {   /* debug: a file named dump_now in the data folder dumps the next frame's draws */
             static unsigned dn;
+            { extern volatile int texpack_watch; if (texpack_watch > 0 && --texpack_watch == 0) fprintf(stderr, "texwatch: end\n"); }
             if (++dn % 30 == 0) {
                 char dp[1100];
                 snprintf(dp, sizeof dp, "%s/dump_now", g_base);
@@ -661,6 +667,13 @@ static void on_vblank(void) {
                     rf = fopen(dp, "wb");
                     if (rf) { fwrite(psp_mem.vram, 1, 0x00200000, rf); fclose(rf); }
                 }
+                snprintf(dp, sizeof dp, "%s/watch_tex", g_base);
+                if (stat(dp, &dst) == 0) {   /* debug: log every texture drawn for 15 s */
+                    remove(dp);
+                    extern volatile int texpack_watch; extern int texpack_watch_gen;
+                    texpack_watch_gen++; texpack_watch = 900;
+                    fprintf(stderr, "texwatch: start\n");
+                }
                 /* debug: a file named reload_tex reloads the HD texture pack (edited/new PNGs, textures.ini) */
                 snprintf(dp, sizeof dp, "%s/reload_tex", g_base);
                 if (stat(dp, &dst) == 0) { remove(dp); extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); }
@@ -674,8 +687,15 @@ static void on_vblank(void) {
         if (ui_is_open()) { ax = ay = rx = ry = 128; }
         if (!g_menu.rs_on) rx = ry = 128;
         cheats_tick(game);
-        const uint32_t to_game = extra_pa_frame(game, g_r1, g_r2, (g_touch_bits & P_R) != 0, ui_is_open());   /* R1/R2 split and R Photon Arts (Additional PA mod) */
-        psp_ctrl_set(ui_is_open() ? to_game : target_lock_buttons(to_game), ax, ay);   /* L target lock: Hold or Toggle */
+        if (chat_open_now()) {   /* the chat: L1 and R1 are its L and R (language pages); L2, R2 and R3 do nothing, no lock or R arts */
+            extra_pa_frame(game, 0, 0, 0, 1);
+            target_lock_reset();
+            const int l = g_l1 || (g_touch_bits & P_L), r = g_r1 || (g_touch_bits & P_R);
+            psp_ctrl_set((game & ~(P_L | P_R)) | (l ? P_L : 0) | (r ? P_R : 0), ax, ay);
+        } else {
+            const uint32_t to_game = extra_pa_frame(game, g_r1, g_r2, (g_touch_bits & P_R) != 0, ui_is_open());   /* R1/R2 split and R Photon Arts (Additional PA mod) */
+            psp_ctrl_set(ui_is_open() ? to_game : target_lock_buttons(to_game), ax, ay);   /* L target lock: Hold or Toggle */
+        }
         camera_set_stick(rx, ry);
         {   /* the right stick turns the character only where the field camera is not running */
             static uint64_t last_calls; static int quiet;

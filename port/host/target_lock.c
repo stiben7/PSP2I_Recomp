@@ -23,6 +23,18 @@ uint32_t target_lock_can(uint32_t can, uint32_t in) {
 }
 uint32_t target_lock_held(uint32_t held, uint32_t in) { (void)in; return held; }
 
+/* The chat window: 0x089F42A4 runs every frame it is open, in the lobby and in missions (found by recording
+   the game with the chat open and closed, December 2026); a hand edit calls chat_seen() from it. */
+static volatile unsigned g_chat_ticks;
+void chat_seen(void) { g_chat_ticks++; }
+int chat_open_now(void) {   /* once per input frame */
+    static unsigned last; static int left;
+    const unsigned t = g_chat_ticks;
+    if (t != last) { last = t; left = 6; } else if (left > 0) left--;
+    return left > 0;
+}
+void target_lock_reset(void) { g_latch = 0; g_prev = 1; }   /* a held L does not count as a new press afterwards */
+
 uint32_t target_lock_buttons(uint32_t buttons) {
     g_frame++;
     const int raw = (buttons & PSP_L) != 0;
