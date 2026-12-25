@@ -20,6 +20,12 @@ In my fork I made an Android build tuned for handhelds, which I test on my AYN O
 
 > I have only tested the Android build with these changes. The shared renderer code (`port/host/gl_ge.c`) is also used by the macOS and Linux builds, which I have not rebuilt or tested yet.
 
+### Support this project
+
+I make this fan remaster in my free time. If you enjoy it and want to help me keep going, you can support me on Ko-fi:
+
+<a href="https://ko-fi.com/zvenx"><img src="https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white" alt="Support this project on Ko-fi"></a>
+
 ### Roadmap
 
 What I'm working on next, easiest first. Graphics comes first, then online play, then mods.
