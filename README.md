@@ -20,6 +20,52 @@ In my fork I made an Android build tuned for handhelds, which I test on my AYN O
 
 > I have only tested the Android build with these changes. The shared renderer code (`port/host/gl_ge.c`) is also used by the macOS and Linux builds, which I have not rebuilt or tested yet.
 
+### Roadmap
+
+What I'm working on next, easiest first. Graphics comes first, then online play, then mods.
+
+```mermaid
+flowchart LR
+    classDef done fill:#2e7d32,stroke:#1b5e20,color:#fff
+    classDef next fill:#1565c0,stroke:#0d47a1,color:#fff
+    classDef todo fill:#37474f,stroke:#263238,color:#fff
+
+    subgraph G["1 · Graphics"]
+        direction TB
+        G0["HD UI, shadows, AO, glow<br/>Textures Very Low to High"]:::done
+        G1["PSU color filter"]:::next
+        G2["Last blurry UI icons"]:::todo
+        G3["Wall posters"]:::todo
+        G4["Story scenes and<br/>loading screens"]:::todo
+        G5["NPC detailed heads<br/>in missions"]:::todo
+        G6["Last enemy textures"]:::todo
+        G7["Shadow touch-ups"]:::todo
+        G0 --> G1 --> G2 --> G3 --> G4 --> G5 --> G6 --> G7
+    end
+
+    subgraph O["2 · Online"]
+        direction TB
+        O1["Online play<br/>(dedicated server)"]:::todo
+    end
+
+    subgraph M["3 · Mods"]
+        direction TB
+        M0["Extra Photon Arts<br/>Boost Photon Colors"]:::done
+        M1["Eyepatch for all races"]:::todo
+        M2["No room decoration limit"]:::todo
+        M3["No armor module limit"]:::todo
+        M4["Coloured names"]:::todo
+        M5["Photon Blast colours"]:::todo
+        M6["Mix any top and bottom"]:::todo
+        M7["Weapon skins"]:::todo
+        M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M6 --> M7
+    end
+
+    G --> O --> M
+```
+
+Green is done, blue is what I'm doing now, grey is planned. Online play will build on [AWKatz's dedicated server](https://github.com/AWKatz/PSP2I_Recomp_Online).
+
 ### Graphics
 
 Same spot on my Odin 2 Portal, effects off and then on (real shadows High, ambient occlusion High, character lighting Full, glow 50%):
@@ -39,6 +85,9 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Character lighting** (Off / Soft / Full): Full also shades the characters themselves.
 * **Glow** (0–100 slider): bloom around blades, spells, lamps and screens.
 * **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
+* **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own, Low the HD texture pack, Medium adds my SeedVR2 upscales for every 3D texture, High uses Codex (ChatGPT) versions where there is one (enemies now). Below: Koltova's skin at each level.
+
+  ![Koltova at Very Low, Low, Medium and High](docs/android/textures_levels_koltova.jpg)
 * **HD movies** (off by default): an upscaled MP4 can replace any game movie (`movies/movies.ini`), played in sync with the game's own sound. The first upscales looked worse than the originals, so the original cutscenes play unless you switch this on.
 
 Rendering fixes:
@@ -78,9 +127,17 @@ Same screens with **HD UI** off and on:
 **Weapon information, pages 1 to 3**
 ![Weapon information](docs/android/ui_weapon_info.jpg)
 
+**HUD sheet**: the game's sheet (left) and the HD one (right): redrawn R tab with a proper font, minimap arrow, and the small icons upscaled.
+![HUD sheet](docs/android/ui_hud_sheet.jpg)
+
+**Card counter crosshair**: it was a fixed low-res picture, now a clean drawing.
+![Crosshair](docs/android/ui_card_crosshair.jpg)
+
 * **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
 * **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
 * **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.
+* **Chat**: while the chat is open, L1 and R1 page through the symbol sets, and the combat buttons (L lock, R1 Photon Art swap, L2, R2, R3) stay out of it.
+* **R3 button** (Controls): Free by default, or Lock-on, which works like L.
 * **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
 * **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
 
