@@ -59,6 +59,7 @@ static struct {
     int color_filter;                 /* 0 off, 1 Natural, 2 Enhanced, 3 PSU less, 4 PSU accurate */
     int rounding;                             /* models rounded on the GPU */
     int sun;                                  /* sun shading on the areas: 0 off, 1 gentle, 2 strong */
+    int cloud;                                /* cloud shadows on the ground: 0 off, 1 gentle, 2 strong */
     int sh_obj, sh_con, ao, sh_src;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
     int models;                       /* character models: 0 simple (the game), 1 detailed (the salon's) */
@@ -104,6 +105,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "round_px"))) gl_ge_set_rounding_tune(0.0f, (float)atof(v), -1.0f);
     else if ((v = val(l, "round_alpha"))) gl_ge_set_rounding_tune(0.0f, 0.0f, (float)atof(v));
     else if ((v = val(l, "line_glow"))) gl_ge_set_line_glow((float)atof(v));   /* debug: armor line glow strength, 1 = default */
+    else if ((v = val(l, "cloud_shadows"))) C.cloud = !strncmp(v, "strong", 6) ? 2 : !strncmp(v, "gentle", 6) ? 1 : 0;
     else if ((v = val(l, "sun_shading"))) C.sun = !strncmp(v, "strong", 6) ? 2 : !strncmp(v, "gentle", 6) ? 1 : 0;
     else if ((v = val(l, "shadow_light"))) C.sh_src = !strncmp(v, "area", 4) || !strncmp(v, "game", 4);
     else if ((v = val(l, "ambient_occlusion"))) C.ao = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "low", 3) ? 1 : 0;
@@ -140,7 +142,7 @@ int ui_ini_line(const char *l) {
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "rounding=", "ambient_occlusion=", "glow=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "rounding=", "ambient_occlusion=", "glow=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "game_font=", "hd_movies=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=" };
@@ -165,6 +167,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "shadow_light=%s\n", C.sh_src ? "area" : "fixed");
     fprintf(f, "rounding=%s\n", C.rounding ? "on" : "off");
     fprintf(f, "sun_shading=%s\n", C.sun == 2 ? "strong" : C.sun ? "gentle" : "off");
+    fprintf(f, "cloud_shadows=%s\n", C.cloud == 2 ? "strong" : C.cloud ? "gentle" : "off");
     fprintf(f, "glow=%d\n", C.glow);
     fprintf(f, "color_filter=%s\n", C.color_filter == 4 ? "psu" : C.color_filter == 3 ? "psu_less" : C.color_filter == 2 ? "enhanced" : C.color_filter == 1 ? "natural" : "off");
     fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
@@ -198,6 +201,7 @@ void ui_apply_all(void) {
     gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao);
     gl_ge_set_shadow_light(C.sh_src);
     gl_ge_set_sun_shading(C.sun);
+    gl_ge_set_cloud_shadows(C.cloud);
     gl_ge_set_rounding(C.rounding);
     C.glow = clampi(C.glow, 0, 100);
     gl_ge_set_glow(C.glow);
@@ -245,7 +249,7 @@ enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_CFILTER, I_SUN, I_ROUND };
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_CFILTER, I_SUN, I_ROUND, I_CLOUD };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -258,6 +262,7 @@ static const item TAB0[] = {
     { I_SH_SRC, K_CHOICE, "Shadow light", "Fixed: one direction everywhere. Area light (experimental): found from each map's own painted light. Needs Real shadows", 0, 0, 0 },
     { I_ROUND, K_CHOICE, "Rounding (experimental)", "Rounds the corners of characters, enemies and objects. Heavy: it cost me about 9 fps. Thin details and reflections can sink into the skin", 0, 0, 0 },
     { I_SUN, K_CHOICE, "Sun shading", "Walls, slopes and sides that face away from the light are darker; flat ground stays as it is. Needs Real shadows", 0, 0, 0 },
+    { I_CLOUD, K_CHOICE, "Cloud shadows", "The shadows of the clouds drift over the ground as in PSU, in areas whose sky has moving clouds. Strong is PSU's own. Needs Real shadows", 0, 0, 0 },
     { I_AO, K_CHOICE, "Ambient occlusion", "Softly darkens corners and creases", 0, 0, 0 },
     { I_CHAR, K_CHOICE, "Character lighting", "Full adds shadows on the characters themselves. PSU style: Full with a stronger lit side and a light band on hair", 0, 0, 0 },
     { I_REFL, K_CHOICE, "Reflections", "Shine on metal, armour and shells. Needs Character lighting", 0, 0, 0 },
@@ -320,6 +325,7 @@ static int choice_count(int id) {
     case I_SHADOW: return 4;
     case I_AO: return 3;
     case I_SUN: return 3;
+    case I_CLOUD: return 3;
     case I_CHAR: return 4;
     case I_REFL: return 4;
     case I_ANISO: return 5;
@@ -344,6 +350,7 @@ static int get_val(int id) {
     case I_SH_CON: return C.sh_con;
     case I_SH_SRC: return C.sh_src;
     case I_SUN: return C.sun;
+    case I_CLOUD: return C.cloud;
     case I_ROUND: return C.rounding;
     case I_AO: return C.ao;
     case I_CHAR: return C.char_light;
@@ -396,6 +403,7 @@ static void set_val(int id, int v) {
     case I_SH_CON: C.sh_con = v != 0; gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
     case I_SH_SRC: C.sh_src = v != 0; gl_ge_set_shadow_light(C.sh_src); break;
     case I_SUN: C.sun = clampi(v, 0, 2); gl_ge_set_sun_shading(C.sun); break;
+    case I_CLOUD: C.cloud = clampi(v, 0, 2); gl_ge_set_cloud_shadows(C.cloud); break;
     case I_ROUND: C.rounding = v != 0; gl_ge_set_rounding(C.rounding); break;
     case I_CHAR: C.char_light = clampi(v, 0, 3); gl_ge_set_char_light(C.char_light); break;
     case I_REFL: C.refl = clampi(v, 0, 3); gl_ge_set_reflections(C.refl); break;
@@ -449,6 +457,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_AO: snprintf(b, n, "%s", SHADOW_N[clampi(v, 0, 2)]); return;
     case I_SH_SRC: snprintf(b, n, "%s", v ? "Area light" : "Fixed"); return;
     case I_SUN: snprintf(b, n, "%s", v == 2 ? "Strong" : v ? "Gentle" : "Off"); return;
+    case I_CLOUD: snprintf(b, n, "%s", v == 2 ? "Strong" : v ? "Gentle" : "Off"); return;
     case I_GLOW: if (v) snprintf(b, n, "%d%%", v); else snprintf(b, n, "Off"); return;
     case I_ANISO: snprintf(b, n, "%s", ANISO_N[v]); return;
     case I_TEXF: snprintf(b, n, "%s", TEXF_N[v]); return;

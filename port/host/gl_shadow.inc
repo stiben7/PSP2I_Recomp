@@ -69,6 +69,8 @@ static uint64_t n_sh_frames, n_sh_casts, n_sh_hidden, n_sh_far, n_sh_late, n_sh_
 void gl_ge_set_shadows(int mode) { g_sh_mode = mode < 0 || mode > 3 ? 0 : mode; }
 static volatile int g_sh_sun;   /* sun shading on the areas: 0 off, 1 gentle, 2 strong */
 void gl_ge_set_sun_shading(int m) { g_sh_sun = m < 0 || m > 2 ? 0 : m; }
+static volatile int g_sh_cloud;   /* cloud shadows on the ground: 0 off, 1 gentle, 2 strong */
+void gl_ge_set_cloud_shadows(int m) { g_sh_cloud = m < 0 || m > 2 ? 0 : m; }
 static volatile int g_sh_psu;   /* character lighting in the PSU style: a clear lit and shaded side, a band of light on hair */
 void gl_ge_set_char_light(int mode) { g_sh_psu = mode == 3; g_sh_char = mode < 0 || mode > 3 ? 0 : mode == 3 ? 2 : mode; }
 static volatile int g_refl;            /* reflections: 0 off, 1 low, 2 medium, 3 high; only where the character light is */
@@ -218,7 +220,7 @@ GLSL_HEADER
 static const char *SHR_FS =
 "#ifdef GL_ES\nprecision highp sampler2DShadow;\n#endif\n"
 "uniform sampler2D D; uniform sampler2D M; uniform sampler2D O; uniform sampler2DShadow Z; uniform sampler2D Y; uniform sampler2D N; uniform vec4 NS;\n"
-"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3]; uniform vec4 SL; uniform vec4 SU;\n"
+"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3]; uniform vec4 SL; uniform vec4 SU; uniform sampler2D CT; uniform vec4 CA; uniform vec4 CB; uniform vec4 CC;\n"
 "out vec4 o_c;\n"
 SH_EYE_GLSL
 /* How much of the light is blocked in one part of the map (left: which of the three): the average of 3 x 3 or 5 x 5 filtered reads
@@ -322,11 +324,11 @@ SH_EYE_GLSL
 "  float d = texelFetch(D, at, 0).r;\n"
 "  float kind = texelFetch(M, at, 0).r;\n"
 "  bool body = kind > 0.75, thing = !body && kind > 0.25;\n"
-"  if (d <= 0.0 || (body && Q.x <= 0.0 && Q.w <= 0.0)) discard;\n"
+"  if (d <= 0.0 || (body && Q.x <= 0.0 && Q.w <= 0.0 && CC.x <= 0.0)) discard;\n"
 "  float zc = (d * 65535.0 - V[1].z) / V[0].z;\n"
 "  float ez = (P[2].w - zc * P[3].w) / (zc * P[3].z - P[2].z);\n"
 "  float w = P[3].z * ez + P[3].w;\n"
-"  if (w <= 0.0 || w >= F.y) discard;\n"
+"  if (w <= 0.0 || w >= (CC.x > 0.0 ? CC.w : F.y)) discard;\n"
 "  vec2 c = (gl_FragCoord.xy / F.z - V[1].xy) / V[0].xy;\n"
 "  vec4 e = vec4((c.x * w - P[0].z * ez - P[0].w) / P[0].x, (c.y * w - P[1].z * ez - P[1].w) / P[1].y, ez, 1.0);\n"
 "  float dark = 0.0, open = 1.0;\n"
@@ -388,9 +390,13 @@ SH_EYE_GLSL
 "    float here = 1.0 - SL.w * (1.0 - smoothstep(-0.45, 0.95, dot(n, SL.xyz)));\n"
 "    sun = mix(1.0, min(here / flat_, 1.0), 1.0 - smoothstep(F.x, F.y, w));\n"
 "  }\n"
-"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); sun = mix(1.0, sun, fog); }\n"
+/* cloud shadows (CA, CB: where the pixel lies on the map's ground, already moved along with the clouds; CC: how dark,
+   patches to a unit, where they fade out): soft patches that lie on the map, on ground and figures alike */
+"  float cloud = 0.0;\n"
+"  if (CC.x > 0.0) cloud = texture(CT, vec2(dot(CA.xyz, e.xyz) + CA.w, dot(CB.xyz, e.xyz) + CB.w) * CC.y).r * CC.x * (1.0 - smoothstep(CC.z, CC.w, w));\n"
+"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); sun = mix(1.0, sun, fog); cloud *= fog; }\n"
 /* a side turned from the light is dark already: a shadow on it adds little */
-"  float left = min(1.0 - dark, sun) * open;\n"
+"  float left = min(1.0 - dark, sun) * open * (1.0 - cloud);\n"
 "  if (left >= 0.998) discard;\n"
 "  o_c = vec4(vec3(left), 1.0);\n"
 "}\n";
@@ -1229,10 +1235,127 @@ static void sh_area_solve(void) {
     }
 }
 
+/* Cloud shadows, as PSU has them and Infinity left out. PSU's meadow ground carries a second picture, sf_lxx_kumo
+   (black, see-through but for the cloud patches, at most 47% dark), laid flat over the map once every 240 units and
+   moved 2 repeats in 1200 frames at 30 a second: one repeat in 20 seconds, along both axes. The same here, on
+   everything the pixel shows. The picture is PSU's own, read from the pack (hdui/psu/clouds.png); without it,
+   patches made here. Only where the sky has clouds that move: out of doors the game draws its sky as large shells
+   around the camera and turns the cloud ones slowly about the map's up axis (Raffon Meadow: 0.24 and 0.60 degrees
+   a second). */
+#define CL_SHELLS 6
+#define CL_TILE 240.0f           /* one repeat, in the map's units */
+#define CL_PERIOD 20.0           /* seconds to move one repeat */
+static float g_cl_x[CL_SHELLS][3], g_cl_was[CL_SHELLS], g_cl_rate[CL_SHELLS], g_cl_show;
+static int g_cl_n, g_cl_wasn, g_cl_state = -1;
+static GLuint g_cl_tex;
+static void cl_note(const float *m) {   /* m: a map draw's placement, eye space */
+    if (g_cl_n >= CL_SHELLS) return;
+    float x[3] = { m[0], m[4], m[8] };
+    const float sc = sqrtf(sh_dot(x, x));
+    if (sc < 1000.0f || fabsf(m[3]) + fabsf(m[7]) + fabsf(m[11]) > 0.02f * sc) return;   /* large, and around the camera */
+    for (int k = 0; k < 3; k++) g_cl_x[g_cl_n][k] = x[k] / sc;
+    g_cl_n++;
+}
+/* once a frame, with the map's level axes: how far the clouds have turned; returns how strongly to show them, 0 to 1 */
+static float cl_frame(const float *ax, const float *az) {
+    float best = 0.0f;
+    const int same = g_cl_n == g_cl_wasn;
+    for (int i = 0; i < g_cl_n; i++) {
+        const float a = atan2f(sh_dot(g_cl_x[i], az), sh_dot(g_cl_x[i], ax));
+        if (same) {
+            float d = a - g_cl_was[i];
+            if (d > 3.14159265f) d -= 6.2831853f;
+            if (d < -3.14159265f) d += 6.2831853f;
+            if (fabsf(d) < 0.01f) g_cl_rate[i] += (d - g_cl_rate[i]) * 0.05f;   /* more in one frame is the axes changing, not clouds */
+        } else g_cl_rate[i] = 0.0f;
+        g_cl_was[i] = a;
+        if (fabsf(g_cl_rate[i]) > fabsf(best)) best = g_cl_rate[i];
+    }
+    g_cl_wasn = g_cl_n;
+    const int n = g_cl_n, on = fabsf(best) > 2e-5f;
+    g_cl_n = 0;
+    g_cl_show += ((on ? 1.0f : 0.0f) - g_cl_show) * 0.02f;
+    const int state = g_cl_show > 0.5f;
+    if (state != g_cl_state) {
+        static int said;
+        g_cl_state = state;
+        if (said++ < 24) fprintf(stderr, "gl: cloud shadows %s: %d sky shells, the quickest turns %.3f degrees a second\n", state ? "on" : "off", n, best * 57.29578f * 60.0f);
+    }
+    return g_cl_show;
+}
+static void cl_upload(const uint8_t *px, int w, int h) {
+    glGenTextures(1, &g_cl_tex);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_cl_tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, 0x8229 /* GL_R8 */, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, px);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (p_glGenerateMipmap) { glGenerateMipmap(GL_TEXTURE_2D); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); }
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+/* PSU's picture from the pack; else patches made here: smooth noise that repeats, about a third covered, soft edges,
+   as dark as PSU's at most */
+static void cl_texture(void) {
+    int pw = 0, ph = 0;
+    uint8_t *psu = texpack_load_grey("hdui/psu/clouds.png", &pw, &ph);
+    if (psu && pw > 0 && ph > 0 && !(pw & (pw - 1)) && !(ph & (ph - 1))) {
+        cl_upload(psu, pw, ph);
+        texpack_free(psu);
+        fprintf(stderr, "gl: cloud shadows: PSU's picture, %d x %d\n", pw, ph);
+        return;
+    }
+    if (psu) texpack_free(psu);
+    fprintf(stderr, "gl: cloud shadows: no hdui/psu/clouds.png in the pack, patches made here\n");
+    enum { T = 256 };
+    static const int G[4] = { 4, 8, 16, 32 };
+    static const float AMP[4] = { 1.0f, 0.5f, 0.25f, 0.12f };
+    float *f = (float *)calloc((size_t)T * T, sizeof *f);
+    uint8_t *px = (uint8_t *)malloc((size_t)T * T);
+    if (!f || !px) { free(f); free(px); return; }
+    uint32_t seed = 0x2F6E2B1u;
+    for (int o = 0; o < 4; o++) {
+        const int g = G[o];
+        float v[32 * 32];
+        for (int i = 0; i < g * g; i++) { seed = seed * 1664525u + 1013904223u; v[i] = (float)(seed >> 8) / 16777216.0f; }
+        for (int y = 0; y < T; y++)
+            for (int x = 0; x < T; x++) {
+                const float fx = (float)x * (float)g / T, fy = (float)y * (float)g / T;
+                const int x0 = (int)fx, y0 = (int)fy, x1 = (x0 + 1) % g, y1 = (y0 + 1) % g;
+                float tx = fx - (float)x0, ty = fy - (float)y0;
+                tx = tx * tx * (3.0f - 2.0f * tx); ty = ty * ty * (3.0f - 2.0f * ty);
+                f[y * T + x] += AMP[o] * ((v[y0 * g + x0] * (1 - tx) + v[y0 * g + x1] * tx) * (1 - ty) + (v[y1 * g + x0] * (1 - tx) + v[y1 * g + x1] * tx) * ty);
+            }
+    }
+    /* the level that leaves two fifths above it */
+    int hist[256] = { 0 };
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < T * T; i++) { if (f[i] < lo) lo = f[i]; if (f[i] > hi) hi = f[i]; }
+    for (int i = 0; i < T * T; i++) hist[(int)((f[i] - lo) / (hi - lo) * 255.0f)]++;
+    int cut = 255, above = 0;
+    while (cut > 0 && above < T * T / 3) above += hist[cut--];
+    const float mid = lo + (hi - lo) * (float)cut / 255.0f, soft = (hi - lo) * 0.09f;
+    for (int i = 0; i < T * T; i++) {
+        float t = (f[i] - (mid - soft)) / (2.0f * soft);
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        px[i] = (uint8_t)(t * t * (3.0f - 2.0f * t) * 119.0f + 0.5f);
+    }
+    cl_upload(px, T, T);
+    free(f); free(px);
+}
+
 static void sh_note(const GLint *li, uint32_t ifirst) {
     (void)ifirst;
     const psp_gpu_state *st = &B.st;
     if (g_cap_f) cap_note(li, st);
+    if (g_sh_cloud && g_sh_mode && !g_sh_done && !st->clear && !st->through && !(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
+        float cm[12];
+        sh_model(B.u, cm);
+        cl_note(cm);
+    }
     if (!g_sh_mode && !(g_sh_char && !g_sh_done)) return;
     if ((g_sh_done && g_sh_t != B.t) || st->clear || st->through || !st->ztest || !st->zwrite) return;
     if (!(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
@@ -1396,7 +1519,7 @@ static int sh_programs(void) {
     return 1;
 }
 
-typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o, sl, su; } shr_prog;
+typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o, sl, su, ca, cb, cc; } shr_prog;
 static shr_prog g_shr[16];
 static const shr_prog *shr_get(int level, int body, int shade) {
     shr_prog *q = &g_shr[level | (body && level) << 2 | shade << 3];
@@ -1406,9 +1529,10 @@ static const shr_prog *shr_get(int level, int body, int shade) {
     if (!(q->prog = gl_program("shadow apply", XVS_SRC, src))) return NULL;
     static const struct { const char *n; size_t at; } U[] = {
         { "SM", offsetof(shr_prog, sm) }, { "P", offsetof(shr_prog, p) }, { "V", offsetof(shr_prog, v) }, { "F", offsetof(shr_prog, f) }, { "K", offsetof(shr_prog, k) },
-        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) }, { "SL", offsetof(shr_prog, sl) }, { "SU", offsetof(shr_prog, su) } };
+        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) }, { "SL", offsetof(shr_prog, sl) }, { "SU", offsetof(shr_prog, su) },
+        { "CA", offsetof(shr_prog, ca) }, { "CB", offsetof(shr_prog, cb) }, { "CC", offsetof(shr_prog, cc) } };
     for (size_t i = 0; i < sizeof U / sizeof *U; i++) *(GLint *)((char *)q + U[i].at) = glGetUniformLocation(q->prog, U[i].n);
-    static const struct { const char *n; int unit; } T[] = { { "D", 0 }, { "Z", 1 }, { "M", 3 }, { "O", 4 }, { "Y", 5 }, { "N", 6 } };
+    static const struct { const char *n; int unit; } T[] = { { "D", 0 }, { "Z", 1 }, { "M", 3 }, { "O", 4 }, { "Y", 5 }, { "N", 6 }, { "CT", 7 } };
     glUseProgram(q->prog);
     for (size_t i = 0; i < sizeof T / sizeof *T; i++) glUniform1i(glGetUniformLocation(q->prog, T[i].n), T[i].unit);
     return q;
@@ -1664,7 +1788,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     if (g_sh_mode && g_sh_obj && !g_sh_done && g_sh_t == t) ob_absent();
     const int n = g_sh_mode && g_sh_t == t ? g_sh_n : 0;
     const float *P = u + 4 * PSP_TL_U_PROJ;
-    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && (g_sh_con || g_sh_sun))))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
+    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && (g_sh_con || g_sh_sun || g_sh_cloud))))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
     static GLint most;
     if (!most) glGetIntegerv(0x0D33 /* GL_MAX_TEXTURE_SIZE */, &most);
     const int size = g_sh_mode == 3 && most >= 3 * 3072 ? 3072 : g_sh_mode >= 2 ? 2048 : 1024;
@@ -1874,6 +1998,25 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glUniform4f(q_->ns, n && g_sh_quick ? (float)SH_NEAR : 0.0f, 0, 0, 0);
     glUniform4f(q_->sl, L[0], L[1], L[2], g_sh_done || !g_sh_mode ? 0.0f : g_sh_sun == 2 ? 0.42f : g_sh_sun ? 0.26f : 0.0f);   /* once a frame; the figures are only marked with real shadows on */
     glUniform4f(q_->su, up[0], up[1], up[2], 0.0f);
+    {   /* cloud shadows: once a frame */
+        float show = 0.0f;
+        if (g_sh_cloud && g_sh_mode && !g_sh_done) {
+            float lx[3], lz[3];   /* the map's level axes: square to up */
+            for (int k = 0; k < 3; k++) { lx[k] = ax[k] - up[k] * sh_dot(ax, up); }
+            if (sh_norm(lx)) {
+                sh_cross(lx, up, lz);
+                show = cl_frame(lx, lz);
+                if (show > 0.004f && !g_cl_tex) cl_texture();
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                const float by = (float)fmod((double)ts.tv_sec + (double)ts.tv_nsec * 1e-9, CL_PERIOD) * (float)(CL_TILE / CL_PERIOD);   /* PSU: u falls, v rises */
+                glUniform4f(q_->ca, lx[0], lx[1], lx[2], -by - sh_dot(lx, org));
+                glUniform4f(q_->cb, lz[0], lz[1], lz[2], by - sh_dot(lz, org));
+            }
+        }
+        glUniform4f(q_->cc, g_cl_tex && show > 0.004f ? show * (g_sh_cloud == 2 ? 1.0f : 0.6f) : 0.0f, 1.0f / CL_TILE, 2200.0f, 3200.0f);   /* strong: as PSU */
+        glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, g_cl_tex); glBindSampler(7, 0);
+    }
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, n ? g_near_tex : 0); glBindSampler(6, 0);
     glActiveTexture(GL_TEXTURE0 + 4); glBindTexture(GL_TEXTURE_2D, ao || con ? g_ao_tex[0] : 0); glBindSampler(4, 0);
     glActiveTexture(GL_TEXTURE0 + 3); glBindTexture(GL_TEXTURE_2D, g_shm_tex); glBindSampler(3, 0);
@@ -1888,6 +2031,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glActiveTexture(GL_TEXTURE0 + 4); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0 + 5); glBindTexture(GL_TEXTURE_2D, 0); glBindSampler(5, 0);
     glActiveTexture(GL_TEXTURE0 + 6); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
     glDisable(GL_BLEND);
 

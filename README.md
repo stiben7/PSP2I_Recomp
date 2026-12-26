@@ -41,6 +41,15 @@ HD textures are a separate download: see [HD texture pack](#hd-texture-pack-opti
 
 ### What's new
 
+**27 December 2026: Cloud shadows**
+
+PSU's Raffon fields have cloud shadows drifting over the ground; Infinity left them out. I read how PSU does it (a cloud picture laid over the map every 240 units, moving one repeat every 20 seconds) and brought it back.
+
+* **Cloud shadows** (Off / Gentle / Strong). Soft shadows of the clouds drift over the ground, scenery and characters, in areas whose sky has moving clouds. Strong is as dark as PSU's. Needs Real shadows. The cloud picture is read from the texture pack (`hdui/psu/clouds.png`, taken from your own PSU client); without it the game makes its own soft patches.
+* **Lock-on toggle holds.** With Target lock on Toggle, guarding, dodging or any other action no longer drops the lock. It stays until you press the button again.
+* **Texture dump saves costume parts.** With Texture dump on, costume pieces that have no HD version yet are saved to `new/parts`, ready to be redrawn.
+* **One more glowing costume.** The decal of one more outfit joins the armor line glow.
+
 **26 December 2026: PSU-style lighting and shading**
 
 I compared the game with Phantasy Star Universe's PC client to see where its deeper look comes from. PSU has no colour grading and its textures have the same brightness; the difference is real shadows, glare, and how characters and areas are shaded. These options bring that over. All are in **Settings → Graphics**, off by default, and can be switched while playing.
@@ -129,6 +138,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Ambient occlusion** (Off / Low / High): softly darkens corners, creases and the spots where objects meet.
 * **Character lighting** (Off / Soft / Full / PSU style): Full also shades the characters themselves. PSU style gives them a lit and a shaded side, a rim and a hair streak, as in Phantasy Star Universe.
 * **Sun shading** (Off / Gentle / Strong): sides of the scenery that face away from the light are darker; flat ground stays as it is. Needs Real shadows.
+* **Cloud shadows** (Off / Gentle / Strong): the shadows of the clouds drift over the ground as in PSU, where the sky has moving clouds. Needs Real shadows.
 * **Shadow light** (Fixed / Area light): Area light is experimental and looks for each map's own light direction.
 * **Color filter** (Off / Natural / Enhanced / PSU less / PSU accurate): contrast, saturation and gamma of the final picture, for PSU's deeper look.
 * **Rounding** (experimental, off by default): rounds the corners of models on the GPU. Heavy.

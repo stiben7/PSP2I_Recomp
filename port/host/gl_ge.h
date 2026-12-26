@@ -27,6 +27,7 @@ void gl_ge_set_shadow_light(int src);
 void gl_ge_set_rounding_tune(float most, float px, float alpha);
 void gl_ge_set_line_glow(float k);   /* strength of the armor lines in the Glow effect; 1 = default, 0 = off */
 void gl_ge_set_rounding(int on);     /* lit models cut finer and rounded on the GPU */
+void gl_ge_set_cloud_shadows(int m);   /* 0 off, 1 gentle, 2 strong */
 void gl_ge_set_sun_shading(int m);   /* 0 off, 1 gentle, 2 strong */  /* 0 one fixed heading, 1 the game's own light */
 void gl_ge_set_shadow_extras(int objects, int contact, int ao);   /* ao: 0 off, 1 low, 2 high */
 int  gl_ge_aniso_max(void);

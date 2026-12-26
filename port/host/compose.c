@@ -17,6 +17,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <psprecomp/mem.h>
 #include <psprecomp/cpu.h>
 #include <psprecomp/hle.h>
@@ -29,6 +31,7 @@ typedef struct {
     int16_t dx, dy, sx, sy, w, h;
     uint64_t key;            /* pack key of the part's HD index map, 0 none (entries renumber on a pack reload) */
     uint16_t pw, ph;         /* the part's size */
+    uint32_t hash;           /* the part's data hash (the name its HD index map goes by) */
     uint8_t *orig;           /* the indexes copied (w*h), to check the sheet still holds them */
 } rec;
 typedef struct {
@@ -56,6 +59,7 @@ static int key_entry(uint64_t k) {
 }
 
 /* the part's key: its data, swizzled the way the GE would read it as a texture of its own */
+static uint32_t g_part_hash;   /* set by part_key: the hash of the part it was last asked about */
 static uint64_t part_key(uint32_t part, int pw, int ph, int bpp) {
     const int rowb = pw * bpp / 8, H8 = (ph + 7) & ~7;
     if (rowb < 16 || rowb % 16) return 0;
@@ -70,6 +74,7 @@ static uint64_t part_key(uint32_t part, int pw, int ph, int bpp) {
         for (int bx = 0; bx < rowb / 16; bx++)
             for (int y = 0; y < 8; y++, o += 16) memcpy(sw + o, lin + (size_t)(by * 8 + y) * rowb + bx * 16, 16);
     const uint32_t h = texpack_hash_data(sw, (size_t)rowb * ph);
+    g_part_hash = h;
     free(lin); free(sw);
     const uint64_t k1 = (uint64_t)h | 1ull << 63;                                       /* power-of-two heights (bit 63: "set") */
     const uint64_t k2 = ((uint64_t)(0x52000000u | (uint32_t)ph) << 32) | h;          /* 64x96: first rows */
@@ -86,7 +91,9 @@ void compose_blit(uint32_t entry, uint32_t base, uint32_t rectp, uint32_t part) 
     const int pw = psp_read16(part + 2), ph = psp_read16(part + 4), bpp = psp_read16(part + 6);
     if (bpp != 8 || r[5] <= 0 || r[6] <= 0 || r[1] < 0 || r[2] < 0 || r[1] + r[5] > (int)sw || r[2] + r[6] > (int)shh
         || r[3] < 0 || r[4] < 0 || r[3] + r[5] > pw || r[4] + r[6] > ph) return;
-    rec nr = { r[1], r[2], r[3], r[4], r[5], r[6], part_key(part, pw, ph, bpp), (uint16_t)pw, (uint16_t)ph, NULL };
+    g_part_hash = 0;
+    rec nr = { r[1], r[2], r[3], r[4], r[5], r[6], part_key(part, pw, ph, bpp), (uint16_t)pw, (uint16_t)ph, 0, NULL };
+    nr.hash = g_part_hash;
     nr.orig = (uint8_t *)malloc((size_t)r[5] * r[6]);
     if (!nr.orig) return;
     for (int y = 0; y < r[6]; y++) {
@@ -199,6 +206,37 @@ uint8_t *compose_build(uint32_t addr, int w, int h, uint8_t **mask_out, uint64_t
     n_built++;
     *sig = sg;
     return out;
+}
+
+/* Texture dump: the parts of this sheet that have no HD index map, saved once each to <dump>/new/parts as
+   <hash>_<w>x<h>.png (in the sheet's colours, to look at) and <hash>.idx.png (the indexes, 1x: what an HD
+   index map for costumes/ is drawn from). Called on the GE thread where the sheet is drawn. */
+void compose_dump_parts(uint32_t addr, const uint32_t *pal) {
+    extern int stbi_write_png(const char *, int, int, int, const void *, int);
+    const char *dir = texpack_dump_dir();
+    if (!dir || !*dir) return;
+    pthread_mutex_lock(&g_mu);
+    sheet *s = NULL;
+    for (int i = 0; i < MAX_SHEETS && !s; i++) if (g_sh[i].base == addr && g_sh[i].n) s = &g_sh[i];
+    for (int i = 0; s && i < s->n; i++) {
+        const rec *r = &s->r[i];
+        if (r->key || !r->hash || !r->orig || r->w != r->pw || r->h != r->ph) continue;
+        char p[1400];
+        snprintf(p, sizeof p, "%s/new/parts", dir);
+        mkdir(p, 0777);
+        snprintf(p, sizeof p, "%s/new/parts/%08x.idx.png", dir, r->hash);
+        if (access(p, F_OK) == 0) continue;
+        const int n = r->w * r->h;
+        uint32_t *px = (uint32_t *)malloc((size_t)n * 4);
+        if (!px) break;
+        for (int k = 0; k < n; k++) px[k] = pal[r->orig[k]];
+        stbi_write_png(p, r->w, r->h, 1, r->orig, r->w);
+        snprintf(p, sizeof p, "%s/new/parts/%08x_%dx%d.png", dir, r->hash, r->w, r->h);
+        stbi_write_png(p, r->w, r->h, 4, px, r->w * 4);
+        free(px);
+        fprintf(stderr, "texdump: costume part %08x (%dx%d) saved to new/parts\n", r->hash, r->w, r->h);
+    }
+    pthread_mutex_unlock(&g_mu);
 }
 
 void compose_report(FILE *f) {

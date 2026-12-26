@@ -1407,6 +1407,7 @@ static void cmp_drop_all(void) {
 static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) {
     uint64_t sig = 0;
     uint8_t *mask = NULL;
+    if (texpack_dumping()) { extern void compose_dump_parts(uint32_t, const uint32_t *); uint32_t dp[256]; psp_gpu_palette256(dp); compose_dump_parts(st->tex_addr, dp); }
     uint8_t *ix = compose_build(st->tex_addr, (int)st->tex_w, (int)st->tex_h, &mask, &sig);
     if (!ix) return 0;
     if (base >= 0 && texpack_is_index(base)) base = -1;

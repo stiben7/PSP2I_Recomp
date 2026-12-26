@@ -498,6 +498,15 @@ uint8_t *texpack_load_index(int entry, int *w, int *h) {
     return px;
 }
 
+/* A one-channel picture of the pack by its name (hdui/psu/clouds.png); NULL without a word if it is not there. */
+uint8_t *texpack_load_grey(const char *rel, int *w, int *h) {
+    if (!g_dir[0]) return NULL;
+    char p[2400];
+    int n = 0;
+    snprintf(p, sizeof p, "%s/%s", g_dir, rel);
+    return stbi_load(p, w, h, &n, 1);
+}
+
 static void *dump_main(void *arg) {
     (void)arg;
     char dir[1200], p[1300], ini[1300];
@@ -541,6 +550,7 @@ void texpack_set_dump(int on, const char *dir) {
     g_dump = on;
 }
 int texpack_dumping(void) { return g_dump; }
+const char *texpack_dump_dir(void) { return g_dump ? g_dump_dir : NULL; }
 
 void texpack_dump_current(const uint32_t *rgba, int w, int h) {
     if (!g_dump || !g_miss_valid || !rgba || w <= 0 || h <= 0) return;

@@ -30,7 +30,9 @@ void texpack_set_boost_files(const char *const *files, int n);
 /* tint swaps for that texture: m = {from0|0x1000000, to0, from1|0x1000000, to1}; returns how many (hdui/boost.txt) */
 int texpack_tintmap(uint32_t data_hash, uint32_t m[4]);
 uint8_t *texpack_load_index(int entry, int *w, int *h);
+uint8_t *texpack_load_grey(const char *rel, int *w, int *h);   /* <pack>/rel as one channel, or NULL */
 const char *texpack_path(int entry);
+const char *texpack_dump_dir(void);   /* where Texture dump saves, or NULL while it is off */
 int texpack_find_key(uint64_t key);
 uint32_t texpack_hash_data(const void *p, size_t n);
 int texpack_count(void);
