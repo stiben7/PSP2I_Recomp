@@ -14,6 +14,49 @@ static int g_bl_ok = -1, g_bl_w, g_bl_h;
 static uint32_t g_bl_mask;             /* where this frame's shining things were drawn; 0: not seen */
 static uint64_t n_bl;
 
+/* Armor lines as light: each batch drawn with a line texture is drawn once more, into a picture of its own
+   that shares the scene's depth, so lines hidden behind something stay dark. The glow then takes that
+   picture as one more source. Cleared at the first line of each frame; forgotten when the glow has run. */
+static GLuint g_bll_tex, g_bll_fbo, g_bll_rb;
+static int g_bll_w, g_bll_h, g_bll_live;
+static rt_entry *g_bll_t;
+static uint64_t n_bll, g_bll_frame;
+static volatile float g_bll_k = 1.0f;
+void gl_ge_set_line_glow(float k) { g_bll_k = k < 0.0f ? 0.0f : k > 8.0f ? 8.0f : k; }
+static void bl_line(const GLint *li, uint32_t ifirst) {
+    rt_entry *t = B.t; depth_entry *d = B.d;
+    if (!g_bl_pct || g_bll_k <= 0.0f || g_ip || g_pass || !t || !d || !d->rb || B.st.fb_fmt != 3 || t->sw < 480 || !B.st.blend) return;
+    if (!g_bll_tex) { glGenTextures(1, &g_bll_tex); glGenFramebuffers(1, &g_bll_fbo); }
+    if (g_bll_w != (int)t->sw || g_bll_h != (int)t->sh) {
+        g_bll_w = (int)t->sw; g_bll_h = (int)t->sh;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_bll_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_bll_w, g_bll_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glBindTexture(GL_TEXTURE_2D, B.tex);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_bll_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_bll_tex, 0);
+        g_bll_rb = 0; g_bll_live = 0;
+        fprintf(stderr, "gl: glow: armor lines picture %dx%d\n", g_bll_w, g_bll_h);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, g_bll_fbo);
+    if (g_bll_rb != d->rb) { glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, d->rb); g_bll_rb = d->rb; }
+    glColorMask(1, 1, 1, 1);
+    if (!g_bll_live || g_bll_t != t || g_bll_frame != frame_no()) {
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        g_bll_live = 1; g_bll_t = t; g_bll_frame = frame_no();
+    }
+    glDepthMask(GL_FALSE);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE);
+    tl_issue(li, ifirst, B.nidx, B.cull);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    if (!(n_bll++ & 0x3FFF) && n_bll < 0x10000) fprintf(stderr, "gl: glow: armor lines drawn as light (%llu batches so far)\n", (unsigned long long)n_bll);
+}
+
 static const char *BL_VS =
 GLSL_HEADER
 "uniform vec4 S; out vec2 v_uv;\n"
@@ -21,13 +64,14 @@ GLSL_HEADER
 /* S: used part of the pictures, one of their pixels. K: 1 with the game's picture, weight of the scene's bright parts */
 static const char *BL_FIRST_FS =
 GLSL_HEADER
-"uniform sampler2D F; uniform sampler2D M; uniform vec4 S; uniform vec4 K; in vec2 v_uv; out vec4 o_c;\n"
+"uniform sampler2D F; uniform sampler2D M; uniform sampler2D L; uniform vec4 S; uniform vec4 K; in vec2 v_uv; out vec4 o_c;\n"
 "vec3 hi(vec2 p) { vec3 c = texture(F, p).rgb; float m = 0.4 * max(c.r, max(c.g, c.b)) + dot(c, vec3(0.18, 0.33, 0.09)); return c * smoothstep(0.80, 1.0, m); }\n"
 "void main() {\n"
 "  vec2 a = S.zw, lim = S.xy - S.zw;\n"
 "  vec2 p0 = min(v_uv + vec2(-a.x, -a.y), lim), p1 = min(v_uv + vec2(a.x, -a.y), lim), p2 = min(v_uv + vec2(-a.x, a.y), lim), p3 = min(v_uv + a, lim);\n"
 "  vec3 c = K.y * 0.25 * (hi(p0) + hi(p1) + hi(p2) + hi(p3));\n"
 "  if (K.x > 0.0) c += 0.25 * (texture(M, p0).rgb + texture(M, p1).rgb + texture(M, p2).rgb + texture(M, p3).rgb);\n"
+"  if (K.z > 0.0) c += K.z * 0.25 * (texture(L, p0).rgb + texture(L, p1).rgb + texture(L, p2).rgb + texture(L, p3).rgb);\n"
 "  o_c = vec4(min(c, vec3(1.0)), 1.0);\n"
 "}\n";
 static const char *BL_DOWN_FS =
@@ -63,7 +107,7 @@ static int bl_ready(void) {
         u_bld_s = glGetUniformLocation(g_bl_down, "S");
         u_blu_s = glGetUniformLocation(g_bl_up, "S"); u_blu_k = glGetUniformLocation(g_bl_up, "K");
         glUseProgram(g_bl_first);
-        glUniform1i(glGetUniformLocation(g_bl_first, "F"), 0); glUniform1i(glGetUniformLocation(g_bl_first, "M"), 1);
+        glUniform1i(glGetUniformLocation(g_bl_first, "F"), 0); glUniform1i(glGetUniformLocation(g_bl_first, "M"), 1); glUniform1i(glGetUniformLocation(g_bl_first, "L"), 3);
         glGenSamplers(1, &g_bl_samp);
         glSamplerParameteri(g_bl_samp, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glSamplerParameteri(g_bl_samp, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -95,12 +139,16 @@ static void bl_run(rt_entry *t, rt_entry *m, float s) {
     /* four reads, each between four pixels: at 1080p the whole 4x4 block is seen, so thin blades do not flicker */
     const float d = g_rs >= 3.0f ? 1.0f : 0.25f * g_rs;
     glUniform4f(u_blf_s, ux, uy, d / (float)t->sw, d / (float)t->sh);
-    glUniform4f(u_blf_k, m ? 1.0f : 0.0f, 0.16f, 0.0f, 0.0f);
+    const int lines = g_bll_live && g_bll_frame == frame_no() && g_bll_t == t && g_bll_w == (int)t->sw && g_bll_h == (int)t->sh;
+    g_bll_live = 0;
+    glUniform4f(u_blf_k, m ? 1.0f : 0.0f, 0.16f, lines ? 0.55f * g_bll_k : 0.0f, 0.0f);
+    glActiveTexture(GL_TEXTURE0 + 3); glBindTexture(GL_TEXTURE_2D, lines ? g_bll_tex : 0); glBindSampler(3, g_bl_samp);
     glActiveTexture(GL_TEXTURE0 + 1); glBindTexture(GL_TEXTURE_2D, m ? m->tex : 0); glBindSampler(1, g_bl_samp);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->tex); glBindSampler(0, g_bl_samp);
     glBindFramebuffer(GL_FRAMEBUFFER, g_bl_fbo[0]); sh_forget(GL_COLOR_ATTACHMENT0, 1);
     glViewport(0, 0, g_bl_w, g_bl_h);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    glActiveTexture(GL_TEXTURE0 + 3); glBindTexture(GL_TEXTURE_2D, 0); glBindSampler(3, 0);
     glActiveTexture(GL_TEXTURE0 + 1); glBindTexture(GL_TEXTURE_2D, 0); glBindSampler(1, 0);
     glActiveTexture(GL_TEXTURE0);
     glUseProgram(g_bl_down);

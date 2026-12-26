@@ -1623,7 +1623,20 @@ static void sh_square(float *sm, float R, int size, const float *r, const float 
 static void sh_light_heading(void) {
     const sh_vote *v = NULL;
     for (int i = 0; i < g_shv_n; i++) if (!v || g_shv[i].n > v->n) v = &g_shv[i];
-    if (!v) return;
+    /* No map in the frame (salon, character select, wardrobe: a figure before a flat backdrop): the heading left
+       over from the last area would light it from anywhere, often from behind. A studio light instead, from
+       above the camera's left shoulder, so the face and chest are the lit side. Three frames in a row, so one
+       frame without a map inside an area does not flash. */
+    static int none, studio;
+    none = v ? 0 : none + 1;
+    if (!v) {
+        if (none < 3) return;
+        static const float S[3] = { -0.42f, 0.50f, 0.76f };
+        if (!studio) { studio = 1; static int said; if (said++ < 12) fprintf(stderr, "gl: character light: no map, studio light\n"); }
+        memcpy(g_sh_L, S, sizeof S); g_sh_up[0] = 0; g_sh_up[1] = 1; g_sh_up[2] = 0;
+        return;
+    }
+    if (studio) { studio = 0; static int said; if (said++ < 12) fprintf(stderr, "gl: character light: map light\n"); }
     float L[3];
     for (int k = 0; k < 3; k++) g_sh_up[k] = v->y[k];
     if (g_sh_src && g_sh_gs_ok) memcpy(L, g_sh_gs, 12);          /* the heading the shadows used last */

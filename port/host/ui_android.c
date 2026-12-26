@@ -56,7 +56,7 @@ static struct {
     int char_light;                   /* 0 off, 1 soft, 2 full */
     int refl;                         /* reflections: 0 off, 1 low, 2 medium, 3 high */
     int glow;                         /* strength in percent, 0 off */
-    int color_filter;                 /* 0 off, 1 PSU less, 2 Natural, 3 PSU accurate */
+    int color_filter;                 /* 0 off, 1 Natural, 2 Enhanced, 3 PSU less, 4 PSU accurate */
     int rounding;                             /* models rounded on the GPU */
     int sun;                                  /* sun shading on the areas: 0 off, 1 gentle, 2 strong */
     int sh_obj, sh_con, ao, sh_src;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
@@ -103,11 +103,12 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "round_max"))) gl_ge_set_rounding_tune((float)atof(v), 0.0f, -1.0f);
     else if ((v = val(l, "round_px"))) gl_ge_set_rounding_tune(0.0f, (float)atof(v), -1.0f);
     else if ((v = val(l, "round_alpha"))) gl_ge_set_rounding_tune(0.0f, 0.0f, (float)atof(v));
+    else if ((v = val(l, "line_glow"))) gl_ge_set_line_glow((float)atof(v));   /* debug: armor line glow strength, 1 = default */
     else if ((v = val(l, "sun_shading"))) C.sun = !strncmp(v, "strong", 6) ? 2 : !strncmp(v, "gentle", 6) ? 1 : 0;
     else if ((v = val(l, "shadow_light"))) C.sh_src = !strncmp(v, "area", 4) || !strncmp(v, "game", 4);
     else if ((v = val(l, "ambient_occlusion"))) C.ao = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "low", 3) ? 1 : 0;
     else if ((v = val(l, "glow"))) C.glow = atoi(v);
-    else if ((v = val(l, "color_filter"))) C.color_filter = !strncmp(v, "natural", 7) ? 2 : !strncmp(v, "psu_less", 8) ? 1 : !strncmp(v, "psu", 3) ? 3 : 0;   /* the old "enhanced" level is gone: off */
+    else if ((v = val(l, "color_filter"))) C.color_filter = !strncmp(v, "natural", 7) ? 1 : !strncmp(v, "enhanced", 8) ? 2 : !strncmp(v, "psu_less", 8) ? 3 : !strncmp(v, "psu", 3) ? 4 : 0;
     else if ((v = val(l, "anisotropy"))) C.aniso = atoi(v) < 1 ? 1 : atoi(v);
     else if ((v = val(l, "texture_filter"))) C.texf = !strncmp(v, "smooth", 6) ? 1 : !strncmp(v, "sharp", 5) ? 2 : 0;
     else if ((v = val(l, "draw_distance"))) C.drawd = !strncmp(v, "far", 3);
@@ -165,7 +166,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "rounding=%s\n", C.rounding ? "on" : "off");
     fprintf(f, "sun_shading=%s\n", C.sun == 2 ? "strong" : C.sun ? "gentle" : "off");
     fprintf(f, "glow=%d\n", C.glow);
-    fprintf(f, "color_filter=%s\n", C.color_filter == 3 ? "psu" : C.color_filter == 2 ? "natural" : C.color_filter == 1 ? "psu_less" : "off");
+    fprintf(f, "color_filter=%s\n", C.color_filter == 4 ? "psu" : C.color_filter == 3 ? "psu_less" : C.color_filter == 2 ? "enhanced" : C.color_filter == 1 ? "natural" : "off");
     fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
     fprintf(f, "npc_models=%s\n", C.npcm ? "detailed" : "simple");
     fprintf(f, "textures=%s\n", C.etex == 2 ? "high" : C.etex == 1 ? "medium" : C.etex < 0 ? "very_low" : "low");
@@ -261,7 +262,7 @@ static const item TAB0[] = {
     { I_CHAR, K_CHOICE, "Character lighting", "Full adds shadows on the characters themselves. PSU style: Full with a stronger lit side and a light band on hair", 0, 0, 0 },
     { I_REFL, K_CHOICE, "Reflections", "Shine on metal, armour and shells. Needs Character lighting", 0, 0, 0 },
     { I_GLOW, K_SLIDER, "Glow", "Light around blades, spells and lamps. Higher is stronger", 0, 100, 5 },
-    { I_CFILTER, K_CHOICE, "Color filter", "Deeper shadows and fuller colour, like Phantasy Star Universe. Natural sits between PSU less and PSU accurate", 0, 0, 0 },
+    { I_CFILTER, K_CHOICE, "Color filter", "Deeper shadows and fuller colour, like Phantasy Star Universe, in four steps from Natural to PSU accurate", 0, 0, 0 },
     { I_ANISO, K_CHOICE, "Anisotropic filtering", "Sharper ground and walls at an angle", 0, 0, 0 },
     { I_TEXF, K_CHOICE, "Texture filtering", "Game: as the PSP draws it", 0, 0, 0 },
     { I_DRAWD, K_CHOICE, "Draw distance", "Far keeps distant scenery and enemies drawn", 0, 0, 0 },
@@ -315,7 +316,7 @@ static int choice_count(int id) {
     switch (id) {
     case I_SCALE: return 4;
     case I_AA: return 2;
-    case I_CFILTER: return 4;
+    case I_CFILTER: return 5;
     case I_SHADOW: return 4;
     case I_AO: return 3;
     case I_SUN: return 3;
@@ -389,7 +390,7 @@ static void set_val(int id, int v) {
     switch (id) {
     case I_SCALE: M->render_scale = clampi(v, 0, 3); g_fx |= MFX_RENDER_SCALE; return;
     case I_AA: C.aa = v != 0; gl_ge_set_fxaa(C.aa); break;
-    case I_CFILTER: C.color_filter = clampi(v, 0, 3); gl_ge_set_color_filter(C.color_filter); break;
+    case I_CFILTER: C.color_filter = clampi(v, 0, 4); gl_ge_set_color_filter(C.color_filter); break;
     case I_SHADOW: C.shadows = clampi(v, 0, 3); gl_ge_set_shadows(C.shadows); break;
     case I_SH_OBJ: C.sh_obj = v != 0; gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
     case I_SH_CON: C.sh_con = v != 0; gl_ge_set_shadow_extras(C.sh_obj, C.sh_con, C.ao); break;
@@ -441,7 +442,7 @@ static void value_text(const item *it, char *b, size_t n) {
     switch (it->id) {
     case I_SCALE: snprintf(b, n, "%s", SCALE_N[clampi(v, 0, 3)]); return;
     case I_AA: snprintf(b, n, "%s", AA_N[v]); return;
-    case I_CFILTER: snprintf(b, n, "%s", v == 3 ? "PSU accurate" : v == 2 ? "Natural" : v == 1 ? "PSU less" : "Off"); return;
+    case I_CFILTER: snprintf(b, n, "%s", v == 4 ? "PSU accurate" : v == 3 ? "PSU less" : v == 2 ? "Enhanced" : v == 1 ? "Natural" : "Off"); return;
     case I_CHAR: snprintf(b, n, "%s", C.char_light == 3 ? "PSU style" : C.char_light == 2 ? "Full" : C.char_light ? "Soft" : "Off"); return;
     case I_REFL: snprintf(b, n, "%s", v == 3 ? "High" : v == 2 ? "Medium" : v ? "Low" : "Off"); return;
     case I_SHADOW: snprintf(b, n, "%s", v == 2 ? "Medium" : SHADOW_N[v > 2 ? 2 : v == 1]); return;

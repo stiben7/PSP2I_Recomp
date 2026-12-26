@@ -310,9 +310,17 @@ typedef struct {
     int charsel;                /* the character select screen's backdrop */
     uint32_t dhash;             /* the pack's data hash, when it was looked up */
     int hair;                   /* one of the game's hair textures (hair_tex.h) */
+    int line;                   /* one of the game's armor line textures (line_tex.h) */
 } tex_entry;
 #include "hair_tex.h"
 static int g_tex_hair;   /* the texture just fetched for a draw is hair */
+#include "line_tex.h"
+static int g_tex_line;   /* the texture just fetched for a draw is an armor line pattern */
+static int line_is(uint32_t h) {
+    int lo = 0, hi = (int)(sizeof LINE_TEX / sizeof LINE_TEX[0]) - 1;
+    while (lo <= hi) { const int m = (lo + hi) / 2; if (LINE_TEX[m] == h) return 1; if (LINE_TEX[m] < h) lo = m + 1; else hi = m - 1; }
+    return 0;
+}
 static int hair_is(uint32_t h) {
     int lo = 0, hi = (int)(sizeof HAIR_TEX / sizeof HAIR_TEX[0]) - 1;
     while (lo <= hi) { const int m = (lo + hi) / 2; if (HAIR_TEX[m] == h) return 1; if (HAIR_TEX[m] < h) lo = m + 1; else hi = m - 1; }
@@ -1461,6 +1469,7 @@ static tex_entry *tex_get(const psp_gpu_state *st) {
     tex_entry *e = tex_get_inner(st);
     if (e && e->charsel) g_charsel_frame = frame_no();
     g_tex_hair = e && e->hair;
+    g_tex_line = e && e->line;
     return e;
 }
 static tex_entry *tex_get_inner(const psp_gpu_state *st) {
@@ -1499,6 +1508,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         e->charsel = texpack_last_data == CHARSEL_BACKDROP;
         e->dhash = texpack_last_data;
         e->hair = !from_vram && hair_is(e->dhash);
+        e->line = !from_vram && line_is(e->dhash);
         dump = ent < 0 && !from_vram && texpack_dumping();
         /* CLUT8 character sheets: built from HD parts (compose.c), ahead of a finished picture from the pack
            (those bake in old eyes and soft hair); the finished picture still fills what no HD part covers */
@@ -2131,6 +2141,7 @@ static void sh_note(const GLint *li, uint32_t ifirst);
 static void sh_frame(void);
 static void sh_late(const psp_gpu_state *st);
 static void bl_note(const psp_gpu_state *st);
+static void bl_line(const GLint *li, uint32_t ifirst);
 static int sh_is_decal_cpu(const psp_gpu_state *st, int nverts);
 static void sh_note_dark(const psp_gpu_state *st, int n, const char *path);
 static uint64_t n_sh_hidden;
@@ -2503,6 +2514,7 @@ static struct {
     uint32_t base, stride, vend;
     int nidx;
     int hair;   /* drawn with a hair texture */
+    int line;   /* drawn with an armor line texture */
 } B;
 static uint64_t n_tl_gl_draws, n_tl_merged;
 
@@ -2558,6 +2570,7 @@ tl_uploaded:;
         if ((rf[3] > 0.0f || g_tl_rf_sent[3] > 0.0f || cl[3] > 1.5f) && memcmp(rf, g_tl_rf_sent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(g_tl_rf_sent, rf, sizeof rf); }
     }
     tl_issue(li, ifirst, B.nidx, B.cull);
+    if (B.line) bl_line(li, ifirst);
     if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
     if (g_ip && twin_ready(B.t)) {
         tq_entry *q = tq_add(B.t);
@@ -2807,10 +2820,10 @@ static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     depth_entry *d;
     GLuint tex;
     float uvs[2];
-    g_tex_self = 0; g_tex_hair = 0;
+    g_tex_self = 0; g_tex_hair = 0; g_tex_line = 0;
     rt_entry *t = draw_target(st, &d, &tex, uvs);
     if (!t) return 1;
-    B.on = 1; B.hair = g_tex_hair;
+    B.on = 1; B.hair = g_tex_hair; B.line = g_tex_line;
     B.self = g_tex_self;
     B.cull = tl->cull;
     B.st = *st;
@@ -3055,11 +3068,11 @@ static GLint u_bscale, u_bgrade;
 /* Color filter (menu GRAPHICS): 0 off, 1 Enhanced (a slight colour boost only), 2 PSU less, 3 PSU accurate. The PSP picture is flat and pale, made for its unlit screen; PSU on PC and
    Xbox 360 has deeper shadows and fuller colour. Applied to the final picture: contrast, saturation, gamma. */
 static int g_color_filter;
-void gl_ge_set_color_filter(int mode) { g_color_filter = mode < 0 || mode > 3 ? 0 : mode; }
+void gl_ge_set_color_filter(int mode) { g_color_filter = mode < 0 || mode > 4 ? 0 : mode; }
 static void grade_uniform(GLint u) {
     if (u < 0) return;
-    static const float V[4][3] = {   /* contrast, saturation, gamma */
-        { 0.0f, 1.0f, 1.0f }, { 1.05f, 1.06f, 1.04f }, { 1.06f, 1.06f, 1.07f }, { 1.10f, 1.12f, 1.08f } };   /* off, PSU less, Natural, PSU accurate */
+    static const float V[5][3] = {   /* contrast, saturation, gamma */
+        { 0.0f, 1.0f, 1.0f }, { 1.05f, 1.02f, 1.08f }, { 1.05f, 1.06f, 1.04f }, { 1.06f, 1.06f, 1.07f }, { 1.10f, 1.12f, 1.08f } };   /* off, Natural, Enhanced, PSU less, PSU accurate */
     glUniform4f(u, V[g_color_filter][0], V[g_color_filter][1], V[g_color_filter][2], 0.0f);
 }
 static int g_btex_w, g_btex_h;
