@@ -53,6 +53,9 @@ I compared the game with Phantasy Star Universe's PC client to see where its dee
 * **Shadow light: Area light (experimental).** Tries to find each map's own light direction from its painted shading, so shadows fall the way the area is lit. It only locks on in some areas; elsewhere the fixed light is used.
 * **Rounding (experimental).** Cuts the triangles of characters, enemies and objects finer on the GPU and rounds them, so shoulders and arms lose their corners. It works, but it cost me about 9 fps on my Odin 2 Portal, and thin details and reflections can sink into the skin. Off unless you want to try it.
 * The shadows no longer drag behind the camera when Area light is on.
+* The armor line glow no longer shines through bodies in front of it.
+* **Character models: Detailed** now works with every outfit in the field. Larger outfits used to stay a blue silhouette there because the detailed parts did not fit the memory the game gives a field character; detailed characters now get the amount the salon uses.
+* HD packs can hold smooth fade maps (`.ramp.png`) for line patterns and soft effects, so their edges stay clean at any size while the game still colours them.
 
 ### Roadmap
 

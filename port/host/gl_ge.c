@@ -1257,7 +1257,17 @@ static GLuint idx_gl(int ent) {
     if (!ix) return 0;
     uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
     if (!px) { texpack_free(ix); return 0; }
-    for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = pal[ix[i]];
+    if (texpack_is_ramp(ent)) {
+        for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+            const uint32_t k = ix[i] >> 4, f = ix[i] & 15u, c0 = pal[k], c1 = pal[k < 15 ? k + 1 : 15];
+            if (!f || c0 == c1) { px[i] = c0; continue; }
+            const uint32_t a0 = c0 >> 24, a1 = c1 >> 24, a = (a0 * (16u - f) + a1 * f + 8u) >> 4;
+            const uint32_t s0 = a0 ? c0 : c1, s1 = a1 ? c1 : c0;   /* an empty entry has no colour of its own */
+            uint32_t o = a << 24;
+            for (int sh = 0; sh < 24; sh += 8) o |= ((((s0 >> sh) & 255u) * (16u - f) + ((s1 >> sh) & 255u) * f + 8u) >> 4) << sh;
+            px[i] = o;
+        }
+    } else for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = pal[ix[i]];
     texpack_free(ix);
     twin_flush();
     if (g_idx[slot].tex) {
@@ -2141,7 +2151,9 @@ static void sh_note(const GLint *li, uint32_t ifirst);
 static void sh_frame(void);
 static void sh_late(const psp_gpu_state *st);
 static void bl_note(const psp_gpu_state *st);
-static void bl_line(const GLint *li, uint32_t ifirst);
+static void bl_line_keep(void);
+static void bl_line_state(void);
+static int g_bll_replay;   /* tl_flush is re-drawing a kept armor line batch into the glow's line picture */
 static int sh_is_decal_cpu(const psp_gpu_state *st, int nverts);
 static void sh_note_dark(const psp_gpu_state *st, int n, const char *path);
 static uint64_t n_sh_hidden;
@@ -2569,8 +2581,9 @@ tl_uploaded:;
         sh_reflect(li, cl, rf);
         if ((rf[3] > 0.0f || g_tl_rf_sent[3] > 0.0f || cl[3] > 1.5f) && memcmp(rf, g_tl_rf_sent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(g_tl_rf_sent, rf, sizeof rf); }
     }
+    if (g_bll_replay) { bl_line_state(); tl_issue(li, ifirst, B.nidx, B.cull); return; }
     tl_issue(li, ifirst, B.nidx, B.cull);
-    if (B.line) bl_line(li, ifirst);
+    if (B.line) bl_line_keep();
     if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
     if (g_ip && twin_ready(B.t)) {
         tq_entry *q = tq_add(B.t);

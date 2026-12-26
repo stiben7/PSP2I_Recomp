@@ -211,8 +211,22 @@ void compose_report(FILE *f) {
    4576 entries in the same order. Called where the game registers its packs (08A751A4), so it applies
    the next time the game starts. */
 int g_char_models_detailed;
+static int g_char_models_active;   /* the setting as it was when the game registered its packs */
 void char_models_patch(void) {
+    g_char_models_active = g_char_models_detailed;
     psp_write32(0x08E9768Cu, g_char_models_detailed ? 0x08E394CCu : 0x08E394B4u);
+}
+int char_models_detailed_active(void) { return g_char_models_active; }
+/* Model memory per character (08A1394C): 87,872 bytes in the field, 133,120 where the game itself uses the detailed
+   parts (the salon; byte +404 of the character). The same answer sizes the pool, each character's slice and the
+   check when a part is added (08A109E8). With Detailed on, big outfits went over the field figure: the face was
+   refused at stage 12 and the game restarted the load forever (the blue silhouette). Called from the generated
+   code right after 08A1394C. */
+void char_model_budget(void) {
+    static int logged;
+    if (!g_char_models_active || psp_cpu.r[2] >= 0x20800u) return;
+    if (!logged) { logged = 1; fprintf(stderr, "models: detailed characters get the salon's model memory (133120 bytes each, was %u)\n", psp_cpu.r[2]); }
+    psp_cpu.r[2] = 0x20800u;
 }
 
 /* NPC models: the NPC pack (pack 0x30) holds 18 story NPCs twice, entries 44-61 and 62-79; 14 of the second set

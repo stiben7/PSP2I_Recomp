@@ -341,7 +341,7 @@ static int anypal_find(uint32_t h) {
             if (g_slot[i].layer == 1 && !g_hdui) continue;
             const char *pp = g_path[g_slot[i].path - 1];
             const size_t n = strlen(pp);
-            if (n > 8 && !strcmp(pp + n - 8, ".idx.png")) continue;
+            if ((n > 8 && !strcmp(pp + n - 8, ".idx.png")) || (n > 9 && !strcmp(pp + n - 9, ".ramp.png"))) continue;
             const uint32_t dh = (uint32_t)g_slot[i].key;
             uint32_t s = (dh * 2654435761u) & (AP_SLOTS - 1);
             int dup = 0;
@@ -477,7 +477,15 @@ void texpack_free(uint8_t *px) { stbi_image_free(px); }
 int texpack_is_index(int entry) {
     if (entry < 0 || entry >= g_npath) return 0;
     const size_t n = strlen(g_path[entry]);
-    return n > 8 && !strcmp(g_path[entry] + n - 8, ".idx.png");
+    return (n > 8 && !strcmp(g_path[entry] + n - 8, ".idx.png")) || (n > 9 && !strcmp(g_path[entry] + n - 9, ".ramp.png"));
+}
+/* Ramp maps: an index map for 16-colour textures whose palette is a fade (armor lines, soft effects). The grey
+   value is index * 16 plus the part of the way to the next index, so the picture is painted with every
+   in-between shade and not just the palette's 16 steps. */
+int texpack_is_ramp(int entry) {
+    if (entry < 0 || entry >= g_npath) return 0;
+    const size_t n = strlen(g_path[entry]);
+    return n > 9 && !strcmp(g_path[entry] + n - 9, ".ramp.png");
 }
 uint8_t *texpack_load_index(int entry, int *w, int *h) {
     if (entry < 0 || entry >= g_npath) return NULL;

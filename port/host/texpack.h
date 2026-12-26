@@ -20,6 +20,7 @@ void texpack_free(uint8_t *px);
 /* Entries whose file ends in ".idx.png": palette indexes (one byte a pixel), painted with the live palette. */
 extern int texpack_last_repal;   /* the last lookup found a CLUT8 picture made with another palette */
 int texpack_is_index(int entry);
+int texpack_is_ramp(int entry);   /* a ".ramp.png" index map: grey = index * 16 + sixteenths towards the next index */
 /* The colour boost for draws using the texture with this data hash (hdui/boost.txt), 0 if none. */
 float texpack_boost(uint32_t data_hash);
 /* 0x1RRGGBB: draw that texture as added light in this colour (hdui/boost.txt); 0 if none. */

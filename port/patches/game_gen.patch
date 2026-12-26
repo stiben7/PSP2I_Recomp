@@ -1,6 +1,6 @@
 # All hand edits to the generated game code (port/gen is not tracked: it is made from each player's own EBOOT).
 # The setup scripts apply it right after allegrexrecomp emit. By hand: patch -p1 < port/patches/game_gen.patch
-# Covers: Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models, L lock-on, DLC names.
+# Covers: Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names.
 --- a/port/gen/recomp_funcs.c
 +++ b/port/gen/recomp_funcs.c
 @@ -1179895,6 +1179895,7 @@
@@ -184,6 +184,15 @@
  
  /* ---------------------------------------------------------------
   * psp_func_089F42C8  --  7 instructions, 28 bytes
+@@ -1685222,7 +1685291,7 @@
+     PSP_SP_CHECK(0x08A13960u);
+     return;
+ }
+-void psp_func_08A1394C(void) { psp_body_08A1394C(0x08A1394Cu); }
++void psp_func_08A1394C(void) { psp_body_08A1394C(0x08A1394Cu); { extern void char_model_budget(void); char_model_budget(); } }   /* Character models: Detailed needs the salon's model memory per character (compose.c) */
+ 
+ /* ---------------------------------------------------------------
+  * psp_func_08A13968  --  6 instructions, 24 bytes
 @@ -1754365,7 +1754434,10 @@
      /* falls through into the next function */
      psp_func_08A297CC();
