@@ -32,7 +32,7 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 
 **Android**
 
-1. Download `psp2i-remaster-0.3.apk` from [Releases](../../releases) and install it.
+1. Download `psp2i-remaster-recomp-0.3.apk` from [Releases](../../releases) and install it.
 2. On the first start the app asks for four things: a data folder, **your own .iso** of the game, your PSP fonts (optional) and the HD texture pack .zip (optional).
 
 The app does nothing without your own dump of the game: every model, texture, sound and line of text is read from your .iso. The dump has to be Phantasy Star Portable 2 Infinity (NPJH50332) with a decrypted EBOOT, the same one this build was made from. The app checks this and tells you if your .iso does not fit.
