@@ -21,12 +21,32 @@ void gl_ge_set_char_light(int mode);   /* 0 off, 1 soft, 2 full, 3 full in the P
 void gl_ge_set_reflections(int mode);  /* 0 off, 1 low, 2 medium, 3 high; needs character lighting */
 void gl_ge_capture_scene(const char *path);
 void gl_ge_set_glow(int percent);
+void gl_ge_set_face_shading(int percent);   /* deeper painted shading + baked shape shading on face sheets, 0 off */
+void gl_ge_set_hair_shine(int percent);   /* band of light on hair (PSU style character lighting), 0 off */
 void gl_ge_set_color_filter(int mode);   /* 0 off, 1 Natural, 2 Enhanced, 3 PSU less, 4 PSU accurate: contrast, saturation and gamma of the final picture */
 void gl_ge_set_turn(float v, int ok);   /* right stick x: turns the character on menu screens */   /* 0 off */
 void gl_ge_set_shadow_light(int src);
 void gl_ge_set_rounding_tune(float most, float px, float alpha);
 void gl_ge_set_line_glow(float k);   /* strength of the armor lines in the Glow effect; 1 = default, 0 = off */
 void gl_ge_set_rounding(int on);     /* lit models cut finer and rounded on the GPU */
+void gl_ge_debug_band(int m);        /* diagnostic: 1 logs the band layer, 2 leaves it out */
+void gl_ge_debug_fog(int off);       /* diagnostic: 1 leaves the game's fog out */
+void gl_ge_debug_sun(int on, float heading_deg, float up_deg);   /* tuning: where the sun stands on the map's axes; off = the fixed light */
+void gl_ge_debug_leaf(float size, float open);                   /* tuning: leaf-card shade, patches per map unit and how much is open */
+void gl_ge_debug_block(const char *v); /* tuning: "length,thick" of the search for map between a shadow and its caster; 0 = off */
+void gl_ge_debug_level(const char *v); /* tuning: "lo,hi" how far below its caster's level a shadow fades and is gone; 0 = off */
+void gl_ge_debug_photon(const char *v);
+void gl_ge_set_photon_light(int on);  /* photon blades, crystals and edges of weapons light the ground in their colour; needs Real shadows or Ambient occlusion */ /* weapon photon light: "strength,reach" in percent (100,100 built in; 0 off) */
+void gl_ge_debug_merge(const char *v); /* "0": room lights and glow each with a trip of their own, as before; "1": together */
+void gl_ge_debug_glow(const char *v);  /* tuning: "scene,from,spread" in percent (100,80,72 built in) */
+void gl_ge_sun_load(const char *path); /* the sun of each area (sun_areas.txt); NULL reads the same file again */
+void gl_ge_debug_water(const char *v); /* tuning: "level,fade" the water's height on the map, or "off" */
+void gl_ge_debug_tint(const char *v);  /* tuning: warm sunlight, cool shade: percent, or percent and two tones */
+void gl_ge_debug_sunlit(int pct);     /* tuning: sides facing the sun brighter, percent, 0 off */
+void gl_ge_debug_lift(int pct);       /* tuning: strength in percent, 0 = the option decides */
+void gl_ge_set_curtain(int off);      /* 1 leaves out the dark camera-near band some areas draw when looking up */
+void gl_ge_set_dark_lift(int m);      /* 0 off, 1 gentle, 2 strong */
+void gl_ge_set_room_lights(int m);    /* 0 off, 1 gentle (x2), 2 strong (x3) */
 void gl_ge_set_cloud_shadows(int m);   /* 0 off, 1 gentle, 2 strong */
 void gl_ge_set_sun_shading(int m);   /* 0 off, 1 gentle, 2 strong */  /* 0 one fixed heading, 1 the game's own light */
 void gl_ge_set_shadow_extras(int objects, int contact, int ao);   /* ao: 0 off, 1 low, 2 high */
@@ -62,4 +82,12 @@ int  gl_platform_bind(void);
 
 void gl_ge_counts(uint64_t *draws, uint64_t *uploads);
 
+/* hitch log (hitch.c): running totals of what can stall a frame */
+typedef struct {
+    uint64_t hd_loads, hd_ns, hd_pre, hd_pre_ns, decodes, new_tex, new_fbo, readbacks, gpu_waits, gpu_wait_ns, copies, draws;
+    uint64_t hl_seq, draw_max_ns;
+    uint32_t draw_max_tex;
+} gl_hitch_counts;
+void gl_ge_hitch_counts(gl_hitch_counts *c);
+void gl_ge_hitch_names(uint64_t since, char *out, size_t cap);
 #endif

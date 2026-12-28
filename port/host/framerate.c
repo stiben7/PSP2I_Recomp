@@ -450,6 +450,9 @@ static void adapt(double secs) {
     g_applied = eff;
 }
 
+static volatile int g_hold60 = 1;
+static int g_hold60_said;
+void framerate_debug_hold(const char *v) { g_hold60 = atoi(v) != 0; g_hold60_said = 0; fprintf(stderr, "framerate: at 60 a late frame %s\n", g_hold60 ? "holds the display tick" : "waits for the next tick, as before"); }
 static void hook_frame(void (*original)(void)) {
     if (g_pending) {
         g_pending = 0;
@@ -472,7 +475,12 @@ static void hook_frame(void (*original)(void)) {
 
     static int vrr = -1;
     if (vrr < 0) { const char *e = getenv("PSP2I_VRR"); vrr = !(e && *e == '0'); }
-    const int hold = vrr && rate_for(g_target) == 2;
+    /* The display's tick waits for a late frame (up to 3 ticks) and then comes 1 ms after the game asks for it.
+       At 120 this was always so. At 60 it was not: a frame of 17.5 ms missed its tick and waited for the next,
+       33 ms in all, so a scene a little over the budget fell to 40-45 fps instead of 57. On time, nothing changes.
+       set_now debug_hold=0 brings the old 60 fps behaviour back. */
+    const int hold = vrr && (rate_for(g_target) == 2 || (g_hold60 && g_target >= 60));
+    if (hold && rate_for(g_target) != 2 && !g_hold60_said) { g_hold60_said = 1; fprintf(stderr, "framerate: at 60 the display tick waits for a late frame\n"); }
     psp_sched_hold_vblank(0, 1000);
     original();
     if (hold) psp_sched_hold_vblank(1, 1000);

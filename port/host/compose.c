@@ -134,6 +134,8 @@ void compose_blit(uint32_t entry, uint32_t base, uint32_t rectp, uint32_t part) 
 }
 
 /* decoded HD index maps of parts, least recently used dropped */
+#define FS_MISS 4096
+static uint32_t g_fs_miss[FS_MISS];   /* part hashes known to have no face shading picture (compose_face_shade) */
 #define PCACHE 64
 static struct { int ent, w, h; uint8_t *px; uint64_t use; } g_pc[PCACHE];
 static const uint8_t *part_px(int ent, int *w, int *h) {
@@ -155,6 +157,7 @@ static const uint8_t *part_px(int ent, int *w, int *h) {
 void compose_pack_reloaded(void) {
     pthread_mutex_lock(&g_mu);
     for (int i = 0; i < PCACHE; i++) if (g_pc[i].px) { texpack_free(g_pc[i].px); g_pc[i].px = NULL; }
+    memset(g_fs_miss, 0, sizeof g_fs_miss);   /* shading pictures may have been added */
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -205,6 +208,86 @@ uint8_t *compose_build(uint32_t addr, int w, int h, uint8_t **mask_out, uint64_t
     if (mask_out) *mask_out = mask;
     n_built++;
     *sig = sg;
+    return out;
+}
+
+/* Does the sheet at addr hold a part that is(part data hash) says yes to, covering at least half of it?
+   (Hair is drawn from a sheet of its own that the game fills from the hair part.) */
+int compose_sheet_has(uint32_t addr, int (*is)(uint32_t)) {
+    int yes = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < MAX_SHEETS && !yes; i++) {
+        const sheet *s = &g_sh[i];
+        if (s->base != addr || !s->n) continue;
+        for (int k = 0; k < s->n && !yes; k++) yes = s->r[k].hash && s->r[k].w * s->r[k].h * 2 >= s->w * s->h && is(s->r[k].hash);
+        break;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return yes;
+}
+
+/* 1 when any part blitted into that sheet has a data hash is() accepts (the eyepatch asks whose head a sheet is) */
+int compose_sheet_any(uint32_t addr, int (*is)(uint32_t)) {
+    int yes = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < MAX_SHEETS && !yes; i++) {
+        const sheet *s = &g_sh[i];
+        if (s->base != addr || !s->n) continue;
+        for (int k = 0; k < s->n && !yes; k++) yes = s->r[k].hash && is(s->r[k].hash);
+        break;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return yes;
+}
+
+/* Face shading. <pack>/hdui/faceshade/<part hash>.png is a grey picture as large as the part's HD index map: how much
+   light the face's own shape lets in at each point (255 open, darker in hollows), baked from the face model by tools.
+   A part that has one is a face. Returns a map as large as the rebuilt sheet: 0 = not a face, else 1..255 = that
+   value; NULL when the sheet holds no face part. Called only when a sheet is rebuilt. */
+static int fs_missing(uint32_t h, int add) {
+    const uint32_t i = (h * 2654435761u) >> 20;
+    for (int k = 0; k < 16; k++) {
+        uint32_t *v = &g_fs_miss[(i + (uint32_t)k) & (FS_MISS - 1)];
+        if (*v == h) return 1;
+        if (!*v) { if (add) *v = h; return 0; }
+    }
+    return 0;
+}
+uint8_t *compose_face_shade(uint32_t addr, int w, int h) {
+    uint8_t *out = NULL;
+    pthread_mutex_lock(&g_mu);
+    const sheet *s = NULL;
+    for (int i = 0; i < MAX_SHEETS && !s; i++) if (g_sh[i].base == addr && g_sh[i].n) s = &g_sh[i];
+    if (s && s->w == w && s->h == h) {
+        const int W = w * SCALE, H = h * SCALE;
+        for (int k = 0; k < s->n; k++) {
+            const rec *r = &s->r[k];
+            if (r->dx + r->w > w || r->dy + r->h > h) continue;
+            if (!r->hash || fs_missing(r->hash, 0)) {   /* another part pasted later (the eyes) covers the face there */
+                if (out) for (int y = 0; y < r->h * SCALE; y++) memset(out + (size_t)(r->dy * SCALE + y) * W + r->dx * SCALE, 0, (size_t)r->w * SCALE);
+                continue;
+            }
+            char rel[64];
+            snprintf(rel, sizeof rel, "hdui/faceshade/%08x.png", r->hash);
+            int pw = 0, ph = 0;
+            uint8_t *p = texpack_load_grey(rel, &pw, &ph);
+            if (!p || pw < (r->sx + r->w) * SCALE || ph < (r->sy + r->h) * SCALE) {
+                if (p) texpack_free(p);
+                fs_missing(r->hash, 1);
+                if (out) for (int y = 0; y < r->h * SCALE; y++) memset(out + (size_t)(r->dy * SCALE + y) * W + r->dx * SCALE, 0, (size_t)r->w * SCALE);
+                continue;
+            }
+            if (!out) out = (uint8_t *)calloc((size_t)W, (size_t)H);
+            if (out)
+                for (int y = 0; y < r->h * SCALE; y++) {
+                    const uint8_t *src = p + (size_t)(r->sy * SCALE + y) * pw + r->sx * SCALE;
+                    uint8_t *dst = out + (size_t)(r->dy * SCALE + y) * W + r->dx * SCALE;
+                    for (int x = 0; x < r->w * SCALE; x++) dst[x] = src[x] ? src[x] : 1;
+                }
+            texpack_free(p);
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
     return out;
 }
 
@@ -271,9 +354,22 @@ void char_model_budget(void) {
    are the larger "_0" models (np_xxx_900_mh_0 ...). Detailed opens those in place of the normal ones.
    Entries 49 and 58 are left alone: their twins are not _0 models of the same NPC. Entry 17 is 603's other copy. */
 int g_npc_models_detailed;
+/* Diagnostic (set_now debug_boss=on): logs every pack lookup, every MEDIA.FPB file lookup and every disc read that lands
+   on a boss archive that holds a PSU model (the ten that sit inside bigger files). */
+static int g_dbg_boss;
+void compose_debug_boss(int on) {
+    extern void psp_io_watch(int64_t at);
+    static const int64_t at[10] = { 1642174656, 1642340608, 1642543424, 1646557440, 1646807424, 1646844352, 1727037824, 1727257152, 1727720384, 1729794752 };
+    g_dbg_boss = on; psp_io_watch(-1);
+    if (on) for (int i = 0; i < 10; i++) psp_io_watch(at[i]);
+    fprintf(stderr, "boss-watch: %s\n", on ? "on (10 archives watched)" : "off");
+}
 static uint32_t g_npc_pack, g_npc_entry, g_npc_ra;
 void npc_models_remap(uint32_t *pack, uint32_t *entry) {
     g_npc_pack = *pack; g_npc_entry = *entry; g_npc_ra = psp_cpu.r[31];
+    if (g_dbg_boss) {   /* diagnostic: every pack lookup while the boss watch is on */
+        static int said; if (said++ < 600) fprintf(stderr, "boss-watch: pack %X entry %u (from %08X)\n", *pack, *entry, g_npc_ra);
+    }
     if (*pack == 0x30u) {   /* TEST: every NPC pack lookup, once each */
         static uint8_t seen[128];
         if (*entry < 128u && !seen[*entry]) { seen[*entry] = 1; fprintf(stderr, "npc-models: pack 0x30 entry %u (from %08X)\n", *entry, g_npc_ra); }
@@ -292,17 +388,16 @@ void npc_models_remap(uint32_t *pack, uint32_t *entry) {
    from them, one for each copy of them in the NPC pack. <base>/npc_models/events.p2ov: 'P2OV', u32 2, u32 count, then per archive u32 pack,
    u32 entry, u64 disc offset of the original, u32 length, the 64 bytes the disc holds there, the archive. They are
    bigger than their slots: the read of each archive gets them, and the reads of its neighbours get the disc. */
-#define NPC_EV_MAX 48
+#define NPC_EV_MAX 320   /* event models for NPCs + one archive per enemy family */
 static struct { uint32_t pack, entry, len; uint64_t at; uint8_t *data; int installed; } g_ev[NPC_EV_MAX];
 static int g_nev;
-static void ev_load(void) {
+static void p2ov_load(const char *rel, const char *tag) {
     extern const char *psp2i_base_dir(void);
-    char p[1200]; snprintf(p, sizeof p, "%s/npc_models/events.p2ov", psp2i_base_dir());
+    char p[1200]; snprintf(p, sizeof p, "%s/%s", psp2i_base_dir(), rel);
     FILE *f = fopen(p, "rb");
-    if (!f) { snprintf(p, sizeof p, "%s/npc_models/ev934.p2ov", psp2i_base_dir()); f = fopen(p, "rb"); }
-    if (!f) { fprintf(stderr, "npc-models: no %s\n", p); return; }
+    if (!f) { fprintf(stderr, "%s: no %s\n", tag, p); return; }
     uint8_t h[12];
-    uint32_t n = 0;
+    uint32_t n = 0, got = 0, bytes = 0;
     if (fread(h, 1, 12, f) == 12 && !memcmp(h, "P2OV", 4) && h[4] == 2) memcpy(&n, h + 8, 4);
     for (uint32_t i = 0; i < n && g_nev < NPC_EV_MAX; i++) {
         uint8_t r[20 + 64], disc[64];
@@ -313,14 +408,48 @@ static void ev_load(void) {
         uint8_t *d = malloc(len);
         if (!d || fread(d, 1, len, f) != len) { free(d); break; }
         if (psp_io_iso_peek((int64_t)at, disc, 64) != 64 || memcmp(disc, r + 20, 64)) {
-            fprintf(stderr, "npc-models: event model for entry %u: the disc differs, not used\n", entry); free(d); continue;
+            fprintf(stderr, "%s: archive %X/%X: the disc differs, not used\n", tag, pack, entry); free(d); continue;
         }
         g_ev[g_nev].pack = pack; g_ev[g_nev].entry = entry; g_ev[g_nev].at = at; g_ev[g_nev].len = len; g_ev[g_nev].data = d; g_nev++;
-        fprintf(stderr, "npc-models: event model for pack 0x%X entry %u loaded, %u bytes\n", pack, entry, len);
+        got++; bytes += len;
+        if (got <= 4) fprintf(stderr, "%s: archive %X/%X loaded, %u bytes\n", tag, pack, entry, len);
     }
+    fprintf(stderr, "%s: %u of %u archives loaded, %u bytes in all\n", tag, got, n, bytes);
     fclose(f);
 }
+static void ev_load(void) { p2ov_load("npc_models/events.p2ov", "npc-models"); }
+/* Bosses: their archives are entries inside bigger MEDIA.FPB files, found through the same lookup as the NPC pack.
+   An enemies.p2ov record with pack 0xFFFFFFFE names one by its place on the disc ('at') and its length there (in
+   'entry'). The lookup's answer holds that length and the entry's place inside its file: when both match, the read
+   that follows gets the new archive and the answer gets its length. */
+#define PSP2I_MEDIA_AT 0x56F8D000ll   /* MEDIA.FPB in the disc image; a record is only loaded when the disc holds its 64 check bytes there */
+static uint32_t g_fpb_last_place;
+extern int g_enemy_models_detailed;
+static void enemy_p2ov_once(void) { static int tried; if (!tried) { tried = 1; p2ov_load("enemy_models/enemies.p2ov", "enemy-models"); } }
+static void boss_after_lookup(uint32_t out) {
+    uint32_t w[8];
+    for (int j = 0; j < 8; j++) w[j] = psp_read32(out + 4u * (uint32_t)j);
+    if (g_dbg_boss) { static int said; if (said++ < 600) fprintf(stderr, "boss-watch: answer at %08X: %X %X %X %X %X %X %X %X (file place %X)\n", out, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], g_fpb_last_place); }
+    if (!g_enemy_models_detailed) return;
+    enemy_p2ov_once();
+    for (int i = 0; i < g_nev; i++) {
+        if (g_ev[i].pack != 0xFFFFFFFEu) continue;
+        const int64_t media = (int64_t)g_ev[i].at - PSP2I_MEDIA_AT, rel = media - (int64_t)g_fpb_last_place;
+        int js = -1, jp = -1;
+        for (int j = 0; j < 8; j++) {
+            if (w[j] == g_ev[i].entry && js < 0) js = j;
+            else if (jp < 0 && ((int64_t)w[j] == rel || (int64_t)w[j] == media || (int64_t)w[j] * 0x40 == rel || (int64_t)w[j] * 0x800 == media || (int64_t)w[j] == (int64_t)g_ev[i].at)) jp = j;
+        }
+        if (js < 0 || jp < 0) continue;
+        if (!g_ev[i].installed) { psp_io_set_read_overlay((int64_t)g_ev[i].at, g_ev[i].data, g_ev[i].len); g_ev[i].installed = 1; }
+        psp_io_arm_read_overlay((int64_t)g_ev[i].at);
+        psp_write32(out + 4u * (uint32_t)js, g_ev[i].len);
+        static int logged; if (logged++ < 32) fprintf(stderr, "enemy-models: boss archive at %llX -> the detailed one (%u bytes, was %u; answer words %d and %d)\n", (long long)g_ev[i].at, g_ev[i].len, g_ev[i].entry, js, jp);
+        return;
+    }
+}
 void npc_models_after_lookup(uint32_t out, int ok) {
+    if (ok && (g_enemy_models_detailed || g_dbg_boss)) boss_after_lookup(out);
     if (!g_npc_models_detailed || !ok || g_npc_pack != 0x30u) return;
     static int tried;
     if (!tried) { tried = 1; ev_load(); }
@@ -332,6 +461,33 @@ void npc_models_after_lookup(uint32_t out, int ok) {
         psp_io_arm_read_overlay((int64_t)g_ev[i].at);
         psp_write32(out + 8, g_ev[i].len);
         static int logged; if (logged++ < 32) fprintf(stderr, "npc-models: entry %u -> its event model (%u bytes)\n", g_npc_entry, g_ev[i].len);
+        return;
+    }
+}
+
+/* Enemy models, Detailed: PSU's meshes, converted to this game's format, in place of the cut-down ones.
+   An enemy's archive is one file in MEDIA.FPB, found by name hash in the table at the head of file.fpb (in memory at
+   0x08EA1710: 8192 buckets, then 8-byte rows of hash and offset). The game's 08B8B0A4 turns a row number into the
+   file's place and takes its size from the next row, so a bigger archive needs the size given here.
+   <base>/enemy_models/enemies.p2ov holds the archives (pack 0xFFFFFFFF, entry = the name's hash). */
+int g_enemy_models_detailed;
+static uint32_t g_fpb_idx, g_fpb_out;
+void fpb_lookup_begin(uint32_t idx, uint32_t out) { g_fpb_idx = idx & 0x1FFFu; g_fpb_out = out; }
+void fpb_lookup_end(uint32_t place) {
+    if (place) g_fpb_last_place = place;
+    if (g_dbg_boss) { static int said; if (said++ < 600) fprintf(stderr, "boss-watch: file row %u hash %08X place %X size-out %08X (from %08X)\n", g_fpb_idx, psp_read32(0x08EA5710u + 8u * g_fpb_idx), place, g_fpb_out, psp_cpu.r[31]); }
+    if (!g_enemy_models_detailed || !place) return;   /* out is 0 when the game only wants the place, as it does to open the file */
+    static int tried, first;
+    if (!tried) { tried = 1; enemy_p2ov_once(); }
+    (void)first;
+    const uint32_t hash = psp_read32(0x08EA5710u + 8u * g_fpb_idx), row = psp_read32(0x08EA5714u + 8u * g_fpb_idx);
+    if (!(row & 0x80000000u)) return;   /* not a MEDIA.FPB file */
+    for (int i = 0; i < g_nev; i++) {
+        if (g_ev[i].pack != 0xFFFFFFFFu || g_ev[i].entry != hash) continue;
+        if (!g_ev[i].installed) { psp_io_set_read_overlay((int64_t)g_ev[i].at, g_ev[i].data, g_ev[i].len); g_ev[i].installed = 1; }
+        psp_io_arm_read_overlay((int64_t)g_ev[i].at);
+        if (g_fpb_out) psp_write32(g_fpb_out, g_ev[i].len);
+        static int logged; if (logged++ < 32) fprintf(stderr, "enemy-models: file %08X at %X -> the detailed archive (%u bytes)%s\n", hash, place, g_ev[i].len, g_fpb_out ? ", size given" : "");
         return;
     }
 }

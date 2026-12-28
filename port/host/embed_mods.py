@@ -5,7 +5,10 @@ import os
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 # folder in mods/  ->  folder name on the device (kept as the names players already have)
 MODS = [("Additional-PA-for-melee-and-range", "Additional PA for melee and range"),
-        ("Boost-Photon-Colors", "Boost-Photon-Colors")]
+        ("Boost-Photon-Colors", "Boost-Photon-Colors"),
+        ("Developer-Test-Missions", "Developer-Test-Missions"),
+        ("Unlock-Open-Missions", "Unlock-Open-Missions"),
+        ("Unlock-Story-Missions", "Unlock-Story-Missions")]
 def cstr(b):
     out = '"'
     for c in b:

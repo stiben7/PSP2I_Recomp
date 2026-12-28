@@ -19,6 +19,8 @@ add_executable(psp2i
     host/gl_load.c
     host/gl_ge.c
     host/texpack.c
+    host/texfetch.c
+    host/hitch.c
     host/gl_wgl.c
     host/input_sdl.c
     host/audio_sdl.c

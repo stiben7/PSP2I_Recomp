@@ -45,6 +45,17 @@ static volatile int g_sh_mode;          /* 0 off, 1 low, 2 medium, 3 high */
 static volatile int g_sh_char;         /* character lighting: 1 soft, 2 full with shadows on themselves */
 static volatile int g_sh_obj, g_sh_con, g_sh_ao;   /* object shadows, contact shadows, ambient occlusion (0 to 2) */
 #define SH_ON (g_sh_mode || g_sh_ao)
+static int g_pl_n;   /* photon lights noted in this picture */
+static void pl_next(void);
+static void rf_next(void);
+/* What each pass costs: one picture in about a hundred, every pass is followed by a wait until the GPU has finished
+   it, and the time is added up for the report. The waits cost time themselves, so only a few pictures take them.
+   0 the scene's own drawing still pending, 1 shadow maps, 2 depth copy and marks, 3 ambient occlusion and contact
+   shadows, 4 the darkening pass, 5 pending before the lights, 6 room lights, 7 glow */
+static uint64_t g_tm_ns[8], g_tm_n[8], g_tm_t0, g_tm_calls[2];
+static int g_tm_live;
+static void tm_end(int k) { if (!g_tm_live) return; glFinish(); const uint64_t n = tm_now(); g_tm_ns[k] += n - g_tm_t0; g_tm_n[k]++; g_tm_t0 = n; }
+static void tm_begin(int which, int k) { g_tm_live = ++g_tm_calls[which] % 97u == 50u; if (g_tm_live) { g_tm_t0 = tm_now(); tm_end(k); } }
 static GLuint g_sh_raw, g_ao_prog, g_ab_prog, g_ao_tex[2], g_ao_fbo[2];
 static uint32_t g_ao_w, g_ao_h, g_sh_posed;
 static GLint u_ao_p, u_ao_v, u_ao_a, u_ao_c, u_ao_l, u_ao_g, u_ab_d;
@@ -62,6 +73,7 @@ static rt_entry *g_sh_t;
 static sh_vote g_shv[SH_VOTES];
 static int g_shv_n;
 static GLuint g_sh_cprog, g_sh_tex, g_sh_fbo, g_shm_tex, g_shm_dep, g_shm_fbo;
+static GLint u_shc_lm;
 static uint32_t g_shm_w, g_shm_h;
 static GLint u_shc_sm, u_shc_k;
 static uint64_t n_sh_frames, n_sh_casts, n_sh_hidden, n_sh_far, n_sh_late, n_sh_over;
@@ -77,6 +89,44 @@ static volatile int g_refl;            /* reflections: 0 off, 1 low, 2 medium, 3
 void gl_ge_set_reflections(int mode) { g_refl = mode < 0 || mode > 3 ? 0 : mode; }
 static volatile int g_sh_src;          /* where the shadow light comes from: 0 one fixed heading of the map, 1 the game's own light */
 void gl_ge_set_shadow_light(int src) { g_sh_src = src == 1; }
+/* tuning (set_now debug_water=level,fade / off): ground below this height (along the map's up, from its origin) is under water */
+static volatile int g_sh_wet; static float g_sh_wlevel, g_sh_wfade = 4.0f;
+/* A shadow stops at the first piece of the map between its caster and the place it would fall on: without this the
+   shadow of somebody on a platform or a bench shows on it and once more on the floor below, because the map itself
+   casts nothing. Looked for on the screen: from the shaded place towards the light, over "length" (a body is about
+   13 high), a piece of the map that hides the path by less than "thick" is in the way. 0 length: off. */
+static volatile float g_sh_blk_len = 0.0f /* off: its edge comes out stepped, and it does not do what the user asked for */, g_sh_blk_thick = 2.0f;
+void gl_ge_debug_block(const char *v) {
+    float a = 18.0f, b = 2.0f; sscanf(v, "%f,%f", &a, &b);
+    g_sh_blk_len = a < 0.0f ? 0.0f : a > 80.0f ? 80.0f : a; g_sh_blk_thick = b < 0.2f ? 0.2f : b > 20.0f ? 20.0f : b;
+    fprintf(stderr, "gl: shadows stop at the map: path %.1f long, hidden by less than %.1f\n", g_sh_blk_len, g_sh_blk_thick);
+}
+void gl_ge_debug_water(const char *v) {
+    float a = 0, b = 4; const int n = sscanf(v, "%f,%f", &a, &b);
+    if (n < 1) { g_sh_wet = 0; fprintf(stderr, "gl: water level: off\n"); return; }
+    g_sh_wlevel = a; g_sh_wfade = b < 0.01f ? 0.01f : b; g_sh_wet++; if (!g_sh_wet) g_sh_wet = 1;
+    fprintf(stderr, "gl: water level: %.2f, light gone %.2f below it\n", g_sh_wlevel, g_sh_wfade);
+}
+/* tuning (set_now debug_tint=N or N,wr,wg,wb,cr,cg,cb): sunlit places lean to the first tone, shade to the second; N percent, 0 off */
+static volatile int g_sh_tint; static float g_sh_tw[3] = { 1.10f, 1.02f, 0.86f }, g_sh_tc[3] = { 0.82f, 0.95f, 1.16f };
+void gl_ge_debug_tint(const char *v) {
+    float a[7]; const int n = sscanf(v, "%f,%f,%f,%f,%f,%f,%f", a, a + 1, a + 2, a + 3, a + 4, a + 5, a + 6);
+    if (n < 1) return;
+    if (n == 7) { memcpy(g_sh_tw, a + 1, 12); memcpy(g_sh_tc, a + 4, 12); }
+    g_sh_tint = a[0] < 0 ? 0 : a[0] > 100 ? 100 : (int)a[0];
+    fprintf(stderr, "gl: sun tint: %d%% (sunlit %.2f %.2f %.2f, shade %.2f %.2f %.2f)\n", g_sh_tint, g_sh_tw[0], g_sh_tw[1], g_sh_tw[2], g_sh_tc[0], g_sh_tc[1], g_sh_tc[2]);
+}
+/* tuning (set_now debug_sunlit=N): sides turned to the sun brighter by up to N percent; 0 off */
+static volatile int g_sh_lit;
+void gl_ge_debug_sunlit(int pct) { g_sh_lit = pct < 0 ? 0 : pct > 100 ? 100 : pct; fprintf(stderr, "gl: sunlit sides: up to %d%% brighter\n", g_sh_lit); }
+/* tuning (set_now debug_sun=heading,up in degrees; debug_sun=off): the sun on the map's own axes, heading 0 = +x, 90 = +z */
+static volatile int g_sh_sunset; static float g_sh_sundir[3];
+void gl_ge_debug_sun(int on, float heading_deg, float up_deg) {
+    const float h = heading_deg * 0.01745329f, e = (up_deg < 12.0f ? 12.0f : up_deg > 89.0f ? 89.0f : up_deg) * 0.01745329f;
+    g_sh_sundir[0] = cosf(e) * cosf(h); g_sh_sundir[1] = sinf(e); g_sh_sundir[2] = cosf(e) * sinf(h);
+    g_sh_sunset = on;
+    fprintf(stderr, "gl: sun: %s (heading %.0f, %.0f above the horizon; map axes %.2f %.2f %.2f)\n", on ? "set by debug_sun" : "the fixed light", heading_deg, up_deg, g_sh_sundir[0], g_sh_sundir[1], g_sh_sundir[2]);
+}
 void gl_ge_set_shadow_extras(int objects, int contact, int ao) {
     g_sh_obj = objects != 0; g_sh_con = contact != 0; g_sh_ao = ao < 0 || ao > 2 ? 0 : ao;
 }
@@ -199,19 +249,30 @@ GLSL_HEADER
 
 static const char *SHC_VS =
 GLSL_HEADER
-"uniform vec4 SM[4]; in vec4 a_p; in vec2 a_uv; out vec2 v_uv;\n"
+"uniform vec4 SM[4]; uniform vec4 LM[3]; in vec4 a_p; in vec2 a_uv; out vec2 v_uv; out vec2 v_w;\n"
 "void main() {\n"
 "  vec4 e = vec4(a_p.xyz, 1.0);\n"
 "  gl_Position = vec4(dot(SM[0], e), dot(SM[1], e), dot(SM[2], e), dot(SM[3], e));\n"
 "  v_uv = a_uv;\n"
+/* where on the map (its own axes, so the patches stay put when the camera moves); height leans in, so upright sheets break up too */
+"  float h = dot(LM[1], e);\n"
+"  v_w = vec2(dot(LM[0], e) + 0.37 * h, dot(LM[2], e) + 0.61 * h);\n"
 "}\n";
 
 static const char *SHC_FS =
 GLSL_HEADER
 "uniform sampler2D T; uniform vec4 K;\n"
-"in vec2 v_uv; out vec4 o_c;\n"
+"in vec2 v_uv; in vec2 v_w; out vec4 o_c;\n"
+/* K.z > 0: a leaf card (a flat sheet with leaves painted on it). Its whole outline would fall on the ground as a slab with
+   straight sides; real foliage lets light through in patches. Two sizes of smooth noise, fixed to the card, open about half of it. */
+"float lh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+"float ln(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
+"  return mix(mix(lh(i), lh(i + vec2(1.0, 0.0)), f.x), mix(lh(i + vec2(0.0, 1.0)), lh(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
 "void main() {\n"
 "  if (K.x > 0.0 && texture(T, v_uv).a < K.x) discard;\n"
+"  if (K.z > 0.0 && (ln(v_w * K.z) * 0.62 + ln(v_w * K.z * 2.7 + 5.3) * 0.38 < K.w\n"
+/* and a third of what is left, in specks finer than the map's filter: thinner shade, as light leaks between leaves */
+"      || lh(floor(v_w * 0.8)) < 0.34)) discard;\n"
 "  o_c = vec4(K.y);\n"
 "}\n";
 
@@ -220,7 +281,7 @@ GLSL_HEADER
 static const char *SHR_FS =
 "#ifdef GL_ES\nprecision highp sampler2DShadow;\n#endif\n"
 "uniform sampler2D D; uniform sampler2D M; uniform sampler2D O; uniform sampler2DShadow Z; uniform sampler2D Y; uniform sampler2D N; uniform vec4 NS;\n"
-"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3]; uniform vec4 SL; uniform vec4 SU; uniform sampler2D CT; uniform vec4 CA; uniform vec4 CB; uniform vec4 CC;\n"
+"uniform vec4 SM[4]; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 K; uniform vec4 F; uniform vec4 G; uniform vec4 W[4]; uniform vec4 Q; uniform vec4 R[3]; uniform vec4 SL; uniform vec4 SU; uniform vec4 TW; uniform vec4 TC; uniform vec4 WL; uniform vec4 BK; uniform vec4 DC[12]; uniform vec4 LV; uniform vec4 UPV; uniform sampler2D CT; uniform vec4 CA; uniform vec4 CB; uniform vec4 CC;\n"
 "out vec4 o_c;\n"
 SH_EYE_GLSL
 /* How much of the light is blocked in one part of the map (left: which of the three): the average of 3 x 3 or 5 x 5 filtered reads
@@ -332,29 +393,64 @@ SH_EYE_GLSL
 "  vec2 c = (gl_FragCoord.xy / F.z - V[1].xy) / V[0].xy;\n"
 "  vec4 e = vec4((c.x * w - P[0].z * ez - P[0].w) / P[0].x, (c.y * w - P[1].z * ez - P[1].w) / P[1].y, ez, 1.0);\n"
 "  float dark = 0.0, open = 1.0;\n"
+/* which way the surface faces, from the depths around the pixel: once, for the shadows and for the sun shading */
+"  vec3 nrm = vec3(0.0, 0.0, 1.0);\n"
+"\n#if LEVEL > 0\n"
+"  if (!body) {\n"
+"\n#else\n"
+"  if (!body && (SL.w > 0.0 || SU.w > 0.0 || TW.w > 0.0)) {\n"
+"\n#endif\n"
+"    float dl = texelFetch(D, max(at - ivec2(1, 0), ivec2(0)), 0).r, dr = texelFetch(D, at + ivec2(1, 0), 0).r, du = texelFetch(D, max(at - ivec2(0, 1), ivec2(0)), 0).r, dd = texelFetch(D, at + ivec2(0, 1), 0).r;\n"
+"    vec2 px = gl_FragCoord.xy;\n"
+"    vec3 hx = abs(dr - d) < abs(d - dl) ? eye_at(px + vec2(1, 0), dr, F.z) - e.xyz : e.xyz - eye_at(px - vec2(1, 0), dl, F.z);\n"
+"    vec3 hy = abs(dd - d) < abs(d - du) ? eye_at(px + vec2(0, 1), dd, F.z) - e.xyz : e.xyz - eye_at(px - vec2(0, 1), du, F.z);\n"
+"    vec3 n = cross(hx, hy); if (dot(n, e.xyz) > 0.0) n = -n;\n"
+"    nrm = normalize(n + vec3(1e-9));\n"
+"  }\n"
 "\n#if LEVEL > 0\n"
 "  vec3 s = vec3(dot(SM[0], e), dot(SM[1], e), dot(SM[2], e));\n"
 "  float edge = max(max(abs(s.x), abs(s.y)), abs(s.z)), wide = body || thing ? 0.0 : smoothstep(0.85, 0.98, edge);\n"
+/* a side the light only brushes shows less of a shadow, one turned away from it none.
+   Worked out first: where it is none (a ceiling under a light from above, half of every wall) the many reads of the
+   shadow maps below are skipped, the result being nothing either way. */
+"  float facing = body ? 1.0 : smoothstep(0.02, 0.6, -dot(nrm, normalize(SM[2].xyz)));\n"
 /* scenery that casts takes the characters' shadows, on the sides the light reaches */
 "  float part = thing ? 1.0 - smoothstep(0.80, 0.95, edge) : 1.0 - wide;\n"
-"  if (!body && part > 0.0) dark = soft_map(s, thing ? 2.0 : 0.0, thing ? R[2] : R[0]) * part;\n"
+"  if (!body && part > 0.0 && facing > 0.0) dark = soft_map(s, thing ? 2.0 : 0.0, thing ? R[2] : R[0]) * part;\n"
+/* below the level of whoever stands nearest (DC: where they stand, LV: fade from, gone at, how many, reach): no shadow */
+"  if (dark > 0.01 && !body && LV.z > 0.0) {\n"
+"    vec3 tl = -normalize(SM[2].xyz); float ul = max(dot(UPV.xyz, tl), 0.2), nr = 1e9, nh = 0.0;\n"
+"    for (int i = 0; i < int(LV.z); i++) {\n"
+"      float dh = dot(UPV.xyz, DC[i].xyz - e.xyz), r = length(e.xyz + tl * (dh / ul) - DC[i].xyz);\n"
+"      if (r < nr) { nr = r; nh = dh; }\n"
+"    }\n"
+"    dark *= 1.0 - smoothstep(LV.x, LV.y, nh) * (1.0 - smoothstep(0.7 * LV.w, LV.w, nr));\n"
+"  }\n"
 "\n#if BODY\n"
 "  if (body && edge < 0.95) dark = body_map(s, R[0]) * Q.w * (1.0 - smoothstep(0.80, 0.95, edge));\n"
 "\n#endif\n"
-"  if (wide > 0.0) {\n"
+"  if (wide > 0.0 && facing > 0.0) {\n"
 "    s = vec3(dot(W[0], e), dot(W[1], e), dot(W[2], e));\n"
 "    edge = max(max(abs(s.x), abs(s.y)), abs(s.z));\n"
 "    if (edge < 1.0) dark += half_map(s, 1.0, R[1]) * wide * (1.0 - smoothstep(0.85, 0.98, edge));\n"
 "  }\n"
-/* a side the light only brushes shows less of a shadow, one turned away from it none */
-"  if (dark > 0.0 && !body) {\n"
-"      float dl = texelFetch(D, max(at - ivec2(1, 0), ivec2(0)), 0).r, dr = texelFetch(D, at + ivec2(1, 0), 0).r, du = texelFetch(D, max(at - ivec2(0, 1), ivec2(0)), 0).r, dd = texelFetch(D, at + ivec2(0, 1), 0).r;\n"
-"      vec2 px = gl_FragCoord.xy;\n"
-"      vec3 hx = abs(dr - d) < abs(d - dl) ? eye_at(px + vec2(1, 0), dr, F.z) - e.xyz : e.xyz - eye_at(px - vec2(1, 0), dl, F.z);\n"
-"      vec3 hy = abs(dd - d) < abs(d - du) ? eye_at(px + vec2(0, 1), dd, F.z) - e.xyz : e.xyz - eye_at(px - vec2(0, 1), du, F.z);\n"
-"      vec3 n = cross(hx, hy); if (dot(n, e.xyz) > 0.0) n = -n;\n"
-"      dark *= smoothstep(0.02, 0.6, -dot(normalize(n + vec3(1e-9)), normalize(SM[2].xyz)));\n"
+"  dark *= facing;\n"
+/* the map between this place and what shades it: the shadow does not reach here (BK: length, thickness, steps, start) */
+"  if (dark > 0.01 && !body && BK.x > 0.0) {\n"
+"    vec3 dir = -normalize(SM[2].xyz);\n"
+"    float st = BK.x / BK.z, hit = 0.0;\n"
+"    for (float i = 0.0; i < BK.z; i += 1.0) {\n"
+"      vec3 p = e.xyz + dir * (BK.w + st * (i + 0.5));\n"
+"      float pw = P[3].z * p.z + P[3].w; if (pw <= 0.0) break;\n"
+"      ivec2 q = ivec2((vec2(P[0].x * p.x + P[0].z * p.z + P[0].w, P[1].y * p.y + P[1].z * p.z + P[1].w) / pw * V[0].xy + V[1].xy) * F.z);\n"
+"      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, textureSize(D, 0)))) break;\n"
+"      float dq = texelFetch(D, q, 0).r; if (dq <= 0.0) continue;\n"
+"      float behind = pw - (P[3].z * eye_z(dq) + P[3].w);\n"
+"      float lo = 0.1 * BK.y + 0.0015 * pw;\n"      /* how far inside the map the path runs: a little counts a little, so the edge is smooth */
+"      if (behind > lo && behind < BK.y && texelFetch(M, q, 0).r < 0.25) { hit = max(hit, smoothstep(lo, 3.0 * lo, behind) * (1.0 - smoothstep(0.6 * BK.y, BK.y, behind))); if (hit > 0.98) break; }\n"
 "    }\n"
+"    dark *= 1.0 - hit;\n"
+"  }\n"
 "  dark *= 1.0 - smoothstep(F.x, F.y, w);\n"
 "\n#endif\n#if SHADE\n"
 "  {\n"
@@ -378,27 +474,37 @@ SH_EYE_GLSL
 "  dark *= K.x;\n"
 /* sun shading (SL: to the light, how strong; SU: up): the map's sides that face away from the light are darker, flat
    ground keeps its brightness. The way a surface faces comes from the depths around the pixel. Not on figures. */
-"  float sun = 1.0;\n"
-"  if (SL.w > 0.0 && !body) {\n"
-"    float dl = texelFetch(D, max(at - ivec2(1, 0), ivec2(0)), 0).r, dr = texelFetch(D, at + ivec2(1, 0), 0).r, du = texelFetch(D, max(at - ivec2(0, 1), ivec2(0)), 0).r, dd = texelFetch(D, at + ivec2(0, 1), 0).r;\n"
-"    vec2 px = gl_FragCoord.xy;\n"
-"    vec3 hx = abs(dr - d) < abs(d - dl) ? eye_at(px + vec2(1, 0), dr, F.z) - e.xyz : e.xyz - eye_at(px - vec2(1, 0), dl, F.z);\n"
-"    vec3 hy = abs(dd - d) < abs(d - du) ? eye_at(px + vec2(0, 1), dd, F.z) - e.xyz : e.xyz - eye_at(px - vec2(0, 1), du, F.z);\n"
-"    vec3 n = cross(hx, hy); if (dot(n, e.xyz) > 0.0) n = -n;\n"
-"    n = normalize(n + vec3(1e-9));\n"
+"  float sun = 1.0, lift = 0.0, face = 1.0, near_ = 1.0 - smoothstep(F.x, F.y, w);\n"
+"  if ((SL.w > 0.0 || SU.w > 0.0 || TW.w > 0.0) && !body) {\n"
+"    vec3 n = nrm;\n"
 "    float flat_ = 1.0 - SL.w * (1.0 - smoothstep(-0.45, 0.95, dot(SU.xyz, SL.xyz)));\n"
 "    float here = 1.0 - SL.w * (1.0 - smoothstep(-0.45, 0.95, dot(n, SL.xyz)));\n"
 "    sun = mix(1.0, min(here / flat_, 1.0), 1.0 - smoothstep(F.x, F.y, w));\n"
+"    face = smoothstep(-0.15, 0.45, dot(n, SL.xyz));\n"
+/* sunlit sides (SU.w: how much): walls and slopes turned to the light are brighter; flat ground stays as it is */
+"    lift = SU.w * (1.0 - smoothstep(0.55, 0.92, dot(n, SU.xyz))) * smoothstep(-0.05, 0.75, dot(n, SL.xyz)) * (1.0 - smoothstep(F.x, F.y, w));\n"
 "  }\n"
 /* cloud shadows (CA, CB: where the pixel lies on the map's ground, already moved along with the clouds; CC: how dark,
    patches to a unit, where they fade out): soft patches that lie on the map, on ground and figures alike */
 "  float cloud = 0.0;\n"
 "  if (CC.x > 0.0) cloud = texture(CT, vec2(dot(CA.xyz, e.xyz) + CA.w, dot(CB.xyz, e.xyz) + CB.w) * CC.y).r * CC.x * (1.0 - smoothstep(CC.z, CC.w, w));\n"
-"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); sun = mix(1.0, sun, fog); cloud *= fog; }\n"
+"  if (G.z > 0.0) { float fog = clamp((ez + G.x) * G.y, 0.0, 1.0); dark *= fog; open = mix(1.0, open, fog); sun = mix(1.0, sun, fog); cloud *= fog; lift *= fog; }\n"
 /* a side turned from the light is dark already: a shadow on it adds little */
 "  float left = min(1.0 - dark, sun) * open * (1.0 - cloud);\n"
-"  if (left >= 0.998) discard;\n"
-"  o_c = vec4(vec3(left), 1.0);\n"
+"  lift *= (1.0 - dark) * (1.0 - cloud);\n"
+/* sunlight and shade have colours (TW: the sunlit tone, how much; TC: the tone in shade): where the sun reaches, what is
+   there leans to the sun's tone, where it does not, to the sky's. Less on figures; none far off or in fog. */
+/* under water (WL: the water's level as a plane, TC.w: how far below it the last of the light is gone): the bed is seen
+   through the water, and neither sunlit sides nor tones belong on it */
+"  float dry = smoothstep(-TC.w, 0.0, dot(WL.xyz, e.xyz) + WL.w);\n"
+"  lift *= dry;\n"
+"  float tw = TW.w * near_ * dry * (body ? 0.4 : 1.0);\n"
+"  if (G.z > 0.0) tw *= clamp((ez + G.x) * G.y, 0.0, 1.0);\n"
+"  if (left >= 0.998 && lift <= 0.002 && tw <= 0.002) discard;\n"
+"  float lit = (1.0 - dark) * (1.0 - cloud) * face;\n"
+"  vec3 f = left * mix(vec3(1.0), mix(TC.rgb, TW.rgb, lit), tw) + lift;\n"
+"  float over = clamp(max(f.r, max(f.g, f.b)) - 1.0, 0.0, 1.0);\n"
+"  o_c = vec4(clamp(f - over, 0.0, 1.0), over);\n"
 "}\n";
 
 static int sh_programs(void);
@@ -406,7 +512,10 @@ static void ob_frame(void);
 static void cap_frame(void);
 static void sh_light_heading(void);
 static int g_sh_wait, g_sh_eager, g_sh_top;   /* top: something flat was drawn after the last pass */
+static int g_sa_newarea;   /* a new area was entered and no sky has been seen in it yet */
+static int g_sky_n; static uint32_t g_sky_h[8];   /* the pictures on this frame's sky shells */
 static void sh_frame(void) {
+    g_sky_n = 0;
     /* nothing drawn on top of this picture (no status display): there the passes cannot wait */
     if (g_sh_wait) { g_sh_wait = 0; if (g_sh_n > g_sh_n0) g_sh_eager = 60; }
     else if (g_sh_eager > 0) g_sh_eager = g_sh_top ? g_sh_eager - 1 : 60;
@@ -416,8 +525,10 @@ static void sh_frame(void) {
        Counting it as one made every object look missing every other frame, and their shadows went away. */
     static uint64_t ob_last = ~0ull;
     const uint64_t fno = frame_no();
-    if (g_sh_mode && g_sh_obj && fno != ob_last) { ob_last = fno; ob_frame(); }
+    if (g_sh_mode && fno != ob_last) { ob_last = fno; ob_frame(); }
     cap_frame();
+    pl_next();
+    rf_next();
     g_sh_n = 0; g_sh_done = 0; g_sh_full = 0; g_sh_nv = g_sh_ni = g_sh_nia = 0; g_sh_nseg = 0; g_sh_n0 = g_sh_nseg0 = 0; g_sh_nrun = g_sh_nrun0 = 0; g_sh_t = NULL; g_shv_n = 0; g_sh_posed = 0;
     /* compile when the setting is switched on, not when the first character comes into view */
     if (SH_ON && !g_ip && g_sh_ok < 0 && g_tlp.prog) {
@@ -538,7 +649,7 @@ static float g_ar_L[3], g_ar_r2, g_ar_ax[3][3];
 static int g_ar_ok, g_ar_axok, g_ar_ls_ok;
 static float g_ar_Ls[3];   /* the heading in use, map axes: eased here, on the map, so turning the camera cannot drag it */
 static uint64_t g_ar_n, g_ar_solved;
-static void sh_area_reset(void) { memset(g_ar, 0, sizeof g_ar); g_ar_ok = 0; g_ar_n = 0; g_ar_solved = 0; g_sh_gs_ok = 0; g_ar_ls_ok = 0; }
+static void sh_area_reset(void) { g_sa_newarea = 1; memset(g_ar, 0, sizeof g_ar); g_ar_ok = 0; g_ar_n = 0; g_ar_solved = 0; g_sh_gs_ok = 0; g_ar_ls_ok = 0; }
 static void sh_game_light(const float *u, int bits) {
     float best = 0.0f; g_sh_gok = 0;
     for (int l = 0; l < 4; l++) {
@@ -554,9 +665,10 @@ static void sh_game_light(const float *u, int bits) {
 /* The light to cast shadows with. Fixed: high, leaning to one heading of the map. Game: the game's light, kept
    at least about 35 degrees above the ground (a low or under-floor light would give endless or no shadows). */
 static void sh_pick_light(const float *up, const float *ax, const float *az, float *L) {
-    for (int k = 0; k < 3; k++) L[k] = up[k] + 0.45f * ax[k] + 0.35f * az[k];
+    if (g_sh_sunset) for (int k = 0; k < 3; k++) L[k] = g_sh_sundir[0] * ax[k] + g_sh_sundir[1] * up[k] + g_sh_sundir[2] * az[k];
+    else for (int k = 0; k < 3; k++) L[k] = up[k] + 0.45f * ax[k] + 0.35f * az[k];
     sh_norm(L);
-    if (!g_sh_src) { g_sh_gs_ok = 0; return; }
+    if (!g_sh_src || g_sh_sunset) { g_sh_gs_ok = 0; return; }   /* a light set for the area in the file decides */
     memcpy(g_ar_ax[0], ax, 12); memcpy(g_ar_ax[1], up, 12); memcpy(g_ar_ax[2], az, 12); g_ar_axok = 1;
     if (g_ar_ok) {
         float A[3], h[3], G[3];
@@ -577,6 +689,17 @@ static void sh_pick_light(const float *up, const float *ax, const float *az, flo
     if (g_sh_gs_ok) memcpy(L, g_sh_gs, 12);
 }
 /* floor heights under the round decals, measured along the map's up from the camera: this frame, the one before */
+/* Where each character stands or sits: the middle of the round shadow the game itself would draw there. A character's
+   shadow is kept on that level and above; on a floor further down (below a bench, a platform, a ledge) it is dropped,
+   as the game's own round shadow never shows there either. raw: this frame's, in eye space; map: last frame's, on the map */
+static float g_dc_raw[16][3], g_dc_map[16][3], g_dc_ax[4][3];
+static int g_dc_nraw, g_dc_n, g_dc_axok;
+static volatile float g_sh_lv_lo = 2.5f, g_sh_lv_hi = 4.0f;   /* how far below: starts to fade, is gone (a seat is about 5 above its floor) */
+void gl_ge_debug_level(const char *v) {
+    float a = 2.5f, b = 4.0f; sscanf(v, "%f,%f", &a, &b);
+    g_sh_lv_lo = a < 0.0f ? 0.0f : a; g_sh_lv_hi = b < a + 0.1f ? a + 0.1f : b;
+    fprintf(stderr, "gl: shadows keep to their level: fade from %.1f below, gone at %.1f%s\n", g_sh_lv_lo, g_sh_lv_hi, a <= 0.0f ? " (off)" : "");
+}
 static float g_gr[2][16];
 static int   g_gr_n[2];
 
@@ -843,6 +966,13 @@ static uint32_t ob_model(const float ax[3][3], const float *t, float sc, const s
 /* a frame ended: 1 if the objects changed */
 static void ob_frame(void) {
     if (g_gr_n[0]) { memcpy(g_gr[1], g_gr[0], sizeof g_gr[0]); g_gr_n[1] = g_gr_n[0]; g_gr_n[0] = 0; }
+    g_dc_n = 0;
+    if (g_dc_axok) for (int i = 0; i < g_dc_nraw; i++) {
+        const float d[3] = { g_dc_raw[i][0] - g_dc_ax[3][0], g_dc_raw[i][1] - g_dc_ax[3][1], g_dc_raw[i][2] - g_dc_ax[3][2] };
+        for (int k = 0; k < 3; k++) g_dc_map[g_dc_n][k] = sh_dot(g_dc_ax[k], d);
+        g_dc_n++;
+    }
+    g_dc_nraw = 0;
     /* everything is new: another area. Its objects must not mix with the last one's. Not again at once: a
        second small scene in the same picture (the status panel is one) would start it over for ever. */
     if ((g_ob_new >= 5 && !g_ob_known && g_ob_at && g_ob_frame - g_ob_wiped > 40u) || g_ob_n > OB_SIZE / 4 * 3 - 64) ob_reset();
@@ -951,6 +1081,7 @@ static void ob_absent(void) {
 }
 
 /* Scenery: cut-out plants and trees as they are, everything else by the object it belongs to. */
+static uint64_t n_sh_marker;   /* pieces of overhead bubbles and icons left out */
 static void sh_note_object(const GLint *li, const psp_gpu_state *st) {
     if (B.self || !B.stride || B.vend <= B.base || !B.nidx) return;
     if (st->blend && (st->bsrc != 2 || st->bdst != 3 || st->beq != 0)) return;   /* light, water, glass */
@@ -973,7 +1104,27 @@ static void sh_note_object(const GLint *li, const psp_gpu_state *st) {
     /* placed at the camera itself: the menu's panels and lists, drawn as a flat scene on top. Nothing in the
        room can be there; taken for scenery, its rows cast stripes onto the floor. */
     if (fabsf(t[2]) < 0.01f) { n_sh_menu++; return; }
+    /* the speech bubble and the icon that float over a person's head: signs, not things in the room. They spin and
+       grow, so as casters they are new objects every few frames, and their shade lands on the floor. Known by the
+       shape of the mesh (spread and reach of its corners over its scale, the same at any spin and size); the small
+       piece drawn with one (the dots) has the same placement. */
+    {
+        static float last[12]; static uint64_t last_at;
+        int mark = last_at == frame_no() && !memcmp(last, m, sizeof last);
+        if (!mark && st->blend && st->zwrite && ((nv == 81 && ni == 237) || (nv == 93 && ni == 273)) && fabsf(sc[0] - sc[1]) < 0.01f * sc[1] && fabsf(sc[2] - sc[1]) < 0.01f * sc[1]) {
+            static float e[93][6];
+            float c[3] = { 0, 0, 0 }, sum = 0.0f, far = 0.0f;
+            for (uint32_t k = 0; k < nv; k++) { memset(e[k], 0, sizeof e[k]); sh_pose(g_tlb_v + B.base + k * B.stride, li, m, e[k]); for (int j = 0; j < 3; j++) c[j] += e[k][j] / (float)nv; }
+            for (uint32_t k = 0; k < nv; k++) { const float d[3] = { e[k][0] - c[0], e[k][1] - c[1], e[k][2] - c[2] }; const float q = sh_dot(d, d); sum += q; if (q > far) far = q; }
+            const float spread = sqrtf(sum / (float)nv) / sc[1], reach = sqrtf(far) / sc[1];
+            const float want[2] = { nv == 81 ? 0.3229f : 0.2709f, nv == 81 ? 0.3887f : 0.3282f };
+            mark = fabsf(spread - want[0]) < 0.004f && fabsf(reach - want[1]) < 0.004f;
+            if (mark) { memcpy(last, m, sizeof last); last_at = frame_no(); }
+        }
+        if (mark) { if (!n_sh_marker++) fprintf(stderr, "gl: shadows: a speech bubble or icon over a head, left out of the casters; sides turned from the light skip the shadow maps\n"); return; }
+    }
     if (fabsf(ax[1][0]) <= 0.02f) ob_origin((const float (*)[3])ax, t, sc[1], ni);
+    if (!g_sh_obj) return;   /* object shadows off: only where the map lies is wanted (cloud shadows, water level, levels hang on it) */
     const uint8_t *src = g_tlb_v + B.base;
     const int fp = (li[4 * PSP_TL_I_LAYOUT0 + 2] >> 7) & 3, po = li[4 * PSP_TL_I_LAYOUT2], cs = fp == 3 ? 4 : fp;
     static const int SZ[4] = { 0, 1, 2, 4 };
@@ -1132,7 +1283,8 @@ casts:
 }
 
 /* debug: the whole scene of one frame in a file, to work on the rules above away from the device */
-static FILE *g_cap_f;
+static FILE *g_cap_f, *g_cap_t;   /* the scene, and beside it a text list: each piece's texture and material */
+static int g_cap_i;
 static char g_cap_path[1024];
 static volatile int g_cap_on;
 void gl_ge_capture_scene(const char *path) { if (g_cap_on) return; snprintf(g_cap_path, sizeof g_cap_path, "%s", path); g_cap_on = 1; }
@@ -1144,6 +1296,13 @@ static void cap_note(const GLint *li, const psp_gpu_state *st) {
     const uint32_t h[16] = { 0x43415031u, nv, ni, (uint32_t)li[4 * PSP_TL_I_LAYOUT2 + 1], (uint32_t)st->tex, (uint32_t)st->trgba, (uint32_t)st->atest, (uint32_t)st->afunc,
                              (uint32_t)st->aref, (uint32_t)B.cull, (uint32_t)st->blend, (uint32_t)(st->bsrc | st->bdst << 8 | st->beq << 16), (uint32_t)st->zwrite, (uint32_t)st->ztest, st->tex_addr, B.t == g_sh_t };
     fwrite(h, 4, 16, g_cap_f);
+    if (g_cap_t) {
+        const float *e = B.u + 4 * PSP_TL_U_EMISSIVE, *a = B.u + 4 * PSP_TL_U_AMBIENT, *d = B.u + 4 * PSP_TL_U_DIFFUSE, *g = B.u + 4 * PSP_TL_U_GLOBAL;
+        fprintf(g_cap_t, "%d nv %u tex %d key %016llx addr %08x %ux%u psm %d tfunc %d trgba %d tdbl %d env %06x blend %d %d/%d/%d fix %06x %06x zw %d atest %d/%d/%u mask %06x/%02x layout2 %d em %.2f %.2f %.2f %.2f am %.2f %.2f %.2f %.2f di %.2f %.2f %.2f %.2f gl %.2f %.2f %.2f %.2f\n",
+                g_cap_i, nv, st->tex, (unsigned long long)st->tex_key, st->tex_addr, st->tex_w, st->tex_h, st->tex_psm, st->tfunc, st->trgba, st->tdbl, st->env, st->blend, st->bsrc, st->bdst, st->beq, st->fixa, st->fixb, st->zwrite,
+                st->atest, st->afunc, st->aref, st->mask_rgb, st->mask_a, (int)li[4 * PSP_TL_I_LAYOUT2 + 1], e[0], e[1], e[2], e[3], a[0], a[1], a[2], a[3], d[0], d[1], d[2], d[3], g[0], g[1], g[2], g[3]);
+    }
+    g_cap_i++;
     fwrite(m, 4, 12, g_cap_f);
     fwrite(B.u, 4, 4 * 13, g_cap_f);
     for (uint32_t k = 0; k < nv; k++) {
@@ -1158,14 +1317,14 @@ static void cap_note(const GLint *li, const psp_gpu_state *st) {
 }
 static void cap_frame(void) {
     static uint64_t from;
-    if (g_cap_on == 1) { g_cap_f = fopen(g_cap_path, "wb"); from = frame_no(); g_cap_on = 2; }
-    else if (g_cap_on == 2 && frame_no() > from + 1) { if (g_cap_f) fclose(g_cap_f); g_cap_f = NULL; g_cap_on = 0; fprintf(stderr, "gl: scene saved\n"); }
+    if (g_cap_on == 1) { g_cap_f = fopen(g_cap_path, "wb"); { char tp[600]; snprintf(tp, sizeof tp, "%s.txt", g_cap_path); g_cap_t = fopen(tp, "w"); g_cap_i = 0; } from = frame_no(); g_cap_on = 2; }
+    else if (g_cap_on == 2 && frame_no() > from + 1) { if (g_cap_f) fclose(g_cap_f); g_cap_f = NULL; if (g_cap_t) fclose(g_cap_t); g_cap_t = NULL; g_cap_on = 0; fprintf(stderr, "gl: scene saved\n"); }
 }
 
 /* Called for each batch of 3D draws just sent to the GPU. */
 /* One map piece: add some of its faces to the fit of the area's light. */
 static void sh_note_shade(const GLint *li) {
-    if (!g_sh_src || !g_ar_axok || B.self || !B.stride || B.vend <= B.base || B.nidx < 3) return;
+    if (!g_sh_src || g_sh_sunset || !g_ar_axok || B.self || !B.stride || B.vend <= B.base || B.nidx < 3) return;   /* sunset: the area's light is set in the file, nothing to fit */
     const int vt = li[4 * PSP_TL_I_LAYOUT0 + 2], fp = (vt >> 7) & 3, fc = (vt >> 2) & 7, po = li[4 * PSP_TL_I_LAYOUT2], co = li[4 * PSP_TL_I_LAYOUT1 + 2];
     if (!fp || fc < 4 || co < 0) return;
     const uint32_t nv = (B.vend - B.base) / B.stride, nt = (uint32_t)B.nidx / 3;
@@ -1347,21 +1506,319 @@ static void cl_texture(void) {
     free(f); free(px);
 }
 
+/* The sun of each area. An area out of doors is known by its sky: the game draws it as large shells around the camera,
+   and the picture on a shell is the same wherever one stands in that area (and on every map that shares the sky). The
+   file names one shell picture by its data hash and gives what belongs to it: where the sun stands (heading and height
+   in degrees, on the map's axes), how much brighter the sides turned to it are and how strong the tones (percent), and
+   the water's level with the depth at which the light is gone (0 0: no water). With no sky, or one the file does not
+   know, the fixed light is used and nothing is toned: indoors stays as it was.
+       <hash> <heading> <height> <sunlit> <tint> <water level> <water fade> <name> */
+/* A last word "clouds" after the name: cloud shadows drift over this area's ground (Parum's open fields). Without it
+   an area has none, however its sky turns: a colony under a turning field of stars has no clouds. */
+typedef struct { uint32_t sky; float head, up, wlevel, wfade; int lit, tint, clouds; char name[24]; } sun_area;
+static int g_sa_clouds;   /* the area the player is in has cloud shadows */
+/* "<sky hash> clouds <name>": cloud shadows for an area whose sun is not set in the file yet; its light stays as fitted */
+static uint32_t g_sc[64]; static int g_sc_n, g_sc_on;
+static sun_area g_sa[96];
+static int g_sa_n, g_sa_cur = -2;
+static char g_sa_path[1100];
+void gl_ge_sun_load(const char *path) {
+    if (path) snprintf(g_sa_path, sizeof g_sa_path, "%s", path);
+    g_sa_n = 0; g_sa_cur = -2; g_sc_n = 0; g_sc_on = 0;
+    FILE *f = g_sa_path[0] ? fopen(g_sa_path, "r") : NULL;
+    if (!f) { fprintf(stderr, "gl: sun areas: no file (%s)\n", g_sa_path); return; }
+    char line[256];
+    while (g_sa_n < 96 && fgets(line, sizeof line, f)) {
+        sun_area a; memset(&a, 0, sizeof a); char word[16] = ""; int got;
+        { unsigned sk = 0; char w2[16] = ""; if (line[0] != '#' && sscanf(line, "%x %15s", &sk, w2) == 2 && !strcmp(w2, "clouds")) { if (sk && g_sc_n < 64) g_sc[g_sc_n++] = sk; continue; } }
+        if (line[0] == '#' || (got = sscanf(line, "%x %f %f %d %d %f %f %23s %15s", &a.sky, &a.head, &a.up, &a.lit, &a.tint, &a.wlevel, &a.wfade, a.name, word)) < 7 || (!a.sky && strcmp(a.name, "indoors"))) continue;
+        a.clouds = got >= 9 && !strcmp(word, "clouds");
+        g_sa[g_sa_n++] = a;
+    }
+    fclose(f);
+    fprintf(stderr, "gl: sun areas: %d read from %s, %d more with cloud shadows only\n", g_sa_n, g_sa_path, g_sc_n);
+}
+static void sky_note(const float *m, uint32_t h) {   /* m: a map draw's placement, eye space; h: its picture */
+    float x[3] = { m[0], m[4], m[8] };
+    const float sc = sqrtf(sh_dot(x, x));
+    if (!h || g_sky_n >= 8 || sc < 1000.0f || fabsf(m[3]) + fabsf(m[7]) + fabsf(m[11]) > 0.02f * sc) return;   /* large, and around the camera */
+    for (int k = 0; k < g_sky_n; k++) if (g_sky_h[k] == h) return;
+    g_sky_h[g_sky_n++] = h;
+}
+/* once a frame, before the light is chosen: the area this frame's sky belongs to, and its values put in place when it changes */
+static void sun_area_pick(void) {
+    int a = -1;
+    for (int k = 0; k < g_sky_n && a < 0; k++) for (int i = 0; i < g_sa_n; i++) if (g_sa[i].sky == g_sky_h[k]) { a = i; break; }
+    {   /* the skies seen, once each: what a new area's line in the file needs */
+        static uint32_t was[8]; static int wasn = -1;
+        if (wasn != g_sky_n || memcmp(was, g_sky_h, sizeof was[0] * (size_t)g_sky_n)) {
+            char s[128] = ""; int o = 0;
+            for (int k = 0; k < g_sky_n; k++) o += snprintf(s + o, sizeof s - (size_t)o, " %08x", g_sky_h[k]);
+            fprintf(stderr, "gl: sky: %d shells:%s -> %s\n", g_sky_n, s, a >= 0 ? g_sa[a].name : g_sky_n ? "not in the file" : "indoors");
+            wasn = g_sky_n; memcpy(was, g_sky_h, sizeof was);
+        }
+    }
+    /* a sky is not in every view (a lobby shows it through its windows only): with none in sight the area stays what
+       it was, until a new area is entered */
+    if (!g_sky_n) { if (!g_sa_newarea) return; }
+    {
+        int on = 0;
+        for (int k = 0; k < g_sky_n && !on; k++) for (int i = 0; i < g_sc_n; i++) if (g_sc[i] == g_sky_h[k]) { on = 1; break; }
+        if (on != g_sc_on) { g_sc_on = on; fprintf(stderr, "gl: sun: cloud shadows %s for this sky (cloud-only line)\n", on ? "on" : "off"); }
+    }
+    g_sa_newarea = 0;
+    /* a place with no sky at all (a room, a corridor, a shop) is lit by its ceiling: the file's line with sky 00000000,
+       if it has one, is the light for all of them */
+    if (a < 0 && !g_sky_n) for (int i = 0; i < g_sa_n; i++) if (!g_sa[i].sky) { a = i; break; }
+    if (a == g_sa_cur) return;
+    g_sa_cur = a;
+    if (a < 0) { g_sh_sunset = 0; g_sh_lit = 0; g_sh_tint = 0; g_sh_wet = 0; g_sa_clouds = 0; return; }
+    const sun_area *q = &g_sa[a];
+    g_sa_clouds = q->clouds;
+    const float h = q->head * 0.01745329f, e = (q->up < 12.0f ? 12.0f : q->up > 89.0f ? 89.0f : q->up) * 0.01745329f;
+    g_sh_sundir[0] = cosf(e) * cosf(h); g_sh_sundir[1] = sinf(e); g_sh_sundir[2] = cosf(e) * sinf(h); g_sh_sunset = 1;
+    g_sh_lit = q->lit < 0 ? 0 : q->lit > 100 ? 100 : q->lit;
+    g_sh_tint = q->tint < 0 ? 0 : q->tint > 100 ? 100 : q->tint;
+    if (q->wfade > 0.0f) { g_sh_wlevel = q->wlevel; g_sh_wfade = q->wfade; g_sh_wet++; if (g_sh_wet <= 0) g_sh_wet = 1; } else g_sh_wet = 0;
+    fprintf(stderr, "gl: sun: area %s: heading %.0f, %.0f high, sunlit sides %d%%, tones %d%%, water %s, cloud shadows %s\n", q->name, q->head, q->up, g_sh_lit, g_sh_tint, q->wfade > 0.0f ? "known" : "none", q->clouds ? "yes" : "no");
+}
+
+/* The last piece of the map drawn: where and with which projection. While a character fades in (after sitting down,
+   standing up, a cut of the camera) the game draws no round shadow for some frames, and the pass that waits for one
+   never ran: the whole picture went without shadows and ambient shade and got them back a moment later. */
+static psp_gpu_state g_sh_mst;
+static float g_sh_mu[PSP_TL_NU * 4];
+static uint64_t g_sh_mframe, n_sh_gap;
+/* Photon light. A weapon's photon blade is a material of its own: no texture, added to the picture (source alpha,
+   one), no depth written, not skinned, a short thin piece drawn with its weapon. Its colour is the material's. Such a
+   piece is noted as a line of light, and after the shadows are laid down the surfaces near it take its colour, as
+   under a lamp: more the nearer and the more they face it. Weapons with no such piece give no light.
+   set_now debug_photon=strength,reach in percent (100,100 built in; 0 = off). */
+#define PL_MAX 8
+static volatile float g_pl_k = 1.0f, g_pl_reach = 1.0f;
+static volatile int g_pl_on;   /* the Photon light setting; off unless the player turns it on */
+void gl_ge_set_photon_light(int on) { g_pl_on = on != 0; fprintf(stderr, "gl: photon light %s\n", g_pl_on ? "on" : "off"); }
+static float g_pl_a[PL_MAX][4], g_pl_b[PL_MAX][4], g_pl_c[PL_MAX][4];
+static float g_pk_a[PL_MAX][4], g_pk_b[PL_MAX][4], g_pk_c[PL_MAX][4];   /* pieces drawn after the picture's shadows: they light the next picture */
+static int g_pk_n;
+static int g_pl_ok = -1;
+static uint64_t n_pl_seen, n_pl_late, n_pl_lit;
+static GLuint g_pl_prog;
+static GLint u_pl_p, u_pl_v, u_pl_f, u_pl_a, u_pl_b, u_pl_c, u_pl_n;
+void gl_ge_debug_photon(const char *v) {
+    float a = 100, b = 100; sscanf(v, "%f,%f", &a, &b);
+    g_pl_k = (a < 0 ? 0 : a > 400 ? 400 : a) * 0.01f; g_pl_reach = (b < 10 ? 10 : b > 400 ? 400 : b) * 0.01f;
+    fprintf(stderr, "gl: photon light: strength x%.2f, reach x%.2f\n", g_pl_k, g_pl_reach);
+}
+/* A roof overhead: a cave shares its field's sky, so the sky cannot say that no cloud is above the ground there. The
+   rock can: measured on the user's frames (2026-12-28), a cave has about as much level rock above the player's head as
+   the circle it is measured in (0.95 of it), an open field next to none (0.00 to 0.01, trees and cliffs included).
+   So: every 20th picture, add up the level faces of the map above the place the camera looks at (the player: 56 ahead),
+   within 40 to the side; over a quarter of the circle the clouds fade, at a half they are gone. One answer for the whole
+   picture, not for each pixel: at a cave's mouth the clouds fade for the field outside too. */
+static float g_rf_up[3] = { 0, 1, 0 }, g_rf_acc, g_rf_cover, g_rf_open = 1.0f;
+static int g_rf_live, g_rf_want;
+static void rf_next(void) {
+    static uint64_t at; static int said = -1;
+    if (at == frame_no()) return;
+    at = frame_no();
+    if (g_rf_live) {
+        g_rf_cover = g_rf_acc / (3.14159f * 40.0f * 40.0f);
+        const int under = g_rf_cover > 0.375f;
+        if (under != said) { said = under; fprintf(stderr, "gl: cloud shadows: %s (level rock overhead: %.2f of the circle)\n", under ? "a roof overhead, the clouds fade out" : "open sky overhead", g_rf_cover); }
+#ifndef __ANDROID__
+        if (getenv("RFDBG")) fprintf(stderr, "rf: cover %.3f open %.2f\n", g_rf_cover, g_rf_open);
+#endif
+    }
+#ifndef __ANDROID__
+    if (getenv("RFDBG")) g_rf_want = 1;   /* the test renderer has no sky to switch the clouds on */
+#endif
+    g_rf_acc = 0.0f;
+    g_rf_live = g_rf_want && frame_no() % 20u == 0u;
+    if (!g_rf_want) { g_rf_cover = 0.0f; g_rf_open = 1.0f; return; }
+    float t = (g_rf_cover - 0.25f) / 0.25f; t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    g_rf_open += ((1.0f - t * t * (3.0f - 2.0f * t)) - g_rf_open) * 0.06f;   /* about a second to fade */
+}
+static void rf_note(const GLint *li, const psp_gpu_state *st) {
+    int tex = st->tex;
+#ifndef __ANDROID__
+    if (getenv("RFDBG")) tex = 1;   /* the test renderer draws everything untextured */
+#endif
+    if (!g_rf_live || !tex || !st->zwrite || st->clear || st->through || !B.stride || B.self) return;
+    if (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_SKIN) return;
+    const uint32_t nv = (B.vend - B.base) / B.stride, ni = (uint32_t)B.nidx;
+    if (nv < 3 || nv > 4096 || ni < 3) return;
+    static float e[4096][6];
+    float m[12], lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+    sh_model(B.u, m);
+    for (uint32_t k = 0; k < nv; k++) { sh_pose(g_tlb_v + B.base + k * B.stride, li, m, e[k]); for (int j = 0; j < 3; j++) { if (e[k][j] < lo[j]) lo[j] = e[k][j]; if (e[k][j] > hi[j]) hi[j] = e[k][j]; } }
+    if (hi[0] - lo[0] > 3000.0f || hi[1] - lo[1] > 3000.0f || hi[2] - lo[2] > 3000.0f) return;   /* the sky's shells, far hills */
+    const float f[3] = { 0.0f, -3.0f, -56.0f }, *up = g_rf_up;
+    for (uint32_t i = 0; i + 2 < ni; i += 3) {
+        const uint32_t a = g_tlb_i[i], b = g_tlb_i[i + 1], c = g_tlb_i[i + 2];
+        if (a >= nv || b >= nv || c >= nv) continue;
+        float cen[3], p[3], q[3], n[3];
+        for (int j = 0; j < 3; j++) { cen[j] = (e[a][j] + e[b][j] + e[c][j]) / 3.0f - f[j]; p[j] = e[b][j] - e[a][j]; q[j] = e[c][j] - e[a][j]; }
+        const float h = sh_dot(cen, up);
+        if (h < 12.0f || h > 210.0f) continue;   /* above the head (the look-at point is at the waist of a figure 18 tall) */
+        const float side2 = sh_dot(cen, cen) - h * h;
+        if (side2 > 1600.0f) continue;
+        n[0] = p[1] * q[2] - p[2] * q[1]; n[1] = p[2] * q[0] - p[0] * q[2]; n[2] = p[0] * q[1] - p[1] * q[0];
+        const float ar2 = sqrtf(sh_dot(n, n));
+        if (ar2 > 0.0f && fabsf(sh_dot(n, up)) > 0.5f * ar2) g_rf_acc += 0.5f * ar2;
+    }
+}
+static void pl_next(void) {   /* a new picture: it starts with the pieces the last one drew too late */
+    /* once a shown picture: the depth is cleared several times in one (scene, weapons, menus), and each clear comes
+       here; handing over at every one emptied the list before the shadows were laid */
+    static uint64_t at = ~0ull;
+    if (at == frame_no()) return;
+    at = frame_no();
+    memcpy(g_pl_a, g_pk_a, sizeof g_pl_a); memcpy(g_pl_b, g_pk_b, sizeof g_pl_b); memcpy(g_pl_c, g_pk_c, sizeof g_pl_c); g_pl_n = g_pk_n; g_pk_n = 0;
+}
+static void pl_note(const GLint *li, const psp_gpu_state *st) {
+#ifndef __ANDROID__
+    if (getenv("PLDBG") && st->blend && st->bdst == 10) fprintf(stderr, "pl? tex %d beq %d bsrc %d zw %d clear %d thr %d stride %d nv %u skin %d\n", st->tex, st->beq, st->bsrc, st->zwrite, st->clear, st->through, (int)B.stride, B.stride ? (unsigned)((B.vend - B.base) / B.stride) : 0, li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_SKIN);
+#endif
+    if (!g_pl_on || g_pl_k <= 0.0f || st->tex || !st->blend || st->beq != 0 || st->bsrc != 2 || st->bdst != 10 || st->zwrite || st->clear || st->through || !B.stride) return;
+    if (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_SKIN) return;
+    const uint32_t nv = (B.vend - B.base) / B.stride;
+    if (nv < 6 || nv > 200) return;   /* every weapon photon part on the disc has 170 vertices or fewer */
+    static float e[400][6];
+    float m[12], c[3] = { 0, 0, 0 };
+    sh_model(B.u, m);
+    for (uint32_t k = 0; k < nv; k++) { sh_pose(g_tlb_v + B.base + k * B.stride, li, m, e[k]); for (int j = 0; j < 3; j++) c[j] += e[k][j] / (float)nv; }
+    int ia = 0, ib = 0; float best = -1.0f;
+    for (uint32_t k = 0; k < nv; k++) { float d[3] = { e[k][0] - c[0], e[k][1] - c[1], e[k][2] - c[2] }; const float q = sh_dot(d, d); if (q > best) { best = q; ia = (int)k; } }
+    best = -1.0f;
+    for (uint32_t k = 0; k < nv; k++) { float d[3] = { e[k][0] - e[ia][0], e[k][1] - e[ia][1], e[k][2] - e[ia][2] }; const float q = sh_dot(d, d); if (q > best) { best = q; ib = (int)k; } }
+    const float len = sqrtf(best);
+    if (len < 1.5f || len > 40.0f || c[2] > -2.0f || c[2] < -900.0f) return;
+    float ax[3] = { (e[ib][0] - e[ia][0]) / len, (e[ib][1] - e[ia][1]) / len, (e[ib][2] - e[ia][2]) / len }, thick = 0.0f;
+    for (uint32_t k = 0; k < nv; k++) {   /* a blade or an edge: long and thin */
+        float d[3] = { e[k][0] - e[ia][0], e[k][1] - e[ia][1], e[k][2] - e[ia][2] };
+        const float t = sh_dot(d, ax), q = sh_dot(d, d) - t * t;
+        if (q > thick) thick = q;
+    }
+    thick = sqrtf(thick);
+#ifndef __ANDROID__
+    if (getenv("PLDBG")) fprintf(stderr, "pl: nv %u len %.1f thick %.1f c %.0f %.0f %.0f\n", nv, len, thick, c[0], c[1], c[2]);
+#endif
+    (void)thick;   /* no shape test: photon parts are thin blades, crystals, and wide blades, wings and axe heads alike; every one on the disc is 37.5 long at most */
+    const float *em = B.u + 4 * PSP_TL_U_EMISSIVE, *am = B.u + 4 * PSP_TL_U_AMBIENT, *di = B.u + 4 * PSP_TL_U_DIFFUSE;
+    const float *col = am[0] + am[1] + am[2] > 0.05f ? am : em[0] + em[1] + em[2] > 0.05f ? em : di;
+#ifndef __ANDROID__
+    static const float mint[4] = { 0.18f, 0.67f, 0.41f, 1.0f }; if (getenv("PLCOL")) col = mint;   /* the test rig has no material colours */
+#endif
+    static uint32_t seen_nv[12]; static int seen_n; int fresh = seen_n < 12;
+    for (int k = 0; k < seen_n; k++) if (seen_nv[k] == nv) fresh = 0;
+    if (fresh) seen_nv[seen_n++] = nv;
+    if (fresh || n_pl_seen < 4) fprintf(stderr, "gl: photon light: a piece of %u vertices, %.1f long, %.1f thick, at %.0f %.0f %.0f; material ambient %.2f %.2f %.2f %.2f, emissive %.2f %.2f %.2f, diffuse %.2f %.2f %.2f\n",
+                                nv, len, thick, c[0], c[1], c[2], am[0], am[1], am[2], am[3], em[0], em[1], em[2], di[0], di[1], di[2]);
+    n_pl_seen++;
+    float mx = col[0] > col[1] ? col[0] : col[1]; if (col[2] > mx) mx = col[2];
+    float mn = col[0] < col[1] ? col[0] : col[1]; if (col[2] < mn) mn = col[2];
+    if (mx < 0.05f) return;
+    const float sat = (mx - mn) / mx;
+    if (sat < 0.15f) return;   /* a white or grey piece: a core or something else, no photon colour to give */
+    /* the coloured layer is drawn with the see-through things, after this picture's shadows: it is kept for the next picture */
+#ifndef __ANDROID__
+    const int late = g_sh_done != 0 || getenv("PLLATE");   /* the test rig: as in the game, where the coloured layer comes after the shadows */
+#else
+    const int late = g_sh_done != 0;
+#endif
+    float (*A)[4] = late ? g_pk_a : g_pl_a, (*Bq)[4] = late ? g_pk_b : g_pl_b, (*C)[4] = late ? g_pk_c : g_pl_c;
+    int *N = late ? &g_pk_n : &g_pl_n;
+    if (late && !n_pl_late++) fprintf(stderr, "gl: photon light: the coloured piece comes after the shadows; it lights the next picture\n");
+    int i = -1;
+    for (int k = 0; k < *N; k++) {   /* two layers in one place: one light, the more coloured one */
+        float d[3] = { A[k][0] - e[ia][0], A[k][1] - e[ia][1], A[k][2] - e[ia][2] };
+        if (sh_dot(d, d) < 1.0f) { if (sat <= Bq[k][3]) return; i = k; break; }
+    }
+    if (i < 0) { if (*N >= PL_MAX) return; i = (*N)++; }
+    for (int j = 0; j < 3; j++) { A[i][j] = e[ia][j]; Bq[i][j] = e[ib][j]; C[i][j] = col[j] / mx; }   /* its hue at full strength */
+    A[i][3] = 16.0f * g_pl_reach; Bq[i][3] = sat; C[i][3] = 1.0f;   /* reach: a little under a character's height */
+}
+static const char *PL_FS =
+GLSL_HEADER
+"uniform sampler2D D; uniform sampler2D M; uniform vec4 P[4]; uniform vec4 V[2]; uniform vec4 F; uniform vec4 LA[8]; uniform vec4 LB[8]; uniform vec4 LC[8]; uniform int N; out vec4 o_c;\n"
+SH_EYE_GLSL
+"void main() {\n"
+"  ivec2 at = ivec2(gl_FragCoord.xy);\n"
+"  float d = texelFetch(D, at, 0).r;\n"
+"  if (d <= 0.0 || texelFetch(M, at, 0).r > 0.75) discard;\n"   /* not on people and creatures: the light is for the ground and the things around, their own colours stay */
+"  vec3 p = eye_at(vec2(at) + 0.5, d, F.z);\n"
+"  vec3 s = vec3(0.0); float ks = 0.0;\n"
+"  for (int i = 0; i < N; i++) {\n"
+"    vec3 a = LA[i].xyz, ab = LB[i].xyz - a;\n"
+"    vec3 l = a + ab * clamp(dot(p - a, ab) / max(dot(ab, ab), 1.0e-6), 0.0, 1.0) - p;\n"
+"    float dist = length(l), k = clamp(1.0 - dist / LA[i].w, 0.0, 1.0);\n"
+"    k = k * k * (3.0 - 2.0 * k); s += LC[i].rgb * k; ks += k;\n"
+"  }\n"
+"  if (s.r + s.g + s.b <= 0.002) discard;\n""  if (ks > 1.0) s /= ks;\n"   /* two blades side by side light no more than one at its brightest: no glare where they meet */
+"  o_c = vec4(s * F.w, clamp(max(s.r, max(s.g, s.b)) * F.y, 0.0, 1.0));\n"
+"}\n";
+/* inside sh_apply, after the darkening: the scene is the target, the depth copy is on unit 0 */
+static void pl_draw(const float *P, const float *u) {
+    if (!g_pl_on || !g_pl_n || g_pl_k <= 0.0f) return;
+    if (g_pl_ok < 0) {
+        g_pl_prog = gl_program("photon light", XVS_SRC, PL_FS);
+        g_pl_ok = g_pl_prog != 0;
+        if (g_pl_ok) {
+            u_pl_p = glGetUniformLocation(g_pl_prog, "P"); u_pl_v = glGetUniformLocation(g_pl_prog, "V"); u_pl_f = glGetUniformLocation(g_pl_prog, "F");
+            u_pl_a = glGetUniformLocation(g_pl_prog, "LA"); u_pl_b = glGetUniformLocation(g_pl_prog, "LB"); u_pl_c = glGetUniformLocation(g_pl_prog, "LC"); u_pl_n = glGetUniformLocation(g_pl_prog, "N");
+            glUseProgram(g_pl_prog); glUniform1i(glGetUniformLocation(g_pl_prog, "D"), 0); glUniform1i(glGetUniformLocation(g_pl_prog, "M"), 3);
+        }
+        fprintf(stderr, "gl: photon light %s\n", g_pl_ok ? "ready" : "unavailable (shader)");
+    }
+    if (!g_pl_ok) return;
+    glUseProgram(g_pl_prog);
+    glUniform4fv(u_pl_p, 4, P); glUniform4fv(u_pl_v, 2, u + 4 * PSP_TL_U_VSCALE);
+    glUniform4f(u_pl_f, 0.0f, 0.32f * g_pl_k, g_rs, 0.55f * g_pl_k);
+    glDisable(GL_SCISSOR_TEST);   /* the light is not held to the shadows' box */
+    glUniform4fv(u_pl_a, g_pl_n, &g_pl_a[0][0]); glUniform4fv(u_pl_b, g_pl_n, &g_pl_b[0][0]); glUniform4fv(u_pl_c, g_pl_n, &g_pl_c[0][0]);
+    glUniform1i(u_pl_n, g_pl_n);
+    glEnable(GL_BLEND); glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   /* a tint: the light's colour kept, the others held back, so nothing burns to white. the surface's own colour times the light, added: dark things take little */
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glUniform4f(u_pl_f, 0.0f, 0.0f, g_rs, 0.09f * g_pl_k);   /* and a little of the light itself, so dark ground shows it too */
+    glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    if (!(n_pl_lit++ % 3600u)) fprintf(stderr, "gl: photon light: %d weapon light(s) laid on the scene (colour %.2f %.2f %.2f, reach %.0f)\n", g_pl_n, g_pl_c[0][0], g_pl_c[0][1], g_pl_c[0][2], g_pl_a[0][3]);
+}
 static void sh_note(const GLint *li, uint32_t ifirst) {
     (void)ifirst;
     const psp_gpu_state *st = &B.st;
     if (g_cap_f) cap_note(li, st);
-    if (g_sh_cloud && g_sh_mode && !g_sh_done && !st->clear && !st->through && !(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
+    pl_note(li, st);
+    rf_note(li, st);
+    if (g_sh_mode && !g_sh_done && !st->clear && !st->through && !(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
         float cm[12];
         sh_model(B.u, cm);
-        cl_note(cm);
+        if (st->tex) sky_note(cm, g_tex_dh);
+        if (g_sh_cloud && (g_sa_clouds || g_sc_on)) cl_note(cm);
     }
     if (!g_sh_mode && !(g_sh_char && !g_sh_done)) return;
-    if ((g_sh_done && g_sh_t != B.t) || st->clear || st->through || !st->ztest || !st->zwrite) return;
+    if ((g_sh_done && g_sh_t != B.t) || st->clear || st->through) return;
+    /* a figure that fades in or out (sitting down, standing up, coming into view) is drawn see-through and leaves the depth
+       alone: it casts all the same, or its shadow would come a moment after the figure */
+    const int skin = (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_SKIN) != 0;
+    const int fading = skin && st->ztest && !st->zwrite && st->blend && st->beq == 0 && st->bsrc == 2 && st->bdst == 3;
+    if (!st->ztest || (!st->zwrite && !fading)) {
+        if (skin && g_sh_mode) {   /* which other figures are left out: a line for each kind, to know them by */
+            static uint32_t seen[8]; static int ns;
+            const uint32_t key = 1u | (uint32_t)st->ztest << 1 | (uint32_t)st->zwrite << 2 | (uint32_t)st->blend << 3 | (uint32_t)st->beq << 4 | (uint32_t)st->bsrc << 8 | (uint32_t)st->bdst << 12;
+            int k = 0; while (k < ns && seen[k] != key) k++;
+            if (k == ns && ns < 8) { seen[ns++] = key; fprintf(stderr, "gl: shadows: a figure that casts nothing: ztest %d zwrite %d blend %d eq %d src %d dst %d\n", st->ztest, st->zwrite, st->blend, st->beq, st->bsrc, st->bdst); }
+        }
+        return;
+    }
+    if (fading) { static uint64_t n; if (!n++) fprintf(stderr, "gl: shadows: a fading figure casts\n"); }
     if (!(li[4 * PSP_TL_I_LAYOUT2 + 1] & (PSP_TL_F_LIT | PSP_TL_F_SKIN))) {
         /* map: count which axes most of it is drawn with */
         if (g_sh_done) return;
         sh_note_shade(li);
+        if (g_sh_mode && !g_sh_obj) sh_note_object(li, st);   /* object shadows off: still learn where the map lies; without it the sky's origin is used, and that follows the camera */
         if (g_sh_mode && g_sh_obj) {
             if (g_sh_t && g_sh_t != B.t) sh_frame();
             g_sh_t = B.t;
@@ -1375,6 +1832,7 @@ static void sh_note(const GLint *li, uint32_t ifirst) {
         /* the camera never rolls, so the world's up has no sideways part */
         if (fabsf(v.y[0]) > 0.02f || v.y[1] < 0.05f || fabsf(sh_dot(v.x, v.y)) > 0.02f) return;
         v.n = (uint32_t)B.nidx;
+        g_sh_mst = *st; memcpy(g_sh_mu, B.u, sizeof g_sh_mu); g_sh_mframe = frame_no();
         for (int i = 0; i < g_shv_n; i++)
             if (sh_dot(g_shv[i].x, v.x) > 0.99999f && sh_dot(g_shv[i].y, v.y) > 0.99999f) { g_shv[i].n += v.n; return; }
         if (g_shv_n < SH_VOTES) g_shv[g_shv_n++] = v;
@@ -1508,6 +1966,7 @@ static int sh_programs(void) {
     glUniform1i(glGetUniformLocation(g_ab_prog, "S"), 0);
     u_shc_sm = glGetUniformLocation(g_sh_cprog, "SM");
     u_shc_k = glGetUniformLocation(g_sh_cprog, "K");
+    u_shc_lm = glGetUniformLocation(g_sh_cprog, "LM");
     glUseProgram(g_sh_cprog);
     glUniform1i(glGetUniformLocation(g_sh_cprog, "T"), 0);
     /* the shadow map once more, read as plain depths */
@@ -1519,7 +1978,7 @@ static int sh_programs(void) {
     return 1;
 }
 
-typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o, sl, su, ca, cb, cc; } shr_prog;
+typedef struct { GLuint prog; GLint sm, p, v, f, k, g, w, r, ns, o, sl, su, ca, cb, cc, tw, tc, wl, bk, dc, lv, upv; } shr_prog;
 static shr_prog g_shr[16];
 static const shr_prog *shr_get(int level, int body, int shade) {
     shr_prog *q = &g_shr[level | (body && level) << 2 | shade << 3];
@@ -1529,7 +1988,7 @@ static const shr_prog *shr_get(int level, int body, int shade) {
     if (!(q->prog = gl_program("shadow apply", XVS_SRC, src))) return NULL;
     static const struct { const char *n; size_t at; } U[] = {
         { "SM", offsetof(shr_prog, sm) }, { "P", offsetof(shr_prog, p) }, { "V", offsetof(shr_prog, v) }, { "F", offsetof(shr_prog, f) }, { "K", offsetof(shr_prog, k) },
-        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) }, { "SL", offsetof(shr_prog, sl) }, { "SU", offsetof(shr_prog, su) },
+        { "G", offsetof(shr_prog, g) }, { "W", offsetof(shr_prog, w) }, { "R", offsetof(shr_prog, r) }, { "NS", offsetof(shr_prog, ns) }, { "Q", offsetof(shr_prog, o) }, { "SL", offsetof(shr_prog, sl) }, { "SU", offsetof(shr_prog, su) }, { "TW", offsetof(shr_prog, tw) }, { "TC", offsetof(shr_prog, tc) }, { "WL", offsetof(shr_prog, wl) }, { "BK", offsetof(shr_prog, bk) }, { "DC", offsetof(shr_prog, dc) }, { "LV", offsetof(shr_prog, lv) }, { "UPV", offsetof(shr_prog, upv) },
         { "CA", offsetof(shr_prog, ca) }, { "CB", offsetof(shr_prog, cb) }, { "CC", offsetof(shr_prog, cc) } };
     for (size_t i = 0; i < sizeof U / sizeof *U; i++) *(GLint *)((char *)q + U[i].at) = glGetUniformLocation(q->prog, U[i].n);
     static const struct { const char *n; int unit; } T[] = { { "D", 0 }, { "Z", 1 }, { "M", 3 }, { "O", 4 }, { "Y", 5 }, { "N", 6 }, { "CT", 7 } };
@@ -1674,6 +2133,9 @@ static int box_seen(const float *m, const sh_box *b, const float *lim, float *ex
     return 1;
 }
 
+static int g_sh_leaf_shade = 1; static float g_sh_leaf_size = 0.13f, g_sh_leaf_open = 0.50f;   /* leaf cards: patches per map unit, how much is open */
+void gl_ge_debug_leaf(float size, float open) { g_sh_leaf_size = size; g_sh_leaf_open = open; g_sh_leaf_shade = size > 0.0f; fprintf(stderr, "gl: leaf shade: %.3f patches a unit, %.2f open\n", size, open); }
+static uint64_t n_sh_cdraw[4], n_sh_cseg, n_sh_cjoin;   /* GL draws for casters: by kind of pass; cut-out groups; cut-out groups joined to the one before */
 static uint64_t n_sh_tri, n_sh_tri_all, n_sh_part;   /* part: percent of the screen the late passes covered, summed */
 /* run0, seg0: leave out the casters before these. who: 0 all that cast, 1 the characters, 2 the scenery, 3 wall pictures. ext: gets the
    part of the picture they cover, or NULL. 1: something was drawn */
@@ -1683,6 +2145,17 @@ static int sh_draw_casters(const float *sm, uint32_t ifirst, float cut, int run0
     glUseProgram(g_sh_cprog);
     glBindVertexArray(g_sh_vao);
     glUniform4fv(u_shc_sm, 4, sm);
+    {   /* eye space to the map's axes; with no map known, eye space itself (patches then move with the view) */
+        float lm[12] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0 };
+        if (g_ob_map_ok) {
+            const float *ax[3] = { g_ob_map.x, g_ob_map.y, g_ob_map.z };
+            for (int k = 0; k < 3; k++) {
+                const float n = sqrtf(sh_dot(ax[k], ax[k]));
+                if (n > 1e-6f) { for (int j = 0; j < 3; j++) lm[4 * k + j] = ax[k][j] / n; lm[4 * k + 3] = -sh_dot(ax[k], g_ob_map.o) / n; }
+            }
+        }
+        glUniform4fv(u_shc_lm, 3, lm);
+    }
     glUniform4f(u_shc_k, 0, mark, 0, 0);
     uint32_t first = 0, count = 0;
     for (int i = run0; i <= g_sh_nrun; i++) {
@@ -1698,30 +2171,42 @@ static int sh_draw_casters(const float *sm, uint32_t ifirst, float cut, int run0
                 if (r->first - (first + count) <= 600u) { count = r->first + r->count - first; continue; }
             } else if (!count) continue;   /* a gap never reaches over the other kind */
             glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void *)(uintptr_t)(ifirst + 4u * first));
-            drew = 1;
+            drew = 1; n_sh_cdraw[who]++;
             first = r->first; count = other ? 0 : r->count;
         } else if (count) {
             glDrawElements(GL_TRIANGLES, (GLsizei)count, GL_UNSIGNED_INT, (const void *)(uintptr_t)(ifirst + 4u * first));
-            drew = 1;
+            drew = 1; n_sh_cdraw[who]++;
         }
     }
     if (g_sh_nseg <= seg0) return drew;
     glActiveTexture(GL_TEXTURE0);
     glBindSampler(0, sampler(1, 0, 0));
     glUniform4f(u_shc_k, cut, mark, 0, 0);
-    float last = cut;
+    float last = cut; int leaf = 0;
+    /* cut-out groups that follow one another in the index buffer with the same picture and the same settings go out as
+       one draw: a place full of tables and chairs has hundreds of them, and each draw costs the driver time */
+    uint32_t jf = 0, jc = 0; GLuint jt = 0;
     for (int i = seg0; i < g_sh_nseg; i++) {
         if (who ? who - 1 != g_sh_seg[i].thing : g_sh_seg[i].thing == 2) continue;
         n_sh_tri_all += g_sh_seg[i].count / 3;
         if (!box_seen(sm, &g_sh_seg[i].b, lim, ext)) continue;
         n_sh_tri += g_sh_seg[i].count / 3;
         const float c = g_sh_seg[i].cut > 0.0f ? g_sh_seg[i].cut : cut;
-        if (c != last) glUniform4f(u_shc_k, last = c, mark, 0, 0);
-        glBindTexture(GL_TEXTURE_2D, g_sh_seg[i].tex);
-        glDrawElements(GL_TRIANGLES, (GLsizei)g_sh_seg[i].count, GL_UNSIGNED_INT,
-                       (const void *)(uintptr_t)(ifirst + 4u * (g_sh_ni + g_sh_seg[i].first)));
+        const int lf = g_sh_leaf_shade && g_sh_seg[i].thing == 1 && g_sh_seg[i].cut != 0.5f;   /* leaf cards only: a crate or a fence with holes in its picture casts its own shape */
+        if (who == 0) { static uint32_t nl, ns, fr; if (lf) nl++; else if (g_sh_seg[i].thing == 1) ns++; if (i == g_sh_nseg - 1 && ++fr % 3600 == 1) { fprintf(stderr, "gl: leaf shade: %u leaf-card groups dappled, %u other cut-out groups cast their own shape (since the last line)\n", nl, ns); nl = ns = 0; } }
+        n_sh_cseg++;
+#ifndef __ANDROID__
+        static int nojoin = -1; if (nojoin < 0) nojoin = getenv("NOJOIN") != NULL;   /* test rig: the old way, to compare */
+        if (nojoin) jc = jc ? (glDrawElements(GL_TRIANGLES, (GLsizei)jc, GL_UNSIGNED_INT, (const void *)(uintptr_t)(ifirst + 4u * (g_sh_ni + jf))), 0u) : 0u;
+#endif
+        if (jc && c == last && lf == leaf && g_sh_seg[i].tex == jt && g_sh_seg[i].first == jf + jc) { jc += g_sh_seg[i].count; n_sh_cjoin++; continue; }
+        if (jc) { glDrawElements(GL_TRIANGLES, (GLsizei)jc, GL_UNSIGNED_INT, (const void *)(uintptr_t)(ifirst + 4u * (g_sh_ni + jf))); n_sh_cdraw[who]++; }
+        if (c != last || lf != leaf) glUniform4f(u_shc_k, last = c, mark, (leaf = lf) ? g_sh_leaf_size : 0.0f, g_sh_leaf_open);
+        glBindTexture(GL_TEXTURE_2D, jt = g_sh_seg[i].tex);
+        jf = g_sh_seg[i].first; jc = g_sh_seg[i].count;
         drew = 1;
     }
+    if (jc) { glDrawElements(GL_TRIANGLES, (GLsizei)jc, GL_UNSIGNED_INT, (const void *)(uintptr_t)(ifirst + 4u * (g_sh_ni + jf))); n_sh_cdraw[who]++; }
     return drew;
 }
 /* what a frame buffer holds is not needed: a tiled GPU need not read it back in */
@@ -1768,11 +2253,16 @@ static void sh_light_heading(void) {
     if (sh_norm(L)) memcpy(g_sh_L, L, sizeof L);
 }
 /* xyz the light, w how much of it: for the draw about to be sent. Bodies only, not glows or shine on top. */
+static int g_hair_shine = 50;
+void gl_ge_set_hair_shine(int pct) { g_hair_shine = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
 static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o) {
     memcpy(o, g_sh_L, 12);
     const int on = g_sh_char && (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_LIT) && st->tex && st->ztest && st->zwrite && !st->clear &&
                    !(st->blend && (st->bsrc != 2 || st->bdst != 3 || st->beq != 0));
-    o[3] = !on ? 0.0f : g_sh_psu ? (B.hair ? 3.0f : 2.0f) : g_sh_char == 2 ? 1.0f : 0.6f;
+    const int hair = on && g_sh_psu && B.hair && g_hair_shine > 0;
+    if (hair) { static int once; if (!once) { once = 1; fprintf(stderr, "gl: hair shine drawn (strength %d%%)\n", g_hair_shine); } }
+    /* 2 the PSU style; 3..4 the same on hair, the part above 3 being the strength of its band of light */
+    o[3] = !on ? 0.0f : g_sh_psu ? (hair ? 3.0f + (float)g_hair_shine * 0.01f : 2.0f) : g_sh_char == 2 ? 1.0f : 0.6f;
 }
 
 /* xyz the world's up, w how strong the reflections: for the draw about to be sent, lit like a character */
@@ -1788,7 +2278,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     if (g_sh_mode && g_sh_obj && !g_sh_done && g_sh_t == t) ob_absent();
     const int n = g_sh_mode && g_sh_t == t ? g_sh_n : 0;
     const float *P = u + 4 * PSP_TL_U_PROJ;
-    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && (g_sh_con || g_sh_sun || g_sh_cloud))))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
+    if ((!n && (g_sh_done || !(g_sh_ao || (g_sh_mode && (g_sh_con || g_sh_sun || g_sh_cloud || g_sh_lit || g_sh_tint))))) || !d || P[0] == 0.0f || P[5] == 0.0f || u[4 * PSP_TL_U_VSCALE + 2] == 0.0f) return 0;
     static GLint most;
     if (!most) glGetIntegerv(0x0D33 /* GL_MAX_TEXTURE_SIZE */, &most);
     const int size = g_sh_mode == 3 && most >= 3 * 3072 ? 3072 : g_sh_mode >= 2 ? 2048 : 1024;
@@ -1800,9 +2290,12 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     const sh_vote *v = NULL;
     for (int i = 0; i < g_shv_n; i++) if (!v || g_shv[i].n > v->n) v = &g_shv[i];
     if (v) { memcpy(up, v->y, 12); memcpy(ax, v->x, 12); memcpy(az, v->z, 12); memcpy(org, v->o, 12); }
+    memcpy(g_rf_up, up, 12);
     if (g_ob_map_ok) memcpy(org, g_ob_map.o, 12);   /* not the sky's: the edges would crawl with every step */
+    memcpy(g_dc_ax[0], ax, 12); memcpy(g_dc_ax[1], up, 12); memcpy(g_dc_ax[2], az, 12); memcpy(g_dc_ax[3], org, 12); g_dc_axok = 1;
     float L[3], r[3], q[3];
     sh_area_solve();
+    if (!g_sh_done) sun_area_pick();
     sh_pick_light(up, ax, az, L);
     sh_cross(ax, L, r);
     if (!sh_norm(r)) { sh_cross(az, L, r); sh_norm(r); }
@@ -1824,6 +2317,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glDisable(GL_CULL_FACE);
     glEnable(GL_DEPTH_TEST);
 
+    tm_begin(0, 0);
     /* 1: the characters from the light */
     uint32_t ifirst = 0;
     const float all[2] = { 1.0f, 1.0f };
@@ -1895,6 +2389,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
         n_sh_part += (uint64_t)bw * (uint64_t)bh * 100u / ((uint64_t)vw * (uint64_t)vh);
     }
 
+    tm_end(1);
     /* 2: a copy of the scene's depth, and which of its pixels are characters */
     glBindFramebuffer(GL_FRAMEBUFFER, g_shm_fbo);
     sh_forget(GL_DEPTH_ATTACHMENT, 2);
@@ -1930,6 +2425,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
         sh_draw_casters(m, ifirst, 0.004f, 0, 0, seen, NULL, 1);
     }
 
+    tm_end(2);
     /* 2b: ambient occlusion and contact shadows at half the resolution */
     if (ao || con) {
         glDisable(GL_DEPTH_TEST);
@@ -1974,6 +2470,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
         n_sh_ao++;
     }
 
+    tm_end(3);
     /* 3: darken what the light does not reach */
     bind_target(t, d);
     glViewport(0, 0, (GLsizei)t->sw, (GLsizei)t->sh);
@@ -1982,7 +2479,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
-    glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE);
+    glBlendFuncSeparate(GL_DST_COLOR, GL_SRC_ALPHA, GL_ZERO, GL_ONE);   /* what is there x (left + lift) */
     glColorMask(1, 1, 1, 0);
     const shr_prog *q_ = shr_get(n ? g_sh_mode : 0, g_sh_char == 2, ao || con);
     glUseProgram(q_->prog);
@@ -1997,10 +2494,30 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glUniform4f(q_->o, ao ? 0.85f : 0.0f, con ? 1.0f : 0.0f, n ? 1.0f : 0.0f, n && g_sh_char == 2 ? 0.5f : 0.0f);
     glUniform4f(q_->ns, n && g_sh_quick ? (float)SH_NEAR : 0.0f, 0, 0, 0);
     glUniform4f(q_->sl, L[0], L[1], L[2], g_sh_done || !g_sh_mode ? 0.0f : g_sh_sun == 2 ? 0.42f : g_sh_sun ? 0.26f : 0.0f);   /* once a frame; the figures are only marked with real shadows on */
-    glUniform4f(q_->su, up[0], up[1], up[2], 0.0f);
+    { const float tk = g_sh_done || !g_sh_mode ? 0.0f : (float)g_sh_tint * 0.01f;
+      glUniform4f(q_->tw, g_sh_tw[0], g_sh_tw[1], g_sh_tw[2], tk); glUniform4f(q_->tc, g_sh_tc[0], g_sh_tc[1], g_sh_tc[2], g_sh_wet ? g_sh_wfade : 1.0f);
+      if (g_sh_wet) glUniform4f(q_->wl, up[0], up[1], up[2], -sh_dot(up, org) - g_sh_wlevel); else glUniform4f(q_->wl, 0, 0, 0, 1.0f);
+      glUniform4f(q_->bk, g_sh_blk_len, g_sh_blk_thick, 16.0f, 0.5f);
+      { float dc[12 * 4]; int n = 0;
+        if (g_sh_lv_lo > 0.0f && g_dc_axok) for (int i = 0; i < g_dc_n && n < 12; i++, n++) {
+            for (int k = 0; k < 3; k++) dc[4 * n + k] = g_dc_ax[3][k] + g_dc_map[i][0] * g_dc_ax[0][k] + g_dc_map[i][1] * g_dc_ax[1][k] + g_dc_map[i][2] * g_dc_ax[2][k];
+            dc[4 * n + 3] = 1.0f;
+        }
+        const float ul = sh_dot(g_dc_ax[1], g_sh_L) < 0.2f ? 0.2f : sh_dot(g_dc_ax[1], g_sh_L);
+        float reach = 5.0f + 13.0f * sqrtf(1.0f - (ul > 1.0f ? 1.0f : ul * ul)) / ul; if (reach > 24.0f) reach = 24.0f;
+#ifndef __ANDROID__
+        if (getenv("DCSET")) { n = 1; sscanf(getenv("DCSET"), "%f,%f,%f", &dc[0], &dc[1], &dc[2]); }
+#endif
+        if (n) glUniform4fv(q_->dc, n, dc);
+        glUniform4f(q_->lv, g_sh_lv_lo, g_sh_lv_hi, (float)n, reach);
+        glUniform4f(q_->upv, g_dc_ax[1][0], g_dc_ax[1][1], g_dc_ax[1][2], 0.0f);
+        { static uint32_t said; if (n && !(said++ % 3600u)) fprintf(stderr, "gl: shadows keep to their level: %d places where somebody stands, reach %.1f\n", n, reach); } }
+      { static int said; if (g_sh_wet && said != g_sh_wet) { said = g_sh_wet; fprintf(stderr, "gl: water level: camera is %.1f above the map's origin along up\n", -sh_dot(up, org)); } } }
+    glUniform4f(q_->su, up[0], up[1], up[2], g_sh_done || !g_sh_mode ? 0.0f : (float)g_sh_lit * 0.01f);
     {   /* cloud shadows: once a frame */
         float show = 0.0f;
-        if (g_sh_cloud && g_sh_mode && !g_sh_done) {
+        g_rf_want = g_sh_cloud && (g_sa_clouds || g_sc_on) && g_sh_mode;
+        if (g_sh_cloud && (g_sa_clouds || g_sc_on) && g_sh_mode && !g_sh_done) {
             float lx[3], lz[3];   /* the map's level axes: square to up */
             for (int k = 0; k < 3; k++) { lx[k] = ax[k] - up[k] * sh_dot(ax, up); }
             if (sh_norm(lx)) {
@@ -2014,6 +2531,7 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
                 glUniform4f(q_->cb, lz[0], lz[1], lz[2], by - sh_dot(lz, org));
             }
         }
+        show *= g_rf_open;   /* under a roof (a cave of an open field) no cloud is overhead */
         glUniform4f(q_->cc, g_cl_tex && show > 0.004f ? show * (g_sh_cloud == 2 ? 1.0f : 0.6f) : 0.0f, 1.0f / CL_TILE, 2200.0f, 3200.0f);   /* strong: as PSU */
         glActiveTexture(GL_TEXTURE0 + 7); glBindTexture(GL_TEXTURE_2D, g_cl_tex); glBindSampler(7, 0);
     }
@@ -2025,6 +2543,8 @@ static int sh_apply(rt_entry *t, depth_entry *d, const float *u, int fog) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_shm_dep); glBindSampler(0, 0);
     glBindVertexArray(g_xvao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+    tm_end(4); g_tm_live = 0;
+    pl_draw(P, u);
     glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0 + 1); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0 + 3); glBindTexture(GL_TEXTURE_2D, 0);
@@ -2071,6 +2591,12 @@ static psp_gpu_state g_sh_wst;
 static float g_sh_wu[PSP_TL_NU * 4];
 static uint64_t g_sh_wframe;
 static void sh_late(const psp_gpu_state *st) {
+    /* no round shadow in this picture, but there was one a moment ago: the pass runs here, as the status display begins */
+    if (g_sh_wframe != frame_no() && !g_sh_done && (g_sh_mode || g_sh_ao || g_sh_con) && g_sh_mframe == frame_no() &&
+        frame_no() - g_sh_wframe <= 90u && st->fb_addr == g_sh_mst.fb_addr) {
+        if (sh_pass(&g_sh_mst, g_sh_mu) && !n_sh_gap++) fprintf(stderr, "gl: shadows: a picture without a round shadow, pass run at the status display\n");
+        return;
+    }
     if (g_sh_wframe != frame_no()) return;   /* the next picture already: too late for this one */
     if (g_sh_done) g_sh_top = 1;
     if (!g_sh_wait || st->fb_addr != g_sh_wst.fb_addr) return;
@@ -2083,6 +2609,17 @@ static int sh_decal(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     tl_flush();
     if (!g_sh_ok) return 0;   /* this GPU cannot do real shadows at all */
     if (g_sh_mode) n_sh_hidden++;
+    if (g_dc_nraw < 16 && tl->nidx == 6) {
+        const uint32_t base = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0 + 1], stride = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0];
+        float m[12], a[3], b[3];
+        sh_model(tl->u, m);
+        if (base + (tl->idx[1] + 1) * stride <= tl->vbytes && base + (tl->idx[2] + 1) * stride <= tl->vbytes) {
+            sh_pose(tl->vdata + base + tl->idx[1] * stride, (const GLint *)tl->i, m, a);
+            sh_pose(tl->vdata + base + tl->idx[2] * stride, (const GLint *)tl->i, m, b);
+            for (int k = 0; k < 3; k++) g_dc_raw[g_dc_nraw][k] = 0.5f * (a[k] + b[k]);
+            g_dc_nraw++;
+        }
+    }
     if (g_sh_obj && g_gr_n[0] < 16 && tl->nidx == 6) {
         const uint32_t base = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0 + 1], stride = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0];
         float m[12], a[3], b[3];

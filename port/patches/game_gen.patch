@@ -1,9 +1,20 @@
 # All hand edits to the generated game code (port/gen is not tracked: it is made from each player's own EBOOT).
 # The setup scripts apply it right after allegrexrecomp emit. By hand: patch -p1 < port/patches/game_gen.patch
-# Covers: Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names.
+# Covers: five delay-slot instructions the recompiler dropped (double add 08DE861C, 08CEE020, 08DEDDDC, 08DF0174, 08A4A1AC), Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names, Eyepatch for all races. Enemy models (file size, 08B8B0A4).
 --- a/port/gen/recomp_funcs.c
 +++ b/port/gen/recomp_funcs.c
-@@ -1179895,6 +1179895,7 @@
+@@ -91788,7 +91788,9 @@
+     PSP_SP_CHECK(0x0882066Cu);
+     return;
+ }
+-void psp_func_08820634(void) { psp_body_08820634(0x08820634u); }
++void psp_func_08820634(void) {   /* HAND EDIT (extra_pa): a wand or tech mag may fill all four technique slots */
++    { extern int extra_pa_all_slots(uint32_t slot); if (extra_pa_all_slots(r_a1)) { r_v0 = 1; return; } }
++    psp_body_08820634(0x08820634u); }
+ void psp_at_0882066C(void) { psp_body_08820634(0x0882066Cu); }
+ 
+ /* ---------------------------------------------------------------
+@@ -1179895,6 +1179897,7 @@
      r_a3 = (uint32_t)(int32_t)(int16_t)psp_read16(r_s2 + 8);
      /* 089734F4  lhu        $t0, 8($s0) */
      r_t0 = psp_read16(r_s0 + 8);
@@ -11,7 +22,7 @@
      /* 089734F8  sw         $fp, 4($sp) */
      psp_write32(r_sp + 4, r_fp);
      /* 089734FC  mflo       $v1 */
-@@ -1534277,6 +1534278,7 @@
+@@ -1534277,6 +1534280,7 @@
      psp_write32(r_sp + 32, r_v0);
      { uint32_t _spc = r_sp; psp_func_08ACDB60(); PSP_SP_CALL(0x08ACDB60u, _spc, r_sp); }
      if (r_ra != 0x089E5600u) return;  /* returned past this call: keep unwinding */
@@ -19,7 +30,7 @@
      /* 089E5600  beq        $v0, $zero, 0x089E5668 */
      { int _c = (r_v0 == r_zero);
      /* 089E5604  addiu      $s4, $zero, 1 */
-@@ -1535309,6 +1535311,9 @@
+@@ -1535309,6 +1535313,9 @@
      { uint32_t _spc = r_sp; psp_func_08A3E460(); PSP_SP_CALL(0x08A3E460u, _spc, r_sp); }
      if (r_ra != 0x089E5BB8u) return;  /* returned past this call: keep unwinding */
      /* 089E5BB8  xori       $v0, $v0, 0x1C */
@@ -29,31 +40,50 @@
      r_v0 = r_v0 ^ 0x1Cu;
      /* 089E5BBC  bnel       $v0, $zero, 0x089E5C18 */
      if (r_v0 != r_zero) {
-@@ -1535372,6 +1535377,7 @@
+@@ -1535372,6 +1535379,26 @@
      r_v0 = psp_read32(r_v0 + 532);
      /* 089E5C20  ext        $v0, $v0, 1, 1 */
      r_v0 = psp_ext(r_v0, 1, 1);
-+    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_v0 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): R1 is their R */
++    /* HAND EDIT (extra_pa): the arts button lights the tab only (look 1), the game's R lights the left-hand
++     * cell only (look 2); kept as modes 6 and 7, their three colours handed over on the stack */
++    { extern int extra_pa_hud_r(void); extern int extra_pa_hud_look(int game_r);
++      const int _k = extra_pa_hud_look((int)r_v0); const int _m = extra_pa_hud_r();
++      if (_k > 0) {
++          const uint32_t _mode = 5u + (uint32_t)_k;
++          if (psp_read8(r_s1 + 292) == _mode) { psp_func_089E5C78(); return; }
++          psp_write8(r_s1 + 292, (uint8_t)_mode);
++          r_sp -= 16;
++          /* look 3 = both held (the left-hand weapon's extra arts): tab lit and the left-hand cell lit */
++          psp_write32(r_sp, _k != 2 ? 0xFF6435FFu : 0x646464B4u);
++          psp_write32(r_sp + 4, _k == 1 ? 0xFFFFFF40u : 0xFFFFFFFFu);
++          psp_write32(r_sp + 8, _k == 1 ? 0xFFFFFFFFu : 0xFFFFFF40u);
++          r_a1 = r_sp; r_a0 = r_s1; r_ra = 0x089E5C78u; r_s3 = 1;
++          { uint32_t _spc = r_sp; psp_func_089E5CD4(); PSP_SP_CALL(0x089E5CD4u, _spc, r_sp); }
++          r_sp += 16;
++          if (r_ra != 0x089E5C78u) return;
++          psp_func_089E5C78(); return;
++      }
++      if (_m >= 0) r_v0 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): R1 is their R */
      /* 089E5C24  bne        $v0, $v1, 0x089E5C54 */
      { int _c = (r_v0 != r_v1);
      /* 089E5C28  lbu        $a0, 292($s1) */
-@@ -1536390,6 +1536396,7 @@
+@@ -1536390,6 +1536417,7 @@
      r_ra = 0x089E6088u;
      /* 089E6084  ext        $a1, $a1, 1, 1 */
      r_a1 = psp_ext(r_a1, 1, 1);
-+    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes take R1 as R */
++    { extern int extra_pa_hud_names(void); const int _m = extra_pa_hud_names(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes follow the arts button */
      { uint32_t _spc = r_sp; psp_func_08ACCD9C(); PSP_SP_CALL(0x08ACCD9Cu, _spc, r_sp); }
      if (r_ra != 0x089E6088u) return;  /* returned past this call: keep unwinding */
      /* 089E6088  lw         $v1, 272($s2) */
-@@ -1536404,6 +1536411,7 @@
+@@ -1536404,6 +1536432,7 @@
      r_ra = 0x089E60A0u;
      /* 089E609C  ext        $a1, $a1, 1, 1 */
      r_a1 = psp_ext(r_a1, 1, 1);
-+    { extern int extra_pa_hud_r(void); const int _m = extra_pa_hud_r(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes take R1 as R */
++    { extern int extra_pa_hud_names(void); const int _m = extra_pa_hud_names(); if (_m >= 0) r_a1 = (uint32_t)_m; }   /* HAND EDIT (extra_pa): name boxes follow the arts button */
      { uint32_t _spc = r_sp; psp_func_08ACCDB8(); PSP_SP_CALL(0x08ACCDB8u, _spc, r_sp); }
      if (r_ra != 0x089E60A0u) return;  /* returned past this call: keep unwinding */
      /* 089E60A0  lw         $a0, 48($v0) */
-@@ -1538376,7 +1538384,50 @@
+@@ -1538376,7 +1538405,62 @@
      /* falls through into the next function */
      psp_func_089E6944();
  }
@@ -101,11 +131,23 @@
 +        r_a0 = _buf; r_a1 = r_sp + 16; r_ra = 0; psp_func_08ACD5F8();
 +        r_sp += 32; r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_v0 = _v0; r_v1 = _v1; r_a2 = _a2; r_a3 = _a3;
 +    }
++    { extern int extra_pa_name_jobs(uint32_t out[2][2]); uint32_t _j[2][2];   /* a swapped technique weapon: its two names again */
++      const int _n = extra_pa_name_jobs(_j);
++      for (int _k = 0; _k < _n; _k++) {
++        /* +48 of a name buffer = the art's id, bytes in item order (08ACD068): the HUD lays its name boxes
++         * out again when it changes (089E60A0) */
++        psp_write32(_j[_k][0] + 48, __builtin_bswap32(_j[_k][1]));
++        if (!_j[_k][1]) { psp_write16(_j[_k][0], 0); continue; }
++        const uint32_t _ra = r_ra, _a0 = r_a0, _a1 = r_a1, _v0 = r_v0, _v1 = r_v1, _a2 = r_a2, _a3 = r_a3;
++        r_sp -= 32; psp_write32(r_sp + 16, _j[_k][1]);
++        r_a0 = _j[_k][0]; r_a1 = r_sp + 16; r_ra = 0; psp_func_08ACD5F8();
++        r_sp += 32; r_ra = _ra; r_a0 = _a0; r_a1 = _a1; r_v0 = _v0; r_v1 = _v1; r_a2 = _a2; r_a3 = _a3;
++      } }
 +    psp_body_089E6940(0x089E6940u); }
  
  /* ---------------------------------------------------------------
   * psp_func_089E6944  --  96 instructions, 384 bytes
-@@ -1540836,7 +1540887,9 @@
+@@ -1540836,7 +1540920,9 @@
      PSP_SP_CHECK(0x089E75FCu);
      return;
  }
@@ -116,7 +158,7 @@
  void psp_at_089E75F0(void) { psp_body_089E7588(0x089E75F0u); }
  void psp_at_089E75F4(void) { psp_body_089E7588(0x089E75F4u); }
  
-@@ -1540930,7 +1540983,9 @@
+@@ -1540930,7 +1541016,9 @@
      PSP_SP_CHECK(0x089E7678u);
      return;
  }
@@ -127,7 +169,7 @@
  void psp_at_089E766C(void) { psp_body_089E7604(0x089E766Cu); }
  void psp_at_089E7670(void) { psp_body_089E7604(0x089E7670u); }
  
-@@ -1541019,7 +1541074,9 @@
+@@ -1541019,7 +1541107,9 @@
      PSP_SP_CHECK(0x089E76E8u);
      return;
  }
@@ -138,7 +180,7 @@
  void psp_at_089E76E4(void) { psp_body_089E7680(0x089E76E4u); }
  void psp_at_089E76E8(void) { psp_body_089E7680(0x089E76E8u); }
  
-@@ -1541108,7 +1541165,9 @@
+@@ -1541108,7 +1541198,9 @@
      PSP_SP_CHECK(0x089E7758u);
      return;
  }
@@ -149,18 +191,19 @@
  void psp_at_089E7754(void) { psp_body_089E76F0(0x089E7754u); }
  void psp_at_089E7758(void) { psp_body_089E76F0(0x089E7758u); }
  
-@@ -1579138,7 +1579197,9 @@
+@@ -1579138,7 +1579230,10 @@
      /* 089F2F08  addiu      $v0, $zero, 24 */
      r_v0 = r_zero + 24;
      /* 089F2F0C  bne        $v1, $v0, 0x089F2F4C */
 -    { int _c = (r_v1 != r_v0);
-+    /* HAND EDIT (extra_pa): with the mod on, melee and gun types 1-23 open the rod's slot window too */
-+    { extern int g_extra_pa_window;
-+      int _c = (r_v1 != r_v0) && !(g_extra_pa_window && r_v1 >= 1 && r_v1 <= 23);
++    /* HAND EDIT (extra_pa): with the mod on, every weapon that takes the extra arts (all but left-hand
++     * guns and shields) opens the rod's four-row slot window; s0 = the weapon object */
++    { extern int extra_pa_window_for(uint32_t obj);
++      int _c = (r_v1 != r_v0) && !extra_pa_window_for(r_s0);
      /* 089F2F10  addiu      $v0, $v1, -25 */
        r_v0 = r_v1 + -25;
        if (_c) goto L_089F2F4C; }
-@@ -1579512,6 +1579573,12 @@
+@@ -1579512,6 +1579607,12 @@
      /* 089F30EC  addiu      $v1, $zero, 3 */
      r_v1 = r_zero + 3;
      /* 089F30F0  bne        $v0, $v1, 0x089F3128 */
@@ -173,7 +216,15 @@
      { int _c = (r_v0 != r_v1);
      /* 089F30F4  addu       $a3, $zero, $zero */
        r_a3 = r_zero + r_zero;
-@@ -1583292,7 +1583359,9 @@
+@@ -1579533,6 +1579634,7 @@
+     r_v1 = r_s2 + 2;
+     /* 089F3110  movz       $s2, $v1, $v0 */
+     if (r_v0 == 0) r_s2 = r_v1;
++    { extern int g_extra_pa_window; if (g_extra_pa_window) r_s2 &= 3u; }   /* HAND EDIT (extra_pa): a tech mag's arts-button rows are its first two slots */
+     /* 089F3114  lui        $v0, 0x8E9 */
+     r_v0 = 0x08E90000u;
+     /* 089F3118  sll        $v1, $s2, 2 */
+@@ -1583292,7 +1583394,9 @@
      PSP_SP_CHECK(0x089F42C0u);
      return;
  }
@@ -184,7 +235,15 @@
  
  /* ---------------------------------------------------------------
   * psp_func_089F42C8  --  7 instructions, 28 bytes
-@@ -1685222,7 +1685291,7 @@
+@@ -1663505,6 +1663609,7 @@
+     default: break;
+     }
+ L_08A0C8E4: PSP_MARK(0x08A0C8E4u);
++    { extern void eyepatch_part_load(uint32_t id, uint32_t obj); eyepatch_part_load(r_s2, r_s4); }   /* Eyepatch for all races (eyepatch.c) */
+     /* 08A0C8E4  addiu      $v0, $zero, -1 */
+     r_v0 = r_zero + -1;
+     /* 08A0C8E8  beq        $s2, $v0, 0x08A0C9BC */
+@@ -1685222,7 +1685327,7 @@
      PSP_SP_CHECK(0x08A13960u);
      return;
  }
@@ -193,7 +252,7 @@
  
  /* ---------------------------------------------------------------
   * psp_func_08A13968  --  6 instructions, 24 bytes
-@@ -1754365,7 +1754434,10 @@
+@@ -1754365,7 +1754470,10 @@
      /* falls through into the next function */
      psp_func_08A297CC();
  }
@@ -205,7 +264,7 @@
  void psp_at_08A296A8(void) { psp_body_08A295F0(0x08A296A8u); }
  void psp_at_08A296B8(void) { psp_body_08A295F0(0x08A296B8u); }
  void psp_at_08A296D4(void) { psp_body_08A295F0(0x08A296D4u); }
-@@ -1782785,6 +1782857,7 @@
+@@ -1782785,6 +1782893,7 @@
      r_s0 = r_a0 + r_zero;
      { uint32_t _spc = r_sp; psp_func_08A2C5D8(); PSP_SP_CALL(0x08A2C5D8u, _spc, r_sp); }
      if (r_ra != 0x08A32144u) return;  /* returned past this call: keep unwinding */
@@ -213,7 +272,7 @@
      /* 08A32144  beql       $v0, $zero, 0x08A32188 */
      if (r_v0 == r_zero) {
      /* 08A32148  addu       $a0, $s0, $zero */
-@@ -1782797,6 +1782870,7 @@
+@@ -1782797,6 +1782906,7 @@
      r_a0 = psp_read32(r_s0 + 2184);
      { uint32_t _spc = r_sp; psp_func_08A160A4(); PSP_SP_CALL(0x08A160A4u, _spc, r_sp); }
      if (r_ra != 0x08A32154u) return;  /* returned past this call: keep unwinding */
@@ -221,7 +280,7 @@
      /* 08A32154  addiu      $a1, $zero, 1 */
      r_a1 = r_zero + 1;
      /* 08A32158  beq        $v0, $zero, 0x08A32188 */
-@@ -1804336,7 +1804410,18 @@
+@@ -1804336,7 +1804446,18 @@
      PSP_SP_CHECK(0x08A38CCCu);
      return;
  }
@@ -241,7 +300,7 @@
  void psp_at_08A38A94(void) { psp_body_08A389FC(0x08A38A94u); }
  void psp_at_08A38ACC(void) { psp_body_08A389FC(0x08A38ACCu); }
  void psp_at_08A38AF4(void) { psp_body_08A389FC(0x08A38AF4u); }
-@@ -1868686,6 +1868771,7 @@
+@@ -1868686,6 +1868807,7 @@
      /* 08A4CAD4  sltiu      $a0, $v0, 1 */
      r_a0 = psp_sltu(r_v0, (uint32_t)1);
  L_08A4CAD8: PSP_MARK(0x08A4CAD8u);
@@ -249,7 +308,7 @@
      /* 08A4CAD8  j          0x08A4CAE4 */
      /* 08A4CADC  addu       $v1, $a0, $zero */
      r_v1 = r_a0 + r_zero;
-@@ -2000769,6 +2000855,7 @@
+@@ -2000769,6 +2000891,7 @@
      r_v1 = 0x08E90000u;
      /* 08A751A0  addiu      $s0, $v1, 30340 */
      r_s0 = r_v1 + 30340;
@@ -257,7 +316,7 @@
      /* 08A751A4  addu       $a0, $s0, $zero */
      r_a0 = r_s0 + r_zero;
      /* 08A751A8  addiu      $a1, $zero, 10 */
-@@ -2138081,7 +2138168,8 @@
+@@ -2138081,7 +2138204,8 @@
      PSP_SP_CHECK(0x08AA289Cu);
      return;
  }
@@ -267,7 +326,7 @@
  
  /* ---------------------------------------------------------------
   * psp_func_08AA28A4  --  101 instructions, 560 bytes
-@@ -2138866,7 +2138954,8 @@
+@@ -2138866,7 +2138990,8 @@
      PSP_SP_CHECK(0x08AA2CCCu);
      return;
  }
@@ -277,7 +336,7 @@
  void psp_at_08AA2CC0(void) { psp_body_08AA2C64(0x08AA2CC0u); }
  
  /* ---------------------------------------------------------------
-@@ -2141310,7 +2141399,17 @@
+@@ -2141310,7 +2141435,17 @@
      { uint32_t _spc = r_sp; psp_func_08AA3938(); PSP_SP_CALL(0x08AA3938u, _spc, r_sp); }
      return;
  }
@@ -296,7 +355,7 @@
  void psp_at_08AA3870(void) { psp_body_08AA383C(0x08AA3870u); }
  void psp_at_08AA38C4(void) { psp_body_08AA383C(0x08AA38C4u); }
  void psp_at_08AA3920(void) { psp_body_08AA383C(0x08AA3920u); }
-@@ -2141636,7 +2141735,8 @@
+@@ -2141636,7 +2141771,8 @@
      PSP_SP_CHECK(0x08AA3A98u);
      return;
  }
@@ -306,7 +365,7 @@
  void psp_at_08AA3A88(void) { psp_body_08AA3A3C(0x08AA3A88u); }
  void psp_at_08AA3A8C(void) { psp_body_08AA3A3C(0x08AA3A8Cu); }
  void psp_at_08AA3A90(void) { psp_body_08AA3A3C(0x08AA3A90u); }
-@@ -2147012,7 +2147112,8 @@
+@@ -2147012,7 +2147148,8 @@
      PSP_SP_CHECK(0x08AA5604u);
      return;
  }
@@ -316,7 +375,7 @@
  
  /* ---------------------------------------------------------------
   * psp_func_08AA560C  --  94 instructions, 460 bytes
-@@ -2147617,7 +2147718,8 @@
+@@ -2147617,7 +2147754,8 @@
      PSP_SP_CHECK(0x08AA5910u);
      return;
  }
@@ -326,7 +385,7 @@
  void psp_at_08AA5908(void) { psp_body_08AA58D4(0x08AA5908u); }
  
  /* ---------------------------------------------------------------
-@@ -2149005,7 +2149107,17 @@
+@@ -2149005,7 +2149143,17 @@
      /* falls through into the next function */
      psp_func_08AA6040();
  }
@@ -345,7 +404,7 @@
  void psp_at_08AA5F8C(void) { psp_body_08AA5F5C(0x08AA5F8Cu); }
  void psp_at_08AA5FC8(void) { psp_body_08AA5F5C(0x08AA5FC8u); }
  void psp_at_08AA603C(void) { psp_body_08AA5F5C(0x08AA603Cu); }
-@@ -2149769,7 +2149881,8 @@
+@@ -2149769,7 +2149917,8 @@
      PSP_SP_CHECK(0x08AA63F8u);
      return;
  }
@@ -355,7 +414,7 @@
  void psp_at_08AA63E8(void) { psp_body_08AA639C(0x08AA63E8u); }
  void psp_at_08AA63EC(void) { psp_body_08AA639C(0x08AA63ECu); }
  void psp_at_08AA63F0(void) { psp_body_08AA639C(0x08AA63F0u); }
-@@ -2200307,8 +2200420,10 @@
+@@ -2200307,8 +2200456,10 @@
      r_ra = 0x08AB5618u;
      /* 08AB5614  lbu        $a0, 0($v0) */
      r_a0 = psp_read8(r_v0 + 0);
@@ -366,7 +425,16 @@
      /* 08AB5618  beq        $v0, $zero, 0x08AB570C */
      { int _c = (r_v0 == r_zero);
      /* 08AB561C  addu       $v1, $v0, $zero */
-@@ -3805560,12 +3805675,9 @@
+@@ -2874542,7 +2874693,7 @@
+     PSP_SP_CHECK(0x08B8B0F0u);
+     return;
+ }
+-void psp_func_08B8B0A4(void) { psp_body_08B8B0A4(0x08B8B0A4u); }
++void psp_func_08B8B0A4(void) { extern void fpb_lookup_begin(uint32_t idx, uint32_t out); extern void fpb_lookup_end(uint32_t place); fpb_lookup_begin(r_a0, r_a1); psp_body_08B8B0A4(0x08B8B0A4u); fpb_lookup_end(r_v0); }
+ void psp_at_08B8B0F0(void) { psp_body_08B8B0A4(0x08B8B0F0u); }
+ 
+ /* ---------------------------------------------------------------
+@@ -3805560,12 +3805711,9 @@
      PSP_SP_CHECK(0x08CBD7BCu);
      return;
  }
@@ -382,22 +450,33 @@
  
  /* ---------------------------------------------------------------
   * psp_func_08CBD7C4  --  54 instructions, 216 bytes
-@@ -3809620,12 +3809732,8 @@
+@@ -3809619,13 +3809767,9 @@
+     r_sp = r_sp + 16;
      PSP_SP_CHECK(0x08CBEC88u);
      return;
- }
+-}
 -static psp_hook_fn psp_hk_08CBEC60;
 -static void psp_orig_08CBEC60(void) { psp_body_08CBEC60(0x08CBEC60u); }
 -void psp_func_08CBEC60(void) {
 -    const psp_hook_fn h_ = psp_hk_08CBEC60;
 -    if (h_) { psp_hook_addr = 0x08CBEC60u; h_(psp_orig_08CBEC60); } else psp_body_08CBEC60(0x08CBEC60u);
--}
+ }
 +extern uint32_t dlc_name_ptr(uint32_t p);
 +void psp_func_08CBEC60(void) { psp_body_08CBEC60(0x08CBEC60u); r_v0 = dlc_name_ptr(r_v0); }
  void psp_at_08CBEC80(void) { psp_body_08CBEC60(0x08CBEC80u); }
  
  /* ---------------------------------------------------------------
-@@ -4548315,6 +4548423,7 @@
+@@ -3959836,6 +3959980,9 @@
+     r_a3 = r_zero + 1;
+     /* 08CEE01C  jal        0x08B05244 */
+     r_ra = 0x08CEE024u;
++    /* HAND EDIT (dropped delay slot): the recompiler left out the instruction after this jump because another function starts on it */
++    /* 08CEE020  addu       $a0, $v0, $zero */
++    r_a0 = r_v0 + r_zero;
+     { uint32_t _spc = r_sp; psp_func_08B05244(); PSP_SP_CALL(0x08B05244u, _spc, r_sp); }
+     if (r_ra != 0x08CEE024u) return;  /* returned past this call: keep unwinding */
+     /* continues at 0x08CEE024, inside psp_func_08CEE020 */
+@@ -4548315,6 +4548462,7 @@
      default: break;
      }
  L_08DA4ADC: PSP_MARK(0x08DA4ADCu);
@@ -405,7 +484,7 @@
      /* 08DA4ADC  addiu      $sp, $sp, -16 */
      r_sp = r_sp + -16;
      /* 08DA4AE0  sw         $s1, 4($sp) */
-@@ -4548489,6 +4548598,7 @@
+@@ -4548489,6 +4548637,7 @@
      PSP_ENTER(0x08DA4BD4u);
      PSP_SP_ENTER();
  L_08DA4BD4: PSP_MARK(0x08DA4BD4u);
@@ -413,7 +492,47 @@
      /* 08DA4BD4  lw         $ra, 8($sp) */
      r_ra = psp_read32(r_sp + 8);
      /* 08DA4BD8  lw         $s1, 4($sp) */
-@@ -5157707,8 +5157817,6 @@
+@@ -4749263,6 +4749412,9 @@
+     psp_write32(r_t2 + 8, r_a2);
+ L_08DE8618: PSP_MARK(0x08DE8618u);
+     /* 08DE8618  j          0x08DE83B0 */
++    /* HAND EDIT (dropped delay slot): the recompiler left out the instruction after this jump because another function starts on it */
++    /* 08DE861C  addu       $a2, $t2, $zero */
++    r_a2 = r_t2 + r_zero;
+     { uint32_t _spc = r_sp; psp_func_08DE83B0(); PSP_SP_CALL(0x08DE83B0u, _spc, r_sp); }
+     return;
+ }
+@@ -4767974,6 +4768126,9 @@
+     r_s1 = r_v0 + r_zero;
+     /* 08DEDDD8  beq        $s0, $zero, 0x08DEDE70 */
+     { int _c = (r_s0 == r_zero);
++    /* HAND EDIT (dropped delay slot): the recompiler left out the instruction after this jump because another function starts on it */
++    /* 08DEDDDC  addu       $a0, $s2, $zero */
++      r_a0 = r_s2 + r_zero;
+       if (_c) goto L_08DEDE70; }
+     /* falls into 0x08DEDDE0, owned by another function */
+     { uint32_t _spc = r_sp; psp_func_08DEDDE0(); PSP_SP_CALL(0x08DEDDE0u, _spc, r_sp); }
+@@ -4775902,6 +4776057,9 @@
+     r_v0 = psp_sltu(r_a1, r_v0);
+     /* 08DF0170  bnel       $v0, $zero, 0x08DF015C */
+     if (r_v0 != r_zero) {
++    /* HAND EDIT (dropped delay slot): the recompiler left out the instruction after this jump because another function starts on it */
++    /* 08DF0174  lw         $t0, 8($t0) */
++        r_t0 = psp_read32(r_t0 + 8);
+         PSP_LOOP(0x08DF015Cu);
+         goto L_08DF015C;
+     }
+@@ -5011465,6 +5011623,9 @@
+     { uint32_t _spc = r_sp; psp_func_08A4753C(); PSP_SP_CALL(0x08A4753Cu, _spc, r_sp); }
+     if (r_ra != 0x08A4A1A8u) return;  /* returned past this call: keep unwinding */
+     /* 08A4A1A8  j          0x08A4A20C */
++    /* HAND EDIT (dropped delay slot): the recompiler left out the instruction after this jump because another function starts on it */
++    /* 08A4A1AC  lw         $a0, 584($s1) */
++    r_a0 = psp_read32(r_s1 + 584);
+     { uint32_t _spc = r_sp; psp_func_08A4A20C(); PSP_SP_CALL(0x08A4A20Cu, _spc, r_sp); }
+     return;
+ L_08E6EC0C: PSP_MARK(0x08E6EC0Cu);
+@@ -5157707,8 +5157868,6 @@
      psp_hook_slot(0x08B8D6B0u, &psp_hk_08B8D6B0);
      psp_hook_slot(0x08B8D840u, &psp_hk_08B8D840);
      psp_hook_slot(0x08CBC59Cu, &psp_hk_08CBC59C);

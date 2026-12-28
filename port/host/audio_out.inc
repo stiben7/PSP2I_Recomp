@@ -10,7 +10,7 @@ static SDL_AudioStream *g_stream[AUDIO_CHANNELS];
 static float g_master = 1.0f;
 static SDL_AudioDeviceID g_adev;
 static struct { uint64_t end_ns; float level, ratio; int on; } g_ach[AUDIO_CHANNELS];
-static uint64_t n_au_blocks, n_au_dry, n_au_wiped, n_au_level;
+static uint64_t n_au_blocks, n_au_dry, n_au_wiped, n_au_level, n_au_dry_total;
 static uint32_t n_au_max;
 
 static int audio_open(int ch) {
@@ -43,7 +43,7 @@ static void audio_sink(int ch, const int16_t *pcm, uint32_t frames) {
     if (q > AUDIO_WIPE) { SDL_ClearAudioStream(s); q = 0; n_au_wiped++; g_ach[ch].on = 0; }
     if (q <= 0) {
         /* ran dry while the channel was playing, or the channel starts */
-        if (g_ach[ch].on && now < g_ach[ch].end_ns + 100000000ull) n_au_dry++;
+        if (g_ach[ch].on && now < g_ach[ch].end_ns + 100000000ull) { n_au_dry++; n_au_dry_total++; }
         SDL_PutAudioStreamData(s, quiet, sizeof quiet);
         q = AUDIO_RESERVE;
         g_ach[ch].level = (float)AUDIO_RESERVE;

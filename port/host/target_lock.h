@@ -10,3 +10,4 @@ uint32_t target_lock_buttons(uint32_t buttons);
 /* the chat window is open (lobby or mission): L1/R1 are its L and R */
 int chat_open_now(void);
 void target_lock_reset(void);
+int target_lock_in_play(void);

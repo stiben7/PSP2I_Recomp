@@ -148,7 +148,8 @@ static void readme(void) {
           "  cheats.ini           codes in the CWCheat format; all of them are on while the mod is on\n"
           "  boost.txt            effect colours: \"<texture hash> <gain> [RRGGBB]\" or \"<hash> tint RRGGBB RRGGBB\"\n"
           "  photon_arts=element  (in mod.ini) Photon Arts take the colour of the weapon's element\n"
-          "  extra_photon_arts=on (in mod.ini) melee weapons and guns get R+Triangle and R+Square Photon Arts\n\n"
+          "  extra_photon_arts=on (in mod.ini) melee weapons and guns get L+Triangle and L+Square Photon Arts\n\n"
+
           "When two mods change the same thing, the one later in the alphabet wins.\n", f);
     fclose(f);
 }
@@ -167,7 +168,11 @@ static void builtin_mods(void) {
             FILE *f = fopen(p, "wb");
             if (f) { fwrite(b->data, 1, (size_t)b->len, f); fclose(f); fprintf(stderr, "mods: installed %s/%s\n", b->dir, b->file); }
         }
-        if (first) {
+        /* cheat-like mods are carried but never switched on for the player */
+        static const char *const OFF_BY_DEFAULT[] = { "Developer-Test-Missions", "Unlock-Open-Missions", "Unlock-Story-Missions", NULL };
+        int opt_in = 0;
+        for (int k = 0; OFF_BY_DEFAULT[k]; k++) if (!strcmp(OFF_BY_DEFAULT[k], b->dir)) opt_in = 1;
+        if (first && !opt_in) {
             int have = 0;
             for (int k = 0; k < g_nwant; k++) if (!strcmp(g_want[k], b->dir)) have = 1;
             if (!have && g_nwant < MAX_MODS) g_want[g_nwant++] = strdup(b->dir);

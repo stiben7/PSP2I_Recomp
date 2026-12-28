@@ -4,6 +4,9 @@
 #include "gl_load.h"
 #include "gl_ge.h"
 #include "texpack.h"
+#include "texfetch.h"
+#include "hitch.h"
+#include "eyepatch.h"
 #include "compose.h"
 #include "font_hd.h"
 
@@ -261,6 +264,7 @@ static uint32_t g_tex_recol;   /* 0x1RRGGBB: the last texture_view() texture is 
 #define FX_TEX_N 65536
 static uint32_t g_fx_recol[FX_TEX_N], g_fx_map[FX_TEX_N][4]; static uint16_t g_fx_boost[FX_TEX_N];
 static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_recol[t] = 0; g_fx_boost[t] = 0; memset(g_fx_map[t], 0, sizeof g_fx_map[t]); } }
+static uint32_t g_tex_dh;     /* the last texture_view() texture's data hash, 0 if none */
 static float g_tex_boost;   /* the last texture_view() texture's effect colour boost (hdui/boost.txt), 0 if none */
 static uint32_t g_vb_pos;
 
@@ -501,11 +505,12 @@ GLSL_HEADER
 "    vec3 b = c.rgb * key + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
 "    if (psu) b = c.rgb * key * vec3(1.0 + 0.035 * tk - 0.03 * (1.0 - tk), 1.0, 1.0 - 0.035 * tk + 0.05 * (1.0 - tk)) + rim * (c.rgb * 0.75 + 0.10) + shine * (c.rgb + 0.15);\n"
 "    if (CL.w > 2.5) {\n"
-"      vec3 tg = RF.xyz - n * dot(n, RF.xyz) + n * 0.10;\n"
+"      vec3 tg = RF.xyz - n * dot(n, RF.xyz);\n"
 "      if (dot(tg, tg) > 1e-6) {\n"
-"        float th = dot(normalize(tg), normalize(CL.xyz + e));\n"
-"        float band = pow(sqrt(max(1.0 - th * th, 0.0)), 70.0) * smoothstep(-0.1, 0.5, nl) * smoothstep(0.0, 0.25, ne) * 0.55;\n"
-"        b += band * (c.rgb * 0.9 + 0.25 + 0.2 * dot(c.rgb, vec3(0.3, 0.59, 0.11)));\n"
+"        float lm = dot(c.rgb, vec3(0.3, 0.59, 0.11));\n"
+"        float th = dot(normalize(normalize(tg) + n * (0.03 + (lm - 0.25) * 0.6)), normalize(CL.xyz + e));\n"
+"        float band = pow(sqrt(max(1.0 - th * th, 0.0)), 110.0) * smoothstep(0.0, 0.5, nl) * smoothstep(0.0, 0.25, ne) * (CL.w - 3.0) * 0.84;\n"
+"        b += band * min(0.2 + 1.6 * lm, 1.0) * (vec3(0.47, 0.48, 0.54) + 0.5 * c.rgb);\n"
 "      }\n"
 "    }\n"
 /* optional reflections: hard, grey surfaces (metal, armour, shells) mirror a bright sky and a dark ground */
@@ -627,6 +632,10 @@ GLSL_HEADER
 "    if (l > 0.0) wn /= l;\n"
 "  }\n"
 "  if (lit) col = light(col / 255.0, wp, wn) * 255.0;\n"
+"  else if (co >= 0 && (flags & 0xFF00) != 0) {\n"      /* Lift dark areas: the darkest painted-in scenery light comes up, bright stays */
+"    float lf = float((flags >> 8) & 255) * 0.01, ll = max(col.r, max(col.g, col.b)) / 255.0, la = 1.0 - ll;\n"
+"    col.rgb += lf * la * la * la * 255.0;\n"
+"  }\n"
 "  v_n = lit && no >= 0 ? m33(3, wn) : vec3(0.0); v_p = m43(3, wp);\n"
 "  v_rn = no >= 0 ? m33(3, wn) : vec3(0.0);\n"
 "  vec2 t;\n"
@@ -1194,27 +1203,29 @@ static void pack_evict(void) {
         for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == g_pack_gl[lru]) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
         { fx_forget(g_pack_gl[lru]); glDeleteTextures(1, &g_pack_gl[lru]); }
         g_pack_gl[lru] = 0;
+        texfetch_forget(lru);
         g_pack_total -= g_pack_bytes[lru];
         g_pack_bytes[lru] = 0;
     }
 }
 static uint64_t n_tex_hd, n_tex_hd_loads, n_tex_hd_ns;
-static GLuint pack_gl(int i) {
-    if (!g_pack_gl) {
-        g_pack_n = texpack_count();
-        g_pack_gl = (GLuint *)calloc((size_t)g_pack_n, sizeof *g_pack_gl);
-        g_pack_bad = (uint8_t *)calloc((size_t)g_pack_n, 1);
-        g_pack_use = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_use);
-        g_pack_bytes = (uint32_t *)calloc((size_t)g_pack_n, sizeof *g_pack_bytes);
-        if (!g_pack_gl || !g_pack_bad || !g_pack_use || !g_pack_bytes) { g_pack_n = 0; return 0; }
-    }
-    if (i < 0 || i >= g_pack_n || g_pack_bad[i]) return 0;
-    g_pack_use[i] = ++g_pack_clock;
-    if (g_pack_gl[i]) return g_pack_gl[i];
-    const uint64_t t0 = ring_now();
-    int w = 0, h = 0;
-    uint8_t *px = texpack_load(i, &w, &h);
-    if (!px) { g_pack_bad[i] = 1; return 0; }
+static uint64_t n_tex_hd_pre, n_tex_hd_pre_ns, n_tex_hd_ahead, n_tex_hd_ahead_ns;
+/* the last images the drawing thread had to load on the spot, for the hitch log (hitch.c) */
+#define HL_N 16
+static struct { int ent; float ms; } g_hl[HL_N];
+static uint64_t g_hl_seq;
+static int pack_arrays(void) {
+    if (g_pack_gl) return 1;
+    g_pack_n = texpack_count();
+    g_pack_gl = (GLuint *)calloc((size_t)g_pack_n, sizeof *g_pack_gl);
+    g_pack_bad = (uint8_t *)calloc((size_t)g_pack_n, 1);
+    g_pack_use = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_use);
+    g_pack_bytes = (uint32_t *)calloc((size_t)g_pack_n, sizeof *g_pack_bytes);
+    if (!g_pack_gl || !g_pack_bad || !g_pack_use || !g_pack_bytes) { g_pack_n = 0; return 0; }
+    return 1;
+}
+/* decoded pixels -> GL texture with mipmaps; frees px */
+static GLuint pack_upload(int i, uint8_t *px, int w, int h) {
     twin_flush();
     GLuint t = 0;
     glGenTextures(1, &t);
@@ -1227,10 +1238,51 @@ static GLuint pack_gl(int i) {
     g_pack_bytes[i] = (uint32_t)((uint64_t)w * (uint64_t)h * 4u * 4u / 3u);   /* with mipmaps */
     g_pack_total += g_pack_bytes[i];
     pack_evict();
-    if (!g_pack_gl[i]) return 0;   /* larger than the whole budget */
-    n_tex_hd_loads++;
-    n_tex_hd_ns += ring_now() - t0;
+    return g_pack_gl[i];   /* 0: larger than the whole budget */
+}
+static GLuint pack_gl(int i) {
+    if (!pack_arrays()) return 0;
+    if (i < 0 || i >= g_pack_n || g_pack_bad[i]) return 0;
+    g_pack_use[i] = ++g_pack_clock;
+    if (g_pack_gl[i]) return g_pack_gl[i];
+    const uint64_t t0 = ring_now();
+    int w = 0, h = 0;
+    uint8_t *px = NULL;
+    const int pre = texfetch_take(i, &px, &w, &h);   /* decoded by a worker already? */
+    if (!pre) px = texpack_load(i, &w, &h);
+    if (!px) { g_pack_bad[i] = 1; return 0; }
+    const GLuint t = pack_upload(i, px, w, h);
+    if (!t) return 0;
+    const uint64_t dt = ring_now() - t0;
+    if (pre) { n_tex_hd_pre++; n_tex_hd_pre_ns += dt; }
+    else {
+        n_tex_hd_loads++;
+        n_tex_hd_ns += dt;
+        g_hl[g_hl_seq % HL_N].ent = i; g_hl[g_hl_seq % HL_N].ms = (float)((double)dt / 1e6); g_hl_seq++;
+    }
     return t;
+}
+/* once a frame: upload a few of the images the workers prepared, before any draw asks for them */
+static void pack_pump(void) {
+    static uint64_t last_f;
+    const uint64_t f = frame_no();
+    if (f == last_f) return;
+    last_f = f;
+    if (f % 120 == 0) {   /* a GL error means a draw went wrong somewhere in the last two seconds */
+        const GLenum err = glGetError();
+        if (err != GL_NO_ERROR) hitch_note("GL error 0x%04X (frame %llu)", (unsigned)err, (unsigned long long)f);
+    }
+    const uint64_t t0 = ring_now();
+    int ent, w, h;
+    uint8_t *px;
+    while (texfetch_next(&ent, &px, &w, &h)) {
+        if (!pack_arrays() || ent < 0 || ent >= g_pack_n || g_pack_gl[ent] || g_pack_bad[ent]) { texpack_free(px); continue; }
+        g_pack_use[ent] = ++g_pack_clock;
+        pack_upload(ent, px, w, h);
+        n_tex_hd_ahead++;
+        if (ring_now() - t0 > 2000000ull) break;   /* 2 ms a frame */
+    }
+    n_tex_hd_ahead_ns += ring_now() - t0;
 }
 
 /* Index maps (texpack_is_index): painted with the live palette into a GL texture per (image, palette),
@@ -1404,6 +1456,68 @@ static void cmp_drop_all(void) {
     for (int i = 0; i < CMP_CACHE; i++) if (g_cmp[i].tex) { fx_forget(g_cmp[i].tex); glDeleteTextures(1, &g_cmp[i].tex); g_cmp[i].tex = 0; }
 }
 /* base: the pack's finished picture for this sheet, if any (entry, or -1): it fills what no HD part covers */
+/* Face shading (Graphics): on a rebuilt face sheet the painted shading is deepened (each colour's ratio to the
+   plain skin colour raised to a power, so it follows whatever skin colour the player chose) and the baked shape
+   shading (compose_face_shade) is multiplied in, leaning warm like painted skin shadow. */
+static int g_face_shade = 80;
+void gl_ge_set_face_shading(int pct) {
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    if (pct != g_face_shade) { g_face_shade = pct; gl_ge_textures_changed(); }
+}
+static void face_shade_px(uint32_t *px, const uint8_t *ix, const uint8_t *fs, size_t n, const uint32_t *pal) {
+    size_t hist[256] = { 0 };
+    for (size_t i = 0; i < n; i++) if (fs[i]) hist[ix[i]]++;
+    /* the plain skin colour = the middle one by brightness of the face's pixels. (Not the most common colour: on a
+       face with no flat area that can be a highlight, and the whole face then went dark.) */
+    int ord[256], mode = 0;
+    float lum[256];
+    size_t total = 0, run = 0;
+    for (int i = 0; i < 256; i++) {
+        lum[i] = 0.30f * (float)(pal[i] & 255u) + 0.59f * (float)((pal[i] >> 8) & 255u) + 0.11f * (float)((pal[i] >> 16) & 255u);
+        total += hist[i];
+        int j = i;
+        for (; j > 0 && lum[ord[j - 1]] > lum[i]; j--) ord[j] = ord[j - 1];
+        ord[j] = i;
+    }
+    if (!total) return;
+    for (int i = 0; i < 256; i++) { run += hist[ord[i]]; if (run * 2 >= total) { mode = ord[i]; break; } }
+    /* 100% here is half of the first version's range: the user found anything above that too much */
+    const float k = 1.0f + 0.9f * (float)g_face_shade * 0.01f, t = 0.7f * (float)g_face_shade * 0.01f;
+    uint32_t dp[256];
+    for (int i = 0; i < 256; i++) {
+        /* only shading of the skin itself is deepened: a colour of another hue (make-up, tattoos, brows) keeps its
+           strength, and anything lighter than the plain skin stays as it is */
+        float r[3], lo = 1e9f, hi = 0.0f, mean = 0.0f;
+        for (int c = 0; c < 3; c++) {
+            const float b = (float)((pal[mode] >> (8 * c)) & 255u);
+            r[c] = (float)((pal[i] >> (8 * c)) & 255u) / (b < 1.0f ? 1.0f : b);
+            lo = r[c] < lo ? r[c] : lo; hi = r[c] > hi ? r[c] : hi; mean += r[c] * (1.0f / 3.0f);
+        }
+        float wgt = 1.0f - ((hi - lo) / (mean < 0.05f ? 0.05f : mean) - 0.15f) / 0.35f;
+        wgt = wgt < 0.0f ? 0.0f : wgt > 1.0f ? 1.0f : wgt;
+        const float ke = 1.0f + (k - 1.0f) * wgt;
+        uint32_t o = pal[i] & 0xFF000000u;
+        for (int c = 0; c < 3; c++) {
+            const float b = (float)((pal[mode] >> (8 * c)) & 255u);
+            const float q = r[c] >= 1.0f ? (float)((pal[i] >> (8 * c)) & 255u) : b * powf(r[c] < 0.05f ? 0.05f : r[c], ke);
+            o |= (uint32_t)(q > 255.0f ? 255.0f : q) << (8 * c);
+        }
+        dp[i] = o;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (!fs[i]) continue;
+        const uint32_t c = dp[ix[i]];
+        /* shape shadow on skin is warm, not grey: red is taken down least, blue most */
+        float d = t * (1.0f - (float)fs[i] * (1.0f / 255.0f));
+        d = d > 0.7f ? 0.7f : d;
+        const float mr = 1.0f - 0.80f * d, mg = 1.0f - 1.05f * d, mb = 1.0f - 1.22f * d;
+        const uint32_t r = (uint32_t)((float)(c & 255u) * mr), g = (uint32_t)((float)((c >> 8) & 255u) * mg), b = (uint32_t)((float)((c >> 16) & 255u) * (mb < 0.0f ? 0.0f : mb));
+        px[i] = (c & 0xFF000000u) | b << 16 | g << 8 | r;
+    }
+    static int once;
+    if (!once) { once = 1; fprintf(stderr, "compose: face shading applied (strength %d%%)\n", g_face_shade); }
+}
+
 static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) {
     uint64_t sig = 0;
     uint8_t *mask = NULL;
@@ -1415,6 +1529,7 @@ static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) 
     uint32_t pal[256];
     psp_gpu_palette256(pal);
     uint64_t key = sig ^ ((uint64_t)data_hash << 17);
+    key = (key ^ (uint64_t)g_face_shade) * 1099511628211ull;
     for (int i = 0; i < 256; i++) key = (key ^ pal[i]) * 1099511628211ull;
     int slot = -1;
     for (int i = 0; i < CMP_CACHE; i++) {
@@ -1429,6 +1544,11 @@ static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) 
     uint8_t *bp = base >= 0 ? texpack_load(base, &bw, &bh) : NULL;
     if (bp && (bw != w || bh != h)) { texpack_free(bp); bp = NULL; }
     for (size_t i = 0, n = (size_t)w * h; i < n; i++) px[i] = bp && !mask[i] ? ((const uint32_t *)bp)[i] : pal[ix[i]];
+    if (g_face_shade > 0) {
+        extern uint8_t *compose_face_shade(uint32_t, int, int);
+        uint8_t *fs = compose_face_shade(st->tex_addr, (int)st->tex_w, (int)st->tex_h);
+        if (fs) { face_shade_px(px, ix, fs, (size_t)w * h, pal); free(fs); }
+    }
     if (bp) texpack_free(bp);
     free(ix); free(mask);
     twin_flush();
@@ -1460,6 +1580,7 @@ static volatile int g_pack_reload;
 void gl_ge_reload_pack(void) { g_pack_reload = 1; }
 static void pack_reload_now(void) {
     twin_flush();
+    texfetch_reset();
     for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used) { if (g_tex[k].rep && g_tex[k].rep != g_tex[k].hd) g_tex[k].rep = 0; g_tex[k].hash = ~0ull; g_tex[k].check_frame = 0; }
     if (g_pack_gl) {
         for (int i = 0; i < g_pack_n; i++) if (g_pack_gl[i]) { fx_forget(g_pack_gl[i]); glDeleteTextures(1, &g_pack_gl[i]); }
@@ -1472,12 +1593,30 @@ static void pack_reload_now(void) {
     compose_pack_reloaded();
     g_pack_total = 0; g_pack_n = 0;
     const int n = texpack_reload();
+    texfetch_resume();
     fprintf(stderr, "texpack: reloaded (%d keys, %d images)\n", n, texpack_count());
 }
 
 static tex_entry *tex_get_inner(const psp_gpu_state *st);
+static tex_entry *eyepatch_tex(const psp_gpu_state *st) {   /* the eyepatch's own picture (eyepatch.c): not in the game's memory */
+    static tex_entry e;
+    static uint64_t have;
+    int w = 0, h = 0;
+    const uint8_t *px = eyepatch_art(st->tex_key, &w, &h);
+    if (!px) return NULL;
+    if (e.tex && ((int)e.w != w || (int)e.h != h)) { twin_flush(); fx_forget(e.tex); glDeleteTextures(1, &e.tex); e.tex = 0; }
+    if (!e.tex) { e.tex = new_texture((uint32_t)w, (uint32_t)h); e.w = (uint32_t)w; e.h = (uint32_t)h; e.used = 1; have = 0; }
+    if (have != st->tex_key) {
+        have = st->tex_key;
+        twin_flush();
+        glBindTexture(GL_TEXTURE_2D, e.tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    e.key = st->tex_key;
+    return &e;
+}
 static tex_entry *tex_get(const psp_gpu_state *st) {
-    tex_entry *e = tex_get_inner(st);
+    tex_entry *e = (st->tex_key & ~0xFFull) == EYEPATCH_TEX_KEY ? eyepatch_tex(st) : tex_get_inner(st);
     if (e && e->charsel) g_charsel_frame = frame_no();
     g_tex_hair = e && e->hair;
     g_tex_line = e && e->line;
@@ -1485,6 +1624,7 @@ static tex_entry *tex_get(const psp_gpu_state *st) {
 }
 static tex_entry *tex_get_inner(const psp_gpu_state *st) {
     if (g_pack_reload) { g_pack_reload = 0; pack_reload_now(); }
+    pack_pump();
     if (g_tex_relook) {
         g_tex_relook = 0;
         for (int i = 0; i < MAX_TEX; i++) if (g_tex[i].used) { g_tex[i].hash = ~0ull; g_tex[i].check_frame = 0; }
@@ -1518,7 +1658,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         const int ent = texpack_find_current();
         e->charsel = texpack_last_data == CHARSEL_BACKDROP;
         e->dhash = texpack_last_data;
-        e->hair = !from_vram && hair_is(e->dhash);
+        { extern int compose_sheet_has(uint32_t, int (*)(uint32_t)); e->hair = !from_vram && (hair_is(e->dhash) || (st->tex_psm == 5 && compose_sheet_has(st->tex_addr, hair_is))); }
         e->line = !from_vram && line_is(e->dhash);
         dump = ent < 0 && !from_vram && texpack_dumping();
         /* CLUT8 character sheets: built from HD parts (compose.c), ahead of a finished picture from the pack
@@ -1853,6 +1993,7 @@ static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float
     tex_entry *e = tex_get(st);
     scale[0] = 1.0f / (float)st->tex_w;
     scale[1] = 1.0f / (float)st->tex_h;
+    g_tex_dh = e ? e->dhash : 0;
     g_tex_boost = e ? texpack_boost(e->dhash) : 0.0f;
     g_tex_recol = e ? texpack_recolour(e->dhash) : 0;
     {
@@ -2082,6 +2223,37 @@ static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *
     return t;
 }
 
+/* Room lights. The rooms carry their own light pass: plain coloured geometry (16-bit colour, 16-bit positions, no
+ * picture, no normals) added over the room with depth writes off: a beam under each lamp, pools on the floor.
+ * It is stored very dim. When the option is on, that pass is drawn again once or twice with a blend that
+ * cannot overshoot (new = light + old * (1 - light)), so bright floors keep their detail. */
+/* Lift dark areas: scenery carries its light painted into its vertex colours, and some areas (the relic caves)
+ * store it nearly black. 1 gentle, 2 strong: tl_flush marks plain scenery batches and the vertex program raises
+ * their darkest colours. Lit things (characters), effects and anything drawn without depth writes are left alone. */
+static volatile int g_lift;
+static volatile int g_lift_pct;      /* tuning (set_now debug_lift=N): how far black comes up, in percent of full light; 0 = the option's own value */
+void gl_ge_set_dark_lift(int m) { g_lift = m < 0 || m > 2 ? 0 : m; }
+void gl_ge_debug_lift(int pct) { g_lift_pct = pct < 0 ? 0 : pct > 255 ? 255 : pct; fprintf(stderr, "gl: lift dark areas: tuning value %d%%\n", g_lift_pct); }
+static volatile int g_roomlt;
+static int g_roomlt_st, g_roomlt_said;
+void gl_ge_set_room_lights(int m) { g_roomlt = m < 0 || m > 2 ? 0 : m; g_roomlt_said = 0; }
+static int roomlt_state(const psp_gpu_state *st) {
+    return g_roomlt && st->blend && !st->clear && !st->through && !st->tex && st->bsrc == 2 && st->bdst == 10 && st->beq == 0 &&
+           (st->fixb & 0xFFFFFF) == 0xFFFFFF && !st->zwrite && st->ztest;
+}
+
+/* diagnostic (set_now debug_fog=off): the game's distance fog left out, to tell fog from dark surfaces */
+static volatile int g_curtain_off;
+static int g_curtain_said;
+void gl_ge_set_curtain(int off) { g_curtain_off = off != 0; g_curtain_said = 0; }
+static volatile int g_dbg_band;      /* diagnostic (set_now debug_band=log|off|on): the camera-near untextured band layer logged (1) or left out (2) */
+static int g_dbg_band_said;
+void gl_ge_debug_band(int m) { g_dbg_band = m; g_dbg_band_said = 0; fprintf(stderr, "gl: band layer: debug_band %d\n", m); }
+static volatile int g_dbg_nofog;
+static uint32_t g_dbg_fog_col = 0xFFFFFFFFu;
+static int g_dbg_fog_said;
+void gl_ge_debug_fog(int off) { g_dbg_nofog = off; g_dbg_fog_said = 0; g_dbg_fog_col = 0xFFFFFFFFu; fprintf(stderr, "gl: fog: %s by debug_fog\n", off ? "left out" : "as the game sets it"); }
+
 static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLuint tex, const draw_prog *p,
                        const float uvs[2]) {
     bind_target(t, d);
@@ -2094,6 +2266,7 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
     int approx = 0;
     apply_blend(st, &approx);
     if (approx) n_approx++;
+    g_roomlt_st = roomlt_state(st);
     const uint32_t recol = tex && tex < FX_TEX_N && st->tex && st->blend && !st->clear ? g_fx_recol[tex] : 0;
     const uint32_t boost = tex && tex < FX_TEX_N && st->tex && !recol ? g_fx_boost[tex] : 0;
     if (recol && st->beq != 0) glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);   /* subtracted light: added instead */
@@ -2105,7 +2278,8 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
                 (float)((st->env >> 16) & 0xFF) / 255.0f, 0.0f);
     glUniform4ui(p->tf, (GLuint)(st->tex != 0), (GLuint)st->tfunc, (GLuint)st->trgba, (GLuint)st->tdbl);
     glUniform4ui(p->at, (GLuint)(st->atest && !st->clear), (GLuint)st->afunc, st->aref, st->amask);
-    glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear), (GLuint)boost, (GLuint)recol);
+    if (st->fog && !st->clear && !st->through && g_dbg_fog_said < 24 && st->fog_color != g_dbg_fog_col) { g_dbg_fog_col = st->fog_color; g_dbg_fog_said++; fprintf(stderr, "gl: fog: colour %06X (b g r)\n", st->fog_color); }
+    glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear && !g_dbg_nofog), (GLuint)boost, (GLuint)recol);
     {
         static const uint32_t none[4];
         const uint32_t *m = tex && tex < FX_TEX_N && st->tex && !recol ? g_fx_map[tex] : none;
@@ -2152,13 +2326,17 @@ static void sh_note(const GLint *li, uint32_t ifirst);
 static void sh_frame(void);
 static void sh_late(const psp_gpu_state *st);
 static void bl_note(const psp_gpu_state *st);
+static void bl_late(const psp_gpu_state *st);
 static void bl_line_keep(void);
 static void bl_line_state(void);
+static int rl_keep(void);
 static int g_bll_replay;   /* tl_flush is re-drawing a kept armor line batch into the glow's line picture */
 static int sh_is_decal_cpu(const psp_gpu_state *st, int nverts);
 static void sh_note_dark(const psp_gpu_state *st, int n, const char *path);
 static uint64_t n_sh_hidden;
 static volatile int g_sh_mode, g_sh_ao, g_sh_char;
+static uint64_t g_tm_note_ns, g_tm_note_frames, g_tm_note_at;   /* pass timing: see gl_shadow.inc */
+static uint64_t tm_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static volatile int g_cap_on;
 static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o);
 static void sh_reflect(const GLint *li, const float *cl, float *o);
@@ -2416,7 +2594,7 @@ static int text_respace(const psp_gpu_state *st, const psp_gpu_vertex *v, int nv
 static int gl_draw_inner(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int nverts) {
     tl_flush();
     if (nverts <= 0 || (uint32_t)nverts > VB_VERTS) return 1;
-    if ((st_in->through || st_in->clear) && !g_ip) sh_late(st_in);
+    if ((st_in->through || st_in->clear) && !g_ip) { sh_late(st_in); bl_late(st_in); }
     bl_note(st_in);
     if (st_in->clear && (st_in->clear_which & 4)) sh_frame();
     if (sh_is_decal_cpu(st_in, nverts)) { n_sh_hidden++; return 0; }
@@ -2571,6 +2749,9 @@ tl_uploaded:;
     GLint li[PSP_TL_NI * 4];
     memcpy(li, B.i, sizeof li);
     li[4 * PSP_TL_I_LAYOUT0 + 1] = (GLint)(vfirst + B.base);
+    if ((g_lift || g_lift_pct) && !B.st.through && !B.st.clear && B.st.zwrite && B.st.ztest && (!B.st.blend || (B.st.bsrc == 2 && B.st.bdst == 3 && B.st.beq == 0)) &&
+        !(li[4 * PSP_TL_I_LAYOUT2 + 1] & 1) && ((li[4 * PSP_TL_I_LAYOUT0 + 2] >> 2) & 7) != 0 && ((li[4 * PSP_TL_I_LAYOUT0 + 2] >> 7) & 3) == 2)
+        li[4 * PSP_TL_I_LAYOUT2 + 1] |= (g_lift_pct ? g_lift_pct : g_lift == 2 ? 90 : 50) << 8;
     tl_pick(li);
     draw_state(&B.st, B.t, B.d, B.tex, &g_tlp, B.uvs);
     tl_send_u(B.u);
@@ -2582,10 +2763,38 @@ tl_uploaded:;
         sh_reflect(li, cl, rf);
         if ((rf[3] > 0.0f || g_tl_rf_sent[3] > 0.0f || cl[3] > 1.5f) && memcmp(rf, g_tl_rf_sent, sizeof rf)) { glUniform4f(u_tl_rf, rf[0], rf[1], rf[2], rf[3]); memcpy(g_tl_rf_sent, rf, sizeof rf); }
     }
-    if (g_bll_replay) { bl_line_state(); tl_issue(li, ifirst, B.nidx, B.cull); return; }
+    if (g_bll_replay) { bl_line_state(); g_roomlt_st = 0; tl_issue(li, ifirst, B.nidx, B.cull); return; }
+    /* Dark curtain: some areas (the seabed relic) hang a near-black see-through band in front of the camera that slides
+       over the picture when the view tilts up. Graphics > Dark curtain = Removed leaves that one batch out. It is told
+       apart by all of: untextured, plain alpha blend, no depth write, 24 vertices of colour + float position, 36 indices,
+       and a first vertex that is black and almost opaque. */
+    if (g_curtain_off && !B.st.tex && B.st.blend && B.st.bsrc == 2 && B.st.bdst == 3 && B.st.beq == 0 && !B.st.zwrite && !B.st.through &&
+        B.nidx == 36 && vb == 384 && li[4 * PSP_TL_I_LAYOUT0 + 2] == 0x19C) {
+        const uint8_t *c0 = (const uint8_t *)g_tlb_v;
+        if (c0[0] < 16 && c0[1] < 16 && c0[2] < 16 && c0[3] >= 0xE0) {
+            if (!g_curtain_said) { g_curtain_said = 1; fprintf(stderr, "gl: dark curtain: the camera-near band (alpha %02X) is left out\n", c0[3]); }
+            return;
+        }
+    }
+    if (g_dbg_band && !B.st.tex && B.st.blend && B.st.bsrc == 2 && B.st.bdst == 3 && B.st.beq == 0 && !B.st.zwrite && !B.st.through && B.nidx == 36) {
+        if (g_dbg_band_said < 2) {
+            g_dbg_band_said++;
+            char hx[3 * 96 + 1]; int n = 0;
+            for (int k = 0; k < 96 && (size_t)k < vb; k++) n += snprintf(hx + n, sizeof hx - (size_t)n, "%02X ", ((const uint8_t *)g_tlb_v)[k]);
+            fprintf(stderr, "gl: band layer: vertex type %X, stride %d, %u bytes, ztest %d, first bytes %s\n", li[4 * PSP_TL_I_LAYOUT0 + 2], li[4 * PSP_TL_I_LAYOUT0], (unsigned)vb, B.st.ztest, hx);
+        }
+        if (g_dbg_band == 2) return;
+    }
+    if (g_roomlt_st && (li[4 * PSP_TL_I_LAYOUT0 + 2] & 0x1FF) == (6 << 2 | 2 << 7) && rl_keep()) return;   /* drawn softened at the end of the scene */
     tl_issue(li, ifirst, B.nidx, B.cull);
     if (B.line) bl_line_keep();
-    if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) sh_note(li, ifirst);
+    if ((g_sh_mode || g_sh_char || g_cap_on) && !g_ip) {
+        if (frame_no() % 61u) sh_note(li, ifirst);
+        else {   /* one picture in 61: what noting the casters costs this thread */
+            if (g_tm_note_at != frame_no()) { g_tm_note_at = frame_no(); g_tm_note_frames++; }
+            const uint64_t t0 = tm_now(); sh_note(li, ifirst); g_tm_note_ns += tm_now() - t0;
+        }
+    }
     if (g_ip && twin_ready(B.t)) {
         tq_entry *q = tq_add(B.t);
         q->kind = 1; q->st = B.st; q->d = B.d; q->uvs[0] = B.uvs[0]; q->uvs[1] = B.uvs[1];
@@ -2628,6 +2837,12 @@ static void tl_issue(const GLint *li, uint32_t ifirst, int nidx, int cull) {
         if (g_round_tune) { g_round_tune = 0; glUniform4f(g_tlv[1].rnd, 1.0f, g_round_max, g_round_px, g_round_alpha); fprintf(stderr, "gl: rounding: up to %.0f pieces, %.0f px each, strength %.2f\n", (double)g_round_max, (double)g_round_px, (double)g_round_alpha); }
     }
     glDrawElements(g_round_on ? 0x000E /* GL_PATCHES */ : GL_TRIANGLES, nidx, GL_UNSIGNED_INT, (const void *)(uintptr_t)ifirst);
+    if (g_roomlt_st && (li[4 * PSP_TL_I_LAYOUT0 + 2] & 0x1FF) == (6 << 2 | 2 << 7)) {   /* colour 4444, 16-bit positions, nothing else */
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ZERO);
+        for (int k = 0; k < g_roomlt; k++) glDrawElements(g_round_on ? 0x000E : GL_TRIANGLES, nidx, GL_UNSIGNED_INT, (const void *)(uintptr_t)ifirst);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ZERO);
+        if (!g_roomlt_said) { g_roomlt_said = 1; fprintf(stderr, "gl: room lights: a light pass of %d triangles drawn %d more times\n", nidx / 3, g_roomlt); }
+    }
     if (cull) glDisable(GL_CULL_FACE);
     n_tl_gl_draws++;
 }
@@ -3106,10 +3321,11 @@ GLSL_HEADER
 "uniform vec4 G;\n"
 "vec3 grade(vec3 c) {\n"
 "  if (G.x <= 0.0) return c;\n"
+"  vec3 c0 = c; float k0 = smoothstep(0.06, 0.40, max(c.r, max(c.g, c.b)));\n"   /* dark tones stay as the game drew them */
 "  c = pow(c, vec3(G.z));\n"
 "  c = (c - 0.5) * G.x + 0.5;\n"
 "  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
-"  return clamp(mix(vec3(l), c, G.y), 0.0, 1.0);\n"
+"  return mix(c0, clamp(mix(vec3(l), c, G.y), 0.0, 1.0), k0);\n"
 "}\n"
 "void main() { o_c = vec4(grade(texture(F, v_uv).rgb), 1.0); }\n";
 
@@ -3120,10 +3336,11 @@ GLSL_HEADER
 "uniform vec4 G;\n"
 "vec3 grade(vec3 c) {\n"
 "  if (G.x <= 0.0) return c;\n"
+"  vec3 c0 = c; float k0 = smoothstep(0.06, 0.40, max(c.r, max(c.g, c.b)));\n"   /* dark tones stay as the game drew them */
 "  c = pow(c, vec3(G.z));\n"
 "  c = (c - 0.5) * G.x + 0.5;\n"
 "  float l = dot(c, vec3(0.299, 0.587, 0.114));\n"
-"  return clamp(mix(vec3(l), c, G.y), 0.0, 1.0);\n"
+"  return mix(c0, clamp(mix(vec3(l), c, G.y), 0.0, 1.0), k0);\n"
 "}\n"
 "float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
 "void main() {\n"
@@ -3406,12 +3623,37 @@ int gl_blit_frame(const uint32_t *px, int w, int h, int x, int y, int vw, int vh
 /* Spike finder: a single draw that blocks the GE thread for more than 4 ms is logged with what
    happened inside it, to find one-off hitches (the first few dozen per run). */
 typedef struct { uint64_t t, rb, dec, tex, fbo, waits, wait_ns, xfer; } spike_mark;
+static volatile uint64_t g_hdraw_max;
+static volatile uint32_t g_hdraw_tex;
+/* hitch log (hitch.c): running totals, read from the game thread once a frame */
+void gl_ge_hitch_counts(gl_hitch_counts *c) {
+    c->hd_loads = n_tex_hd_loads; c->hd_ns = n_tex_hd_ns;
+    c->hd_pre = n_tex_hd_pre + n_tex_hd_ahead; c->hd_pre_ns = n_tex_hd_pre_ns + n_tex_hd_ahead_ns;
+    c->decodes = n_tex_decodes; c->new_tex = n_new_tex; c->new_fbo = n_new_fbo; c->readbacks = n_readbacks;
+    c->gpu_waits = n_ring_waits; c->gpu_wait_ns = n_ring_wait_ns; c->copies = n_xfer; c->draws = n_draws;
+    c->hl_seq = g_hl_seq;
+    c->draw_max_ns = g_hdraw_max; c->draw_max_tex = g_hdraw_tex;
+    g_hdraw_max = 0;
+}
+/* names of the images loaded on the spot since hl_seq was `since` */
+void gl_ge_hitch_names(uint64_t since, char *out, size_t cap) {
+    size_t n = 0;
+    if (cap) out[0] = 0;
+    const uint64_t end = g_hl_seq;
+    if (end - since > HL_N) since = end - HL_N;
+    for (uint64_t k = since; k < end && n + 8 < cap; k++) {
+        const char *p = texpack_path(g_hl[k % HL_N].ent), *b = strrchr(p, '/');
+        n += (size_t)snprintf(out + n, cap - n, "%s%s %.1f ms", n ? ", " : "", b ? b + 1 : p, (double)g_hl[k % HL_N].ms);
+        if (n >= cap) break;
+    }
+}
 static spike_mark spike_now(void) {
     return (spike_mark){ ring_now(), n_readbacks, n_tex_decodes, n_new_tex, n_new_fbo, n_ring_waits, n_ring_wait_ns, n_xfer };
 }
 static void spike_check(const char *what, const spike_mark *a, const psp_gpu_state *st) {
     static int logged;
     const uint64_t dt = ring_now() - a->t;
+    if (dt > g_hdraw_max) { g_hdraw_max = dt; g_hdraw_tex = st->tex_addr; }
     if (dt < 4000000ull || logged >= 60) return;
     logged++;
     fprintf(stderr, "gl: slow %s draw %.1f ms: fb 0x%08X tex 0x%08X psm %d %ux%u; readbacks %llu, decodes %llu, new textures %llu, "
@@ -3517,6 +3759,11 @@ static int gl_draw_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     static float tu[4 * PSP_TL_NU];
     tl = turn_tl(st, tl, &tt, tu);
     const int r = gl_draw_tl_inner(st, tl);
+    if (!r) {   /* the player's ears were just drawn: the eyepatch goes over them (eyepatch.c) */
+        static psp_gpu_state est;
+        static psp_gpu_tl etl;
+        if (eyepatch_overlay(st, tl, &est, &etl)) gl_draw_tl_inner(&est, &etl);
+    }
     spike_check("gpu-vertex", &m, st);
     return r;
 }
@@ -3723,6 +3970,9 @@ void gl_ge_report(FILE *out) {
         fprintf(out, "  gl interpolation    %s; twin draws %llu in %llu runs\n", s,
                 (unsigned long long)n_tq_draws, (unsigned long long)n_tq_runs);
     }
+    fprintf(out, "  gl HD textures      %llu prepared ahead by workers and uploaded in %.0f ms (%llu before any draw asked)\n",
+            (unsigned long long)(n_tex_hd_pre + n_tex_hd_ahead), (double)(n_tex_hd_pre_ns + n_tex_hd_ahead_ns) / 1e6, (unsigned long long)n_tex_hd_ahead);
+    texfetch_report(out);
     if (n_tex_hd_loads || texpack_loaded())
         fprintf(out, "  gl HD textures      %llu uses, %llu images loaded in %.0f ms, %.0f MB resident\n", (unsigned long long)n_tex_hd,
                 (unsigned long long)n_tex_hd_loads, (double)n_tex_hd_ns / 1e6, (double)g_pack_total / 1048576.0);
@@ -3755,6 +4005,15 @@ void gl_ge_report(FILE *out) {
     if (n_sh_frames) fprintf(out, "  gl shadows          %llu frames, %.1f casters each, %llu round ones hidden, %llu late passes (%.0f%% of the screen each), %llu full lists\n", (unsigned long long)n_sh_frames,
                              (double)n_sh_casts / (double)n_sh_frames, (unsigned long long)n_sh_hidden,
                              (unsigned long long)n_sh_late, n_sh_late ? (double)n_sh_part / (double)n_sh_late : 0.0, (unsigned long long)n_sh_over);
+    if (n_sh_frames) fprintf(out, "  gl shadow draws     %.0f a frame for casters (maps %.0f, figures' mark %.0f, objects' marks %.0f); %.0f triangles of %.0f in reach; cut-out groups %.0f a frame, %.0f joined to the one before; %llu bubble or icon pieces left out [totals %llu %llu %llu %llu %llu]\n",
+                             (double)(n_sh_cdraw[0] + n_sh_cdraw[1] + n_sh_cdraw[2] + n_sh_cdraw[3]) / (double)n_sh_frames, (double)n_sh_cdraw[0] / (double)n_sh_frames, (double)n_sh_cdraw[1] / (double)n_sh_frames,
+                             (double)(n_sh_cdraw[2] + n_sh_cdraw[3]) / (double)n_sh_frames, (double)n_sh_tri / (double)n_sh_frames, (double)n_sh_tri_all / (double)n_sh_frames, (double)n_sh_cseg / (double)n_sh_frames, (double)n_sh_cjoin / (double)n_sh_frames, (unsigned long long)n_sh_marker,
+                             (unsigned long long)n_sh_frames, (unsigned long long)(n_sh_cdraw[0] + n_sh_cdraw[1] + n_sh_cdraw[2] + n_sh_cdraw[3]), (unsigned long long)n_sh_cseg, (unsigned long long)n_sh_cjoin, (unsigned long long)n_sh_tri);
+    if (g_tm_n[0] || g_tm_n[5]) {
+        double v[8]; for (int k = 0; k < 8; k++) v[k] = g_tm_n[k] ? (double)g_tm_ns[k] / (double)g_tm_n[k] / 1e6 : 0.0;
+        fprintf(out, "  gl pass times       %llu pictures timed, ms each with a wait for the GPU after every pass: scene pending %.2f, shadow maps %.2f, depth copy and marks %.2f, ambient occlusion and contact %.2f, darkening %.2f; pending before the lights %.2f, room lights %.2f, glow %.2f (%llu timed); noting casters %.2f ms of this thread a picture\n",
+                (unsigned long long)g_tm_n[0], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], (unsigned long long)g_tm_n[5], g_tm_note_frames ? (double)g_tm_note_ns / (double)g_tm_note_frames / 1e6 : 0.0);
+    }
     if (n_ob_objects || n_ob_reset) fprintf(out, "  gl scenery objects  %llu objects can cast, %d corners known, sorted out %llu times, started over %llu times\n",
                              (unsigned long long)n_ob_objects, g_ob_n, (unsigned long long)n_ob_judged, (unsigned long long)n_ob_reset);
     if (n_sh_obj || n_sh_ao) fprintf(out, "  gl scenery shadows  %.1f objects a frame, %.1f more from outside the view (%d pieces kept); ambient occlusion or contact shadows in %llu frames\n",

@@ -48,6 +48,8 @@ add_library(main SHARED
     ${PORT}/host/ui_android.c
     ${PORT}/host/perf_android.c
     ${PORT}/host/texpack.c
+    ${PORT}/host/texfetch.c
+    ${PORT}/host/hitch.c
     ${PORT}/host/compose.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
@@ -60,6 +62,8 @@ add_library(main SHARED
     ${PORT}/host/pa_colour.c
     ${PORT}/host/parec.c
     ${PORT}/host/extra_pa.c
+    ${PORT}/host/eyepatch.c
+    ${PORT}/host/race_mod.c
     ${PORT}/host/target_lock.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})

@@ -32,6 +32,7 @@
 #include "pa_colour.h"
 #include "parec.h"
 #include "extra_pa.h"
+#include "eyepatch.h"
 #endif
 
 #include <math.h>
@@ -126,6 +127,9 @@ void psp_unimplemented(uint32_t addr, const char *what) {
 #include "target_lock.h"
 #endif
 #include "audio_out.inc"
+#include "hitch.h"
+#include "texfetch.h"
+uint64_t audio_dry_total(void) { return n_au_dry_total; }
 
 #define P_SELECT   0x0001u
 #define P_START    0x0008u
@@ -272,6 +276,7 @@ static int g_pad_toggle;
 
 static int g_r1, g_r2;   /* which physical R is held (both send the game R) */
 static int g_l1;          /* L1 itself (L2 and R3 can send the game L too) */
+static int g_l2, g_r3;    /* L2 and R3 themselves */
 int g_r3_lock;           /* R3 button setting: 0 free, 1 works like L (lock-on) */
 static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     static const struct { SDL_GamepadButton b; uint32_t bit; } MAP[] = {
@@ -284,7 +289,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     };
     uint32_t bits = 0;
     g_pad_toggle = 0;
-    g_r1 = g_r2 = g_l1 = 0;
+    g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = 0;
 #ifndef SDL_PLATFORM_ANDROID
     const bool *keys = SDL_GetKeyboardState(NULL);
     if (SDL_GetKeyboardFocus() == g_win) {
@@ -309,7 +314,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         SDL_Gamepad *p = g_pad[i];
         if (!p) continue;
         for (size_t k = 0; k < sizeof MAP / sizeof MAP[0]; k++) if (SDL_GetGamepadButton(p, MAP[k].b)) bits |= MAP[k].bit;
-        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) bits |= P_L;
+        if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) { bits |= P_L; g_l2 = 1; }
         if (SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) { bits |= P_R; g_r2 = 1; }
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) g_r1 = 1;
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) g_l1 = 1;
@@ -318,7 +323,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         const int16_t u = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), v = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY);
         if (abs(u) + abs(v) > rbest) { rbest = abs(u) + abs(v); *rx = stick_byte(u); *ry = stick_byte(v); }
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_GUIDE)) g_pad_toggle = 1;   /* R3 no longer opens the panel */
-        if (g_r3_lock && SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) bits |= P_L;
+        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) { g_r3 = 1; if (g_r3_lock) bits |= P_L; }
     }
     if (bits || best > 6000 || rbest > 6000) g_touch_shown = 0;
     if (g_swap_oc && ((bits & P_CIRCLE) != 0) != ((bits & P_CROSS) != 0)) bits ^= P_CIRCLE | P_CROSS;
@@ -613,6 +618,8 @@ static void diag_note(uint64_t present_ns) {
             (double)g_diag_present_ns / 1e6 / 600.0);
     if (n_present_same) fprintf(stderr, "  pictures left up    %llu vblanks with nothing new from the game\n", (unsigned long long)n_present_same);
     gl_ge_report(stderr);
+    hitch_report(stderr);
+    texfetch_save();
     psp_ge_thread_report(stderr);
     audio_report(stderr);
     fflush(stderr);
@@ -692,13 +699,23 @@ static void on_vblank(void) {
         if (ui_is_open()) { ax = ay = rx = ry = 128; }
         if (!g_menu.rs_on) rx = ry = 128;
         cheats_tick(game);
+        eyepatch_frame();
         if (chat_open_now()) {   /* the chat: L1 and R1 are its L and R (language pages); L2, R2 and R3 do nothing, no lock or R arts */
             extra_pa_frame(game, 0, 0, 0, 1);
             target_lock_reset();
             const int l = g_l1 || (g_touch_bits & P_L), r = g_r1 || (g_touch_bits & P_R);
             psp_ctrl_set((game & ~(P_L | P_R)) | (l ? P_L : 0) | (r ? P_R : 0), ax, ay);
         } else {
-            const uint32_t to_game = extra_pa_frame(game, g_r1, g_r2, (g_touch_bits & P_R) != 0, ui_is_open());   /* R1/R2 split and R Photon Arts (Additional PA mod) */
+            /* Additional PA mod, in play (not in a menu, cutscene or our panel): L1 calls the extra arts (L+Triangle,
+               L+Square), so R1 and R2 are both the game's own R again (left-hand weapon, guard), and the lock-on that
+               L1 had is on L2 and R3 only. Everywhere else the buttons are the game's own. */
+            uint32_t g2 = game; int arts = 0, game_r = g_r1 || g_r2;
+            static int lmode_was = -1;
+            const int lmode = extra_pa_on() && !ui_is_open() && target_lock_in_play();
+            if (lmode) { arts = g_l1; g2 = (g2 & ~P_L) | ((g_l2 || g_r3 || (g_touch_bits & P_L)) ? P_L : 0); }
+            if (lmode != lmode_was) { lmode_was = lmode; fprintf(stderr, "extra pa: %s\n", lmode ? "in play: L1 = extra arts, R1/R2 = R, lock-on on L2 and R3" : "not in play: the buttons are the game's own"); }
+            extra_pa_play(lmode);
+            const uint32_t to_game = extra_pa_frame(g2, arts, game_r, (g_touch_bits & P_R) != 0, ui_is_open());
             psp_ctrl_set(ui_is_open() ? to_game : target_lock_buttons(to_game), ax, ay);   /* L target lock: Hold or Toggle */
         }
         camera_set_stick(rx, ry);
@@ -1063,6 +1080,16 @@ int main(int argc, char **argv) {
         mkdir(log, 0777);
         snprintf(log, sizeof log, "%s/logs/psp2i_log.txt", g_base);
         if (freopen(log, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+        hitch_init(g_base);
+        { char sp[1100]; snprintf(sp, sizeof sp, "%s/sun_areas.txt", g_base); gl_ge_sun_load(sp); }
+        hitch_set_audio_counter(audio_dry_total);
+        {   /* HD texture prefetch: learned lists live in <base>/cache */
+            char cd[1100];
+            snprintf(cd, sizeof cd, "%s/cache", g_base);
+            mkdir(cd, 0777);
+            texfetch_init(cd);
+            psp_io_set_disc_observer(texfetch_disc_read);
+        }
         if (freopen(log, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
     }
     fprintf(stderr, "psp2i: build \"2026-12-13a android\"\n");

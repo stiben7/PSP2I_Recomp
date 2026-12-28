@@ -45,6 +45,8 @@ int chat_open_now(void) {   /* once per input frame */
     if (t != last) { last = t; left = 6; } else if (left > 0) left--;
     return left > 0;
 }
+/* the player is in play (may lock on, or is in an action that skips that check), not in a menu or cutscene: as of the last input frame */
+int target_lock_in_play(void) { return g_frame - g_can_frame <= 3 || skips_check(psp_read32(PLAYER_PTR)); }
 void target_lock_reset(void) { g_prev = 1; }   /* the chat: the lock stays, and a held L does not count as a new press afterwards */
 
 uint32_t target_lock_buttons(uint32_t buttons) {

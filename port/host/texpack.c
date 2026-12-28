@@ -499,6 +499,7 @@ uint8_t *texpack_load_index(int entry, int *w, int *h) {
 }
 
 /* A one-channel picture of the pack by its name (hdui/psu/clouds.png); NULL without a word if it is not there. */
+const char *texpack_dir(void) { return g_dir; }
 uint8_t *texpack_load_grey(const char *rel, int *w, int *h) {
     if (!g_dir[0]) return NULL;
     char p[2400];
