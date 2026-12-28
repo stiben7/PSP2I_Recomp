@@ -315,6 +315,8 @@ typedef struct {
     uint32_t dhash;             /* the pack's data hash, when it was looked up */
     int hair;                   /* one of the game's hair textures (hair_tex.h) */
     int line;                   /* one of the game's armor line textures (line_tex.h) */
+    int pent;                   /* rep is this pack image (entry + 1) */
+    int wait;                   /* a worker is preparing this pack image (entry + 1); the game's own shows meanwhile */
 } tex_entry;
 #include "hair_tex.h"
 static int g_tex_hair;   /* the texture just fetched for a draw is hair */
@@ -334,6 +336,10 @@ extern uint32_t texpack_last_data;
 /* the grey backdrop of the character select screen ("Continue", "Toggle character display"): only that
    screen draws it, so the right stick may turn the character there and nowhere else outside the salon */
 #define CHARSEL_BACKDROP 0x075B06A5u
+/* The mission terminal's star sheet stands in the middle of the planets: half of Moatoob's ring lies behind it and was
+   cut off along a straight line. The sheet is drawn first and nothing belongs behind it, so it leaves no depth. */
+#define TERMINAL_STARS 0x081B0BEEu
+static int g_tex_stars;                 /* the last texture bound is that sheet */
 static uint64_t g_charsel_frame;
 
 static rt_entry    g_rt[MAX_RT];
@@ -1192,12 +1198,32 @@ static uint32_t *g_pack_bytes;
 static uint64_t g_pack_total;
 #define PACK_BUDGET (1200ull << 20)   /* graphics memory for HD textures before the least recently used go */
 static int g_pack_n;
-static void pack_evict(void) {
-    while (g_pack_total > PACK_BUDGET) {
+static uint64_t *g_pack_drawn;   /* the frame each image was last drawn in, + 1; 0 = never */
+static uint64_t *g_pack_since;   /* the frame it was uploaded in */
+static uint64_t *g_pack_want;    /* a draw needs it and a worker is on it: the frame that was asked in, + 1 */
+static int g_pack_nwant;
+#define PACK_LATE 120            /* frames after which a wanted image is loaded on the spot after all */
+/* frames after which an image may make room for a prepared one: not drawn for 3 s (a loading screen is enough
+   to free the area before), or prepared 20 s ago and never drawn */
+#define PACK_IDLE 180
+#define PACK_IDLE_NEW 1200
+#define PACK_WAIT 900            /* frames a prepared image waits for room before it is given up */
+static uint64_t n_pack_evict, n_pack_noroom;
+static int pack_undrawn(int i) { return g_pack_drawn[i] <= g_pack_since[i]; }   /* prepared ahead, not drawn since */
+/* drop images until `need` more bytes fit. Images prepared ahead and never drawn go first, then the least
+   recently drawn. ahead: the room is for a prepared image, which must not push out anything still in use, nor
+   what was just prepared: 0 = no room for it now */
+static int pack_evict(uint64_t need, int ahead) {
+    const uint64_t f = frame_no();
+    while (g_pack_total + need > PACK_BUDGET) {
         int lru = -1;
-        for (int i = 0; i < g_pack_n; i++)
-            if (g_pack_gl[i] && (lru < 0 || g_pack_use[i] < g_pack_use[lru])) lru = i;
-        if (lru < 0) return;
+        for (int i = 0; i < g_pack_n; i++) {
+            if (!g_pack_gl[i]) continue;
+            if (ahead && (pack_undrawn(i) ? g_pack_since[i] + PACK_IDLE_NEW : g_pack_drawn[i] + PACK_IDLE) > f) continue;
+            if (lru < 0 || pack_undrawn(i) > pack_undrawn(lru) || (pack_undrawn(i) == pack_undrawn(lru) && g_pack_use[i] < g_pack_use[lru])) lru = i;
+        }
+        if (lru < 0) return 0;
+        n_pack_evict++;
         twin_flush();
         /* drop the texture and make cache entries that point at it look the texture up again */
         for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used && g_tex[k].rep == g_pack_gl[lru]) { g_tex[k].rep = 0; g_tex[k].hash = 0; g_tex[k].check_frame = 0; }
@@ -1207,6 +1233,7 @@ static void pack_evict(void) {
         g_pack_total -= g_pack_bytes[lru];
         g_pack_bytes[lru] = 0;
     }
+    return 1;
 }
 static uint64_t n_tex_hd, n_tex_hd_loads, n_tex_hd_ns;
 static uint64_t n_tex_hd_pre, n_tex_hd_pre_ns, n_tex_hd_ahead, n_tex_hd_ahead_ns;
@@ -1221,8 +1248,21 @@ static int pack_arrays(void) {
     g_pack_bad = (uint8_t *)calloc((size_t)g_pack_n, 1);
     g_pack_use = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_use);
     g_pack_bytes = (uint32_t *)calloc((size_t)g_pack_n, sizeof *g_pack_bytes);
-    if (!g_pack_gl || !g_pack_bad || !g_pack_use || !g_pack_bytes) { g_pack_n = 0; return 0; }
+    g_pack_drawn = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_drawn);
+    g_pack_since = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_since);
+    g_pack_want = (uint64_t *)calloc((size_t)g_pack_n, sizeof *g_pack_want);
+    g_pack_nwant = 0;
+    if (!g_pack_gl || !g_pack_bad || !g_pack_use || !g_pack_bytes || !g_pack_drawn || !g_pack_since || !g_pack_want) { g_pack_n = 0; return 0; }
     return 1;
+}
+static void pack_unwant(int i) { if (g_pack_want[i]) { g_pack_want[i] = 0; g_pack_nwant--; } }
+static void pack_keep(int i, GLuint t, int w, int h) {
+    pack_unwant(i);
+    g_pack_gl[i] = t;
+    g_pack_bytes[i] = (uint32_t)((uint64_t)w * (uint64_t)h * 4u * 4u / 3u);   /* with mipmaps */
+    g_pack_total += g_pack_bytes[i];
+    g_pack_since[i] = frame_no();
+    pack_evict(0, 0);
 }
 /* decoded pixels -> GL texture with mipmaps; frees px */
 static GLuint pack_upload(int i, uint8_t *px, int w, int h) {
@@ -1234,26 +1274,79 @@ static GLuint pack_upload(int i, uint8_t *px, int w, int h) {
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     texpack_free(px);
-    g_pack_gl[i] = t;
-    g_pack_bytes[i] = (uint32_t)((uint64_t)w * (uint64_t)h * 4u * 4u / 3u);   /* with mipmaps */
-    g_pack_total += g_pack_bytes[i];
-    pack_evict();
+    pack_keep(i, t, w, h);
     return g_pack_gl[i];   /* 0: larger than the whole budget */
 }
-static GLuint pack_gl(int i) {
+/* A prepared image goes up in slices, over several frames when it is large: a 2048 x 2048 one in a single call,
+   with its mipmaps, held a frame up for more than 10 ms. One at a time; a draw that needs it finishes it. */
+static struct { int on, room, ent, w, h, row; GLuint tex; uint8_t *px; uint64_t f; } g_pu;
+static int pu_run(uint64_t t0, uint64_t limit) {   /* limit 0: to the end. 1 = done */
+    twin_flush();
+    if (!g_pu.tex) {
+        glGenTextures(1, &g_pu.tex);
+        glBindTexture(GL_TEXTURE_2D, g_pu.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_pu.w, g_pu.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    } else glBindTexture(GL_TEXTURE_2D, g_pu.tex);
+    int rows = (int)((512u << 10) / ((uint32_t)g_pu.w * 4u));
+    if (rows < 1) rows = 1;
+    while (g_pu.row < g_pu.h) {
+        const int n = g_pu.h - g_pu.row < rows ? g_pu.h - g_pu.row : rows;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, g_pu.row, g_pu.w, n, GL_RGBA, GL_UNSIGNED_BYTE, g_pu.px + (size_t)g_pu.row * (size_t)g_pu.w * 4u);
+        g_pu.row += n;
+        if (limit && ring_now() - t0 > limit) return 0;   /* the mipmaps too wait for the next frame */
+    }
+    if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
+    else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    texpack_free(g_pu.px);
+    pack_keep(g_pu.ent, g_pu.tex, g_pu.w, g_pu.h);
+    memset(&g_pu, 0, sizeof g_pu);
+    return 1;
+}
+static void pu_drop(void) {
+    if (!g_pu.on) return;
+    if (g_pu.tex) glDeleteTextures(1, &g_pu.tex);
+    texpack_free(g_pu.px);
+    memset(&g_pu, 0, sizeof g_pu);
+}
+/* An image nobody prepared used to be decoded here while the frame waited: 5 to 110 ms each, many of them in the
+   first frames of a new place. Now a worker does it and the game's own texture shows for those few frames. 2D
+   pictures (menus, the HUD) still load on the spot, up to a limit a frame: there the change would be seen. */
+static uint64_t g_spot_f, g_spot_ns, n_tex_hd_wanted, n_tex_hd_late;
+static int pack_defer(int i, int flat, uint64_t f) {
+    if (g_spot_f != f) { g_spot_f = f; g_spot_ns = 0; }
+    if (g_pack_want[i] && f + 1 - g_pack_want[i] > PACK_LATE) { n_tex_hd_late++; return 0; }
+    const int uploading = g_pu.on && g_pu.ent == i;
+    const uint64_t room = flat ? 12000000ull : !uploading && texfetch_ready(i) ? 4000000ull : 0;
+    if (g_spot_ns < room) return 0;
+    if (!g_pack_want[i]) {
+        if (!uploading && !texfetch_want(i)) return 0;
+        g_pack_want[i] = f + 1; g_pack_nwant++; n_tex_hd_wanted++;
+    }
+    return 1;
+}
+/* a texture that waits for this image is to be looked up again: it has come, or it never will */
+static int pack_waited(int i, uint64_t f) {
+    return !g_pack_gl || i >= g_pack_n || g_pack_gl[i] || g_pack_bad[i] || !g_pack_want[i] || f + 1 - g_pack_want[i] > PACK_LATE;
+}
+static GLuint pack_gl(int i, int flat) {
     if (!pack_arrays()) return 0;
     if (i < 0 || i >= g_pack_n || g_pack_bad[i]) return 0;
     g_pack_use[i] = ++g_pack_clock;
+    g_pack_drawn[i] = frame_no() + 1;
     if (g_pack_gl[i]) return g_pack_gl[i];
+    if (pack_defer(i, flat, frame_no())) return 0;
     const uint64_t t0 = ring_now();
+    if (g_pu.on && g_pu.ent == i) pu_run(0, 0);
+    if (g_pack_gl[i]) { g_spot_ns += ring_now() - t0; return g_pack_gl[i]; }
     int w = 0, h = 0;
     uint8_t *px = NULL;
     const int pre = texfetch_take(i, &px, &w, &h);   /* decoded by a worker already? */
     if (!pre) px = texpack_load(i, &w, &h);
-    if (!px) { g_pack_bad[i] = 1; return 0; }
+    if (!px) { g_pack_bad[i] = 1; pack_unwant(i); return 0; }
     const GLuint t = pack_upload(i, px, w, h);
     if (!t) return 0;
     const uint64_t dt = ring_now() - t0;
+    g_spot_ns += dt;
     if (pre) { n_tex_hd_pre++; n_tex_hd_pre_ns += dt; }
     else {
         n_tex_hd_loads++;
@@ -1272,15 +1365,30 @@ static void pack_pump(void) {
         const GLenum err = glGetError();
         if (err != GL_NO_ERROR) hitch_note("GL error 0x%04X (frame %llu)", (unsigned)err, (unsigned long long)f);
     }
-    const uint64_t t0 = ring_now();
+    if (f % 64 == 0 && g_pack_gl) texfetch_frame(f + 1, g_pack_drawn, g_pack_n);
+    const uint64_t t0 = ring_now(), limit = g_pack_nwant > 0 ? 4000000ull : 2000000ull;   /* 2 ms a frame, 4 while a draw waits for one */
     int ent, w, h;
     uint8_t *px;
-    while (texfetch_next(&ent, &px, &w, &h)) {
+    for (;;) {
+        if (g_pu.on && !g_pu.room) {
+            const int wanted = g_pack_want && g_pack_want[g_pu.ent] != 0;
+            if (!wanted && !g_pack_nwant && f != g_pu.f && (f - g_pu.f) % 16) break;   /* looked at again every 16 frames */
+            if (pack_evict((uint64_t)g_pu.w * (uint64_t)g_pu.h * 4u * 4u / 3u, !wanted)) g_pu.room = 1;
+            else {
+                if (!g_pack_nwant && f - g_pu.f < PACK_WAIT) break;   /* it must not stand in the way of one a draw needs */
+                const int gone = g_pu.ent;
+                pu_drop(); texfetch_forget(gone); n_pack_noroom++;
+            }
+        }
+        if (g_pu.on) {
+            if (!pu_run(t0, limit)) break;
+            n_tex_hd_ahead++;
+            if (ring_now() - t0 > limit) break;
+        }
+        if (!texfetch_next(&ent, &px, &w, &h)) break;
         if (!pack_arrays() || ent < 0 || ent >= g_pack_n || g_pack_gl[ent] || g_pack_bad[ent]) { texpack_free(px); continue; }
         g_pack_use[ent] = ++g_pack_clock;
-        pack_upload(ent, px, w, h);
-        n_tex_hd_ahead++;
-        if (ring_now() - t0 > 2000000ull) break;   /* 2 ms a frame */
+        g_pu.on = 1; g_pu.ent = ent; g_pu.w = w; g_pu.h = h; g_pu.px = px; g_pu.f = f;
     }
     n_tex_hd_ahead_ns += ring_now() - t0;
 }
@@ -1581,10 +1689,12 @@ void gl_ge_reload_pack(void) { g_pack_reload = 1; }
 static void pack_reload_now(void) {
     twin_flush();
     texfetch_reset();
-    for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used) { if (g_tex[k].rep && g_tex[k].rep != g_tex[k].hd) g_tex[k].rep = 0; g_tex[k].hash = ~0ull; g_tex[k].check_frame = 0; }
+    pu_drop();
+    for (int k = 0; k < MAX_TEX; k++) if (g_tex[k].used) { if (g_tex[k].rep && g_tex[k].rep != g_tex[k].hd) g_tex[k].rep = 0; g_tex[k].hash = ~0ull; g_tex[k].check_frame = 0; g_tex[k].wait = 0; }
     if (g_pack_gl) {
         for (int i = 0; i < g_pack_n; i++) if (g_pack_gl[i]) { fx_forget(g_pack_gl[i]); glDeleteTextures(1, &g_pack_gl[i]); }
-        free(g_pack_gl); free(g_pack_bad); free(g_pack_use); free(g_pack_bytes);
+        free(g_pack_gl); free(g_pack_bad); free(g_pack_use); free(g_pack_bytes); free(g_pack_drawn); free(g_pack_since); free(g_pack_want);
+        g_pack_drawn = NULL; g_pack_since = NULL; g_pack_want = NULL; g_pack_nwant = 0;
         g_pack_gl = NULL; g_pack_bad = NULL; g_pack_use = NULL; g_pack_bytes = NULL;
     }
     idx_drop_all();
@@ -1615,9 +1725,15 @@ static tex_entry *eyepatch_tex(const psp_gpu_state *st) {   /* the eyepatch's ow
     e.key = st->tex_key;
     return &e;
 }
+/* a cached entry is drawn again: its pack image is in use */
+static void pack_touch(const tex_entry *e, uint64_t f) {
+    if (!e->pent || !e->rep || e->pent > g_pack_n || !g_pack_gl || g_pack_gl[e->pent - 1] != e->rep) return;
+    g_pack_drawn[e->pent - 1] = f + 1; g_pack_use[e->pent - 1] = ++g_pack_clock;
+}
 static tex_entry *tex_get(const psp_gpu_state *st) {
     tex_entry *e = (st->tex_key & ~0xFFull) == EYEPATCH_TEX_KEY ? eyepatch_tex(st) : tex_get_inner(st);
     if (e && e->charsel) g_charsel_frame = frame_no();
+    g_tex_stars = e && e->dhash == TERMINAL_STARS && st->tex_w == 512 && st->tex_h == 256;
     g_tex_hair = e && e->hair;
     g_tex_line = e && e->line;
     return e;
@@ -1638,7 +1754,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
     const int refont = e && e->texty && font_hd_on() && e->fgen != font_hd_gen();
     if (e && e->check_frame == f && !refont) { e->last_use = ++g_use; return e; }
     uint64_t h = psp_gpu_texture_hash();
-    if (e && e->hash == h && !refont) { e->check_frame = f; e->last_use = ++g_use; return e; }
+    if (e && e->hash == h && !refont && !(e->wait && pack_waited(e->wait - 1, f))) { e->check_frame = f; e->last_use = ++g_use; pack_touch(e, f); return e; }
     if (!e) {
         for (int i = 0; i < MAX_TEX && !e; i++) if (!g_tex[i].used) e = &g_tex[i];
         if (!e) {
@@ -1651,7 +1767,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         e->key = st->tex_key; e->w = st->tex_w; e->h = st->tex_h; e->used = 1; e->texty = 0;
         if (evicted) tex_index_rebuild(); else tex_index_add((int)(e - g_tex));
     }
-    e->rep = 0;
+    e->rep = 0; e->pent = 0; e->wait = 0;
     const int from_vram = (st->tex_addr & 0x0F000000u) == 0x04000000u;   /* rendered pictures: never dumped */
     int dump = 0;
     if (texpack_loaded() || (texpack_dumping() && !from_vram)) {
@@ -1664,13 +1780,15 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
         /* CLUT8 character sheets: built from HD parts (compose.c), ahead of a finished picture from the pack
            (those bake in old eyes and soft hair); the finished picture still fills what no HD part covers */
         GLuint r = !from_vram && st->tex_psm == 5 ? compose_gl(st, texpack_last_data, ent) : 0;
-        if (!r) r = texpack_is_index(ent) ? idx_gl(ent) : texpack_last_repal && !from_vram ? repal_gl(ent, texpack_last_data, st->tex_swz) : pack_gl(ent);
+        if (!r) r = texpack_is_index(ent) ? idx_gl(ent) : texpack_last_repal && !from_vram ? repal_gl(ent, texpack_last_data, st->tex_swz) : pack_gl(ent, st->through);
         if (r) {
             e->rep = r;
+            e->pent = ent >= 0 && g_pack_gl && ent < g_pack_n && g_pack_gl[ent] == r ? ent + 1 : 0;
             e->hash = h; e->check_frame = f; e->last_use = ++g_use;
             n_tex_hd++;
             return e;
         }
+        if (ent >= 0 && g_pack_want && ent < g_pack_n && g_pack_want[ent]) e->wait = ent + 1;
     }
     uint32_t *px = (uint32_t *)malloc((size_t)st->tex_w * st->tex_h * 4);
     if (!px) return NULL;
@@ -3049,13 +3167,14 @@ static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     depth_entry *d;
     GLuint tex;
     float uvs[2];
-    g_tex_self = 0; g_tex_hair = 0; g_tex_line = 0;
+    g_tex_self = 0; g_tex_hair = 0; g_tex_line = 0; g_tex_stars = 0;
     rt_entry *t = draw_target(st, &d, &tex, uvs);
     if (!t) return 1;
     B.on = 1; B.hair = g_tex_hair; B.line = g_tex_line;
     B.self = g_tex_self;
     B.cull = tl->cull;
     B.st = *st;
+    if (g_tex_stars) B.st.zwrite = 0;
     memcpy(B.u, tl->u, sizeof B.u);
     memcpy(B.i, tl->i, sizeof B.i);
     B.i[4 * PSP_TL_I_LAYOUT0 + 1] = 0;
@@ -3973,6 +4092,9 @@ void gl_ge_report(FILE *out) {
     fprintf(out, "  gl HD textures      %llu prepared ahead by workers and uploaded in %.0f ms (%llu before any draw asked)\n",
             (unsigned long long)(n_tex_hd_pre + n_tex_hd_ahead), (double)(n_tex_hd_pre_ns + n_tex_hd_ahead_ns) / 1e6, (unsigned long long)n_tex_hd_ahead);
     texfetch_report(out);
+    fprintf(out, "  HD on demand        %llu images asked for by a 3D draw and prepared behind it, %d on the way, %llu came too late and were loaded on the spot\n",
+            (unsigned long long)n_tex_hd_wanted, g_pack_nwant, (unsigned long long)n_tex_hd_late);
+    fprintf(out, "  HD texture room     %llu dropped to make room, %llu prepared ones left out for lack of it\n", (unsigned long long)n_pack_evict, (unsigned long long)n_pack_noroom);
     if (n_tex_hd_loads || texpack_loaded())
         fprintf(out, "  gl HD textures      %llu uses, %llu images loaded in %.0f ms, %.0f MB resident\n", (unsigned long long)n_tex_hd,
                 (unsigned long long)n_tex_hd_loads, (double)n_tex_hd_ns / 1e6, (double)g_pack_total / 1048576.0);

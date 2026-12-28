@@ -55,7 +55,12 @@ static void rf_next(void);
 static uint64_t g_tm_ns[8], g_tm_n[8], g_tm_t0, g_tm_calls[2];
 static int g_tm_live;
 static void tm_end(int k) { if (!g_tm_live) return; glFinish(); const uint64_t n = tm_now(); g_tm_ns[k] += n - g_tm_t0; g_tm_n[k]++; g_tm_t0 = n; }
-static void tm_begin(int which, int k) { g_tm_live = ++g_tm_calls[which] % 97u == 50u; if (g_tm_live) { g_tm_t0 = tm_now(); tm_end(k); } }
+/* off unless PSP2I_PASS_TIMES=1: the waits themselves cost a timed picture 10-20 ms, a visible stutter every 97 pictures */
+static void tm_begin(int which, int k) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("PSP2I_PASS_TIMES"); on = e && e[0] == '1'; }
+    if (!on) return;
+    g_tm_live = ++g_tm_calls[which] % 97u == 50u; if (g_tm_live) { g_tm_t0 = tm_now(); tm_end(k); } }
 static GLuint g_sh_raw, g_ao_prog, g_ab_prog, g_ao_tex[2], g_ao_fbo[2];
 static uint32_t g_ao_w, g_ao_h, g_sh_posed;
 static GLint u_ao_p, u_ao_v, u_ao_a, u_ao_c, u_ao_l, u_ao_g, u_ab_d;
@@ -512,7 +517,7 @@ static void ob_frame(void);
 static void cap_frame(void);
 static void sh_light_heading(void);
 static int g_sh_wait, g_sh_eager, g_sh_top;   /* top: something flat was drawn after the last pass */
-static int g_sa_newarea;   /* a new area was entered and no sky has been seen in it yet */
+static int g_sa_newarea = 1;   /* a new area was entered and no sky has been seen in it yet */
 static int g_sky_n; static uint32_t g_sky_h[8];   /* the pictures on this frame's sky shells */
 static void sh_frame(void) {
     g_sky_n = 0;

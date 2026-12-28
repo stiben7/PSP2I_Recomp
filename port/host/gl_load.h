@@ -187,6 +187,7 @@ typedef struct __GLsync *GLsync;
     X(void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
     X(void, glDeleteShader, (GLuint)) \
     X(GLuint, glCreateProgram, (void)) \
+    X(void, glDeleteProgram, (GLuint)) \
     X(void, glAttachShader, (GLuint, GLuint)) \
     X(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *)) \
     X(void, glLinkProgram, (GLuint)) \
@@ -219,7 +220,9 @@ typedef struct __GLsync *GLsync;
     X(void, glGetQueryObjectiv, (GLuint, GLenum, GLint *)) X(void, glGetQueryObjectui64v, (GLuint, GLenum, GLuint64 *)) \
     X(void, glBufferStorageEXT, (GLenum, GLsizeiptr, const void *, GLbitfield)) \
     X(void, glGenerateMipmap, (GLenum)) X(void, glInvalidateFramebuffer, (GLenum, GLsizei, const GLenum *)) \
-    X(void, glPatchParameteri, (GLenum, GLint))
+    X(void, glPatchParameteri, (GLenum, GLint)) \
+    X(void, glGetProgramBinary, (GLuint, GLsizei, GLsizei *, GLenum *, void *)) \
+    X(void, glProgramBinary, (GLuint, GLenum, const void *, GLsizei)) X(void, glProgramParameteri, (GLuint, GLenum, GLint))
 
 #define GL_DECLARE(ret, name, args) typedef ret (GLAPIENTRY *PFN_##name) args; extern PFN_##name p_##name;
 GL_FUNCS(GL_DECLARE)
@@ -288,6 +291,7 @@ GL_FUNCS_OPT(GL_DECLARE)
 #define glGetShaderInfoLog p_glGetShaderInfoLog
 #define glDeleteShader p_glDeleteShader
 #define glCreateProgram p_glCreateProgram
+#define glDeleteProgram p_glDeleteProgram
 #define glAttachShader p_glAttachShader
 #define glBindAttribLocation p_glBindAttribLocation
 #define glLinkProgram p_glLinkProgram
@@ -340,6 +344,8 @@ GL_FUNCS_OPT(GL_DECLARE)
 
 int gl_load(void *(*get)(const char *name));
 
+/* Linked programs are kept in <cache dir>/shaders and loaded from there on the next run. */
+void gl_program_cache(const char *cache_dir);
 GLuint gl_program(const char *what, const char *vs, const char *fs);
 GLuint gl_program_tess(const char *what, const char *vs, const char *tcs, const char *tes, const char *fs);
 

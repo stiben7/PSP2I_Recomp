@@ -9,8 +9,12 @@
  *    buckets read shortly before (learned.txt in the cache folder, kept between runs).
  *  - The next time one of those buckets is read (the loading screen of that area), its images are decoded
  *    by the workers and handed to the drawing thread, which uploads a few each frame before they are drawn.
+ *  - Two minutes of play later the list is checked against what was drawn (texfetch_frame): an image that was used
+ *    gains a point, one that was not loses one, and below 0 it leaves the list. Many places on the disc are
+ *    read before every area, so without this each of them ends up asking for every image there is.
  *
- * The drawing thread still loads on the spot whatever was not prepared, so nothing ever shows late.
+ * What nobody prepared is asked for with texfetch_want: it goes to the front of the line, and the game's own
+ * texture shows for the few frames that takes (gl_ge.c, pack_gl).
  */
 #include "texfetch.h"
 #include "texpack.h"
@@ -25,7 +29,11 @@
 #define QCAP 4096
 #define READY_BYTES (160u << 20)   /* decoded pixels waiting for the drawing thread */
 #define BUCKET_SHIFT 20
-#define RECENT 12                  /* buckets an image is remembered under */
+#define RECENT 4                   /* buckets an image is remembered under: the ones read last */
+#define JUDGE_FRAMES 7200          /* how long after a batch started its images are checked for use: 2 minutes
+                                      of play (frames, so that time in the background does not count) */
+#define SCORE_NEW 1
+#define SCORE_MAX 4
 #define RECENT_NS 20000000000ull
 #define RETRIGGER_NS 45000000000ull
 #define LIST_MAX 600
@@ -43,10 +51,11 @@ static int g_rh, g_rn;
 static uint64_t g_ready_bytes;
 static uint8_t *g_state;                     /* per pack entry: 0 none, 1 queued, 2 decoding, 3 ready, 4 handed over or failed */
 static int g_nstate, g_busy;
-static uint64_t n_prefetched, n_decoded_ns, n_stolen, n_triggers;
+static uint64_t n_prefetched, n_decoded_ns, n_stolen, n_triggers, n_judged, n_hit, n_pruned, n_wanted;
+static uint64_t g_frame;                     /* the drawing thread's frame number, at most a second old */
 
 /* ---- learned lists ---- */
-typedef struct { int64_t bucket; int *ids; int n, cap; uint64_t last_read, last_trig; uint32_t reads; } blist;
+typedef struct { int64_t bucket; int *ids; int8_t *sc; int n, cap; uint64_t last_read, last_trig, judge_at, trig_f; uint32_t reads; } blist;
 #define BTAB 4096
 static blist g_b[BTAB];
 static char **g_name; static int g_nname, g_capname;
@@ -96,15 +105,19 @@ static blist *bucket_get(int64_t b, int add) {
     }
     return NULL;
 }
-static void list_add(blist *l, int id) {
+static void list_add(blist *l, int id, int score) {
     for (int i = 0; i < l->n; i++) if (l->ids[i] == id) return;
     if (l->n >= LIST_MAX) return;
     if (l->n == l->cap) {
         const int nc = l->cap ? l->cap * 2 : 16;
         int *ni = (int *)realloc(l->ids, (size_t)nc * sizeof *ni);
         if (!ni) return;
-        l->ids = ni; l->cap = nc;
+        l->ids = ni;
+        int8_t *ns = (int8_t *)realloc(l->sc, (size_t)nc);
+        if (!ns) return;
+        l->sc = ns; l->cap = nc;
     }
+    l->sc[l->n] = (int8_t)score;
     l->ids[l->n++] = id;
     g_dirty = 1;
 }
@@ -121,26 +134,56 @@ static void learned_load(void) {
         if (!n) continue;
         if (line[0] == '@') { cur = bucket_get((int64_t)strtoll(line + 1, NULL, 16), 1); nb++; continue; }
         if (!cur) continue;
-        const int id = name_id(line, 1);
-        if (id >= 0) { list_add(cur, id); ni++; }
+        /* "<score>\t<name>"; a line without a score is from before there were any: one miss and it goes */
+        int score = 0;
+        const char *nm = line;
+        if (line[0] >= '0' && line[0] <= '9' && line[1] == '\t') { score = line[0] - '0'; nm = line + 2; }
+        const int id = name_id(nm, 1);
+        if (id >= 0) { list_add(cur, id, score); ni++; }
     }
     fclose(f);
     g_dirty = 0;
     fprintf(stderr, "texfetch: learned lists: %d disc places, %d images (%d names)\n", nb, ni, g_nname);
 }
+/* On a worker, with the lock held; the lock is let go while the file is written. The file is on the SD card, which
+   can take tens of ms (half a second while the game reads from it), and the game's thread and the drawing thread
+   both take this lock: the list goes to memory first. */
+static int g_saving, g_save_now;
 static void learned_save_locked(void) {
+    if (g_saving) return;
+    size_t need = 1;
+    for (int k = 0; k < BTAB; k++) {
+        if (!g_b[k].n) continue;
+        need += 20;
+        for (int i = 0; i < g_b[k].n; i++) need += strlen(g_name[g_b[k].ids[i]]) + 6;
+    }
+    char *buf = (char *)malloc(need);
+    if (!buf) return;
+    size_t o = 0;
+    for (int k = 0; k < BTAB; k++) {
+        if (!g_b[k].n) continue;
+        o += (size_t)snprintf(buf + o, need - o, "@%llx\n", (unsigned long long)g_b[k].bucket);
+        for (int i = 0; i < g_b[k].n; i++) {
+            const char *nm = g_name[g_b[k].ids[i]];
+            const size_t nl = strlen(nm);
+            buf[o++] = (char)('0' + g_b[k].sc[i]); buf[o++] = '\t';
+            memcpy(buf + o, nm, nl); o += nl;
+            buf[o++] = '\n';
+        }
+    }
+    g_dirty = 0; g_save_now = 0; g_saving = 1;
+    g_saved_at = now_ns();
+    pthread_mutex_unlock(&g_mu);
     char tmp[1300];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_file);
     FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    for (int k = 0; k < BTAB; k++) {
-        if (!g_b[k].n) continue;
-        fprintf(f, "@%llx\n", (unsigned long long)g_b[k].bucket);
-        for (int i = 0; i < g_b[k].n; i++) fprintf(f, "%s\n", g_name[g_b[k].ids[i]]);
-    }
-    fclose(f);
-    rename(tmp, g_file);
-    g_dirty = 0;
+    int ok = 0;
+    if (f) { ok = fwrite(buf, 1, o, f) == o; if (fclose(f) != 0) ok = 0; }
+    if (ok) rename(tmp, g_file);
+    free(buf);
+    pthread_mutex_lock(&g_mu);
+    g_saving = 0;
+    if (!ok) g_dirty = 1;   /* tried again at the next save */
 }
 
 /* pack entry for a learned name; the pack can change between runs, so names are matched again each run */
@@ -170,7 +213,7 @@ static void *worker(void *arg) {
     pthread_mutex_lock(&g_mu);
     for (;;) {
         while (g_on && (!g_qn || g_ready_bytes > READY_BYTES || g_rn >= QCAP)) {
-            if (g_dirty && now_ns() - g_saved_at > 30000000000ull && !g_qn) { g_saved_at = now_ns(); learned_save_locked(); }
+            if (g_dirty && !g_saving && !g_qn && (g_save_now || now_ns() - g_saved_at > 30000000000ull)) { learned_save_locked(); continue; }
             struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 5;
             pthread_cond_timedwait(&g_cv_work, &g_mu, &ts);
         }
@@ -237,12 +280,33 @@ void texfetch_disc_read(int64_t at, size_t len) {
         if (again && l->n) {
             l->last_trig = t;
             map_entries_locked();
+            if (!l->judge_at) { l->judge_at = g_frame + JUDGE_FRAMES; l->trig_f = g_frame; }
             int q = 0;
             for (int i = 0; i < l->n; i++) { const int e = g_ent_of[l->ids[i]]; if (e >= 0 && !g_state[e]) { enqueue_locked(e); q++; } }
             if (q) { n_triggers++; pthread_cond_broadcast(&g_cv_work); }
         }
     }
     pthread_mutex_unlock(&g_mu);
+}
+
+/* nobody prepared it: remember it under the disc places read just before */
+static void learn_locked(int ent) {
+    const uint64_t t = now_ns();
+    int id = g_id_of_ent[ent] - 1;
+    if (id < 0) {
+        id = name_id(texpack_path(ent), 1);
+        if (id >= 0) { g_ent_of[id] = ent; g_id_of_ent[ent] = id + 1; }
+    }
+    uint64_t below = ~0ull;
+    for (int used = 0; id >= 0 && used < RECENT; used++) {   /* the places read last, newest first */
+        int best = -1;
+        for (int i = 0; i < g_nrecent; i++)
+            if (g_recent[i].t < below && t - g_recent[i].t <= RECENT_NS && (best < 0 || g_recent[i].t > g_recent[best].t)) best = i;
+        if (best < 0) break;
+        below = g_recent[best].t;
+        blist *l = bucket_get(g_recent[best].bucket, 0);
+        if (l) list_add(l, id, SCORE_NEW);
+    }
 }
 
 int texfetch_take(int ent, uint8_t **px, int *w, int *h) {
@@ -266,24 +330,40 @@ int texfetch_take(int ent, uint8_t **px, int *w, int *h) {
         while (g_rn && !g_ready[g_rh].px) { g_rh = (g_rh + 1) % QCAP; g_rn--; }
         pthread_cond_broadcast(&g_cv_work);
     }
-    if (!got) {
-        /* nobody prepared it: remember it under the disc places read just before */
-        const uint64_t t = now_ns();
-        int id = g_id_of_ent[ent] - 1;
-        if (id < 0) {
-            id = name_id(texpack_path(ent), 1);
-            if (id >= 0) { g_ent_of[id] = ent; g_id_of_ent[ent] = id + 1; }
-        }
-        int used = 0;
-        for (int i = 0; i < g_nrecent && id >= 0 && used < RECENT; i++) {
-            if (t - g_recent[i].t > RECENT_NS) continue;
-            blist *l = bucket_get(g_recent[i].bucket, 0);
-            if (l) { list_add(l, id); used++; }
-        }
-    }
+    if (!got) learn_locked(ent);
     g_state[ent] = 4;
     pthread_mutex_unlock(&g_mu);
     return got;
+}
+
+int texfetch_ready(int ent) {
+    if (!g_on) return 0;
+    pthread_mutex_lock(&g_mu);
+    const int r = ent >= 0 && ent < g_nstate && g_state[ent] == 3;
+    pthread_mutex_unlock(&g_mu);
+    return r;
+}
+
+int texfetch_want(int ent) {
+    if (!g_on) return 0;
+    pthread_mutex_lock(&g_mu);
+    map_entries_locked();
+    int ok = 0;
+    if (ent >= 0 && ent < g_nstate && g_state[ent] != 4) {
+        ok = 1;
+        if (g_state[ent] == 0) learn_locked(ent);
+        if (g_state[ent] <= 1) {
+            if (g_qn >= QCAP) ok = g_state[ent] == 1;   /* no room to put it first */
+            else {   /* first in the line; an older place further back is passed over when its turn comes */
+                g_state[ent] = 1;
+                g_qh = (g_qh + QCAP - 1) % QCAP; g_q[g_qh] = ent; g_qn++;
+                n_wanted++;
+                pthread_cond_signal(&g_cv_work);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return ok;
 }
 
 int texfetch_next(int *ent, uint8_t **px, int *w, int *h) {
@@ -313,6 +393,32 @@ void texfetch_forget(int ent) {
     pthread_mutex_unlock(&g_mu);
 }
 
+void texfetch_frame(uint64_t frame, const uint64_t *drawn, int n) {
+    if (!g_on) return;
+    pthread_mutex_lock(&g_mu);
+    g_frame = frame;
+    if (!g_paused && drawn && n == g_nstate) for (int k = 0; k < BTAB; k++) {
+        blist *l = &g_b[k];
+        if (!l->judge_at || frame < l->judge_at) continue;
+        l->judge_at = 0;
+        int o = 0;
+        for (int i = 0; i < l->n; i++) {
+            const int e = g_ent_of[l->ids[i]];
+            int s = l->sc[i];
+            if (e >= 0 && e < n) {   /* not in the pack with these settings: left as it is */
+                n_judged++;
+                if (drawn[e] && drawn[e] >= l->trig_f) { n_hit++; if (s < SCORE_MAX) s++; } else s--;
+                if (s != l->sc[i]) g_dirty = 1;
+                if (s < 0) { n_pruned++; continue; }
+            }
+            l->ids[o] = l->ids[i]; l->sc[o++] = (int8_t)s;
+        }
+        l->n = o;
+        break;   /* one list a call */
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 void texfetch_reset(void) {
     if (!g_on) return;
     pthread_mutex_lock(&g_mu);
@@ -324,7 +430,7 @@ void texfetch_reset(void) {
     if (g_state) memset(g_state, 0, (size_t)g_nstate);
     g_nstate = -1;   /* the pack is being read again: match names to entries again afterwards */
     g_paused = 1;
-    for (int k = 0; k < BTAB; k++) g_b[k].last_trig = 0;
+    for (int k = 0; k < BTAB; k++) { g_b[k].last_trig = 0; g_b[k].judge_at = 0; }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -337,13 +443,15 @@ void texfetch_resume(void) {
 void texfetch_save(void) {
     if (!g_on) return;
     pthread_mutex_lock(&g_mu);
-    if (g_dirty) learned_save_locked();
+    if (g_dirty) { g_save_now = 1; pthread_cond_signal(&g_cv_work); }
     pthread_mutex_unlock(&g_mu);
 }
 
 void texfetch_report(FILE *out) {
     if (!g_on) return;
     fprintf(out, "  texture prefetch    %llu images prepared by workers (%.0f ms of decoding off the drawing thread), "
-                 "%llu taken back unstarted, %llu disc reads started a batch\n",
-            (unsigned long long)n_prefetched, (double)n_decoded_ns / 1e6, (unsigned long long)n_stolen, (unsigned long long)n_triggers);
+                 "%llu taken back unstarted, %llu disc reads started a batch, %llu asked for by a draw\n",
+            (unsigned long long)n_prefetched, (double)n_decoded_ns / 1e6, (unsigned long long)n_stolen, (unsigned long long)n_triggers, (unsigned long long)n_wanted);
+    fprintf(out, "  prefetch lists      %llu guesses checked, %llu were drawn, %llu taken off the lists\n",
+            (unsigned long long)n_judged, (unsigned long long)n_hit, (unsigned long long)n_pruned);
 }

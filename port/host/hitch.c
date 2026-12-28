@@ -8,6 +8,7 @@
  */
 #include "hitch.h"
 #include "gl_ge.h"
+#include "bglog.h"
 
 #include <stdarg.h>
 #include <string.h>
@@ -38,6 +39,7 @@ void hitch_init(const char *base_dir) {
     g_f = fopen(p, "w");
     if (!g_f) return;
     setvbuf(g_f, NULL, _IOLBF, 0);
+    bglog_attach(g_f);
     time_t t = time(NULL);
     char when[64] = "";
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime(&t));

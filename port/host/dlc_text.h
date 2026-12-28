@@ -11,5 +11,7 @@ void dlc_text_init(const char *base);
    08CBEC60 (to turn the entry's name address into the full name's). */
 void dlc_name_store(uint32_t dst, uint32_t src);
 uint32_t dlc_name_ptr(uint32_t p);
+/* the game's archive key setup, done once per key; 0: not handled, let the game do it */
+int dlc_key_setup(uint32_t obj, uint32_t key, uint32_t len);
 
 #endif

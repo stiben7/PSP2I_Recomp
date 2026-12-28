@@ -39,7 +39,7 @@ static void bf_d(const bf *b, uint32_t *l, uint32_t *r) {
     for (int i = 17; i > 1; i--) { L ^= b->p[i]; R ^= F(b, L); t = L; L = R; R = t; }
     t = L; L = R; R = t; R ^= b->p[1]; L ^= b->p[0]; *l = L; *r = R;
 }
-static int bf_key(bf *b, uint32_t key) {
+static int bf_make(bf *b, uint32_t key) {
     const uint8_t *ram = psp_mem.ram;
     if (!ram) return 0;
     memcpy(b, ram + (BF_TABLE - 0x08000000u), sizeof *b);
@@ -48,6 +48,33 @@ static int bf_key(bf *b, uint32_t key) {
     for (int i = 0; i < 18; i += 2) { bf_e(b, &l, &r); b->p[i] = l; b->p[i + 1] = r; }
     for (int k = 0; k < 4; k++) for (int i = 0; i < 256; i += 2) { bf_e(b, &l, &r); b->s[k][i] = l; b->s[k][i + 1] = r; }
     return 1;
+}
+/* Setting a key up is 521 rounds of the cipher. The game does it again for every archive it opens, several times for
+   each DLC file while the lobby loads, so finished tables are kept and shared with the game (dlc_key_setup). Only the
+   game's thread comes here. The game's side is a line in port/patches/game_gen.patch. */
+#define BF_KEPT 512
+static struct { uint32_t key; int set; bf b; } g_bf[BF_KEPT];
+static const bf *bf_kept(uint32_t key) {
+    const uint32_t i = key * 2654435761u >> 23;   /* 9 bits */
+    if (!g_bf[i].set || g_bf[i].key != key) {
+        g_bf[i].set = 0;
+        if (!bf_make(&g_bf[i].b, key)) return NULL;
+        g_bf[i].key = key; g_bf[i].set = 1;
+    }
+    return &g_bf[i].b;
+}
+static int bf_key(bf *b, uint32_t key) {
+    const bf *k = bf_kept(key);
+    if (k) *b = *k;
+    return k != NULL;
+}
+/* The game's own key setup, 08D657D8(object, key bytes, key length): the finished table goes to object + 4. Returns 0 for
+   anything but the 4-byte keys the game uses, and the game's code then does it. */
+int dlc_key_setup(uint32_t obj, uint32_t key, uint32_t len) {
+    if (len != 4) return 0;
+    const uint32_t k = (uint32_t)psp_read8(key) | (uint32_t)psp_read8(key + 1) << 8 | (uint32_t)psp_read8(key + 2) << 16 | (uint32_t)psp_read8(key + 3) << 24;
+    const bf *b = bf_kept(k);
+    return b && psp_mem_write_block(obj + 4, b, sizeof *b) == 0;
 }
 static void bf_run(const bf *b, uint8_t *d, size_t n, int enc) {
     for (size_t i = 0; i + 8 <= n; i += 8) {

@@ -50,6 +50,7 @@ add_library(main SHARED
     ${PORT}/host/texpack.c
     ${PORT}/host/texfetch.c
     ${PORT}/host/hitch.c
+    ${PORT}/host/bglog.c
     ${PORT}/host/compose.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c

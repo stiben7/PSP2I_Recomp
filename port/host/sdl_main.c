@@ -128,6 +128,7 @@ void psp_unimplemented(uint32_t addr, const char *what) {
 #endif
 #include "audio_out.inc"
 #include "hitch.h"
+#include "bglog.h"
 #include "texfetch.h"
 uint64_t audio_dry_total(void) { return n_au_dry_total; }
 
@@ -610,6 +611,7 @@ static void diag_note(uint64_t present_ns) {
     if (!g_diag_t0) { g_diag_t0 = now; g_diag_flips0 = psp_display_flips(); return; }
     g_diag_present_ns += present_ns;
     if (++g_diag_vb % 600) return;
+    const uint64_t rep0 = SDL_GetTicksNS();
     const double secs = (double)(now - g_diag_t0) / 1e9;
     const uint64_t flips = psp_display_flips();
     fprintf(stderr, "diag: %.1f s: %.1f game frames a second; presenting took %.1f%% of the time (%.2f ms a vblank)\n",
@@ -623,6 +625,10 @@ static void diag_note(uint64_t present_ns) {
     psp_ge_thread_report(stderr);
     audio_report(stderr);
     fflush(stderr);
+    {   /* the report itself must never cost a frame */
+        const double ms = (double)(SDL_GetTicksNS() - rep0) / 1e6;
+        if (ms > 3.0) hitch_note("the status report took %.1f ms", ms);
+    }
     g_diag_t0 = now; g_diag_flips0 = flips; g_diag_present_ns = 0;
 }
 
@@ -758,6 +764,20 @@ static void *gl_get(const char *name) { return (void *)SDL_GL_GetProcAddress(nam
 static int android_data_folder(char *out, size_t cap);
 #endif
 
+/* the last runs' logs stay: logs/old/<name>_1.txt is the run before this one, up to _8 */
+static void logs_keep(const char *name) {
+    char a[1200], b[1200];
+    snprintf(a, sizeof a, "%s/logs/old", g_base);
+    mkdir(a, 0777);
+    for (int i = 8; i > 1; i--) {
+        snprintf(a, sizeof a, "%s/logs/old/%s_%d.txt", g_base, name, i - 1);
+        snprintf(b, sizeof b, "%s/logs/old/%s_%d.txt", g_base, name, i);
+        rename(a, b);
+    }
+    snprintf(a, sizeof a, "%s/logs/%s.txt", g_base, name);
+    snprintf(b, sizeof b, "%s/logs/old/%s_1.txt", g_base, name);
+    rename(a, b);
+}
 static void find_base(void) {
     const char *env = getenv("PSP2I_DATA");
 #ifdef SDL_PLATFORM_ANDROID
@@ -1078,6 +1098,7 @@ int main(int argc, char **argv) {
         char log[1100];
         snprintf(log, sizeof log, "%s/logs", g_base);
         mkdir(log, 0777);
+        logs_keep("psp2i_log"); logs_keep("hitches");
         snprintf(log, sizeof log, "%s/logs/psp2i_log.txt", g_base);
         if (freopen(log, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
         hitch_init(g_base);
@@ -1088,9 +1109,13 @@ int main(int argc, char **argv) {
             snprintf(cd, sizeof cd, "%s/cache", g_base);
             mkdir(cd, 0777);
             texfetch_init(cd);
+            gl_program_cache(cd);
             psp_io_set_disc_observer(texfetch_disc_read);
         }
         if (freopen(log, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
+        bglog_attach(stderr);   /* the SD card is written by threads of their own from here on */
+        bglog_attach(stdout);
+        bglog_crash_flush();
     }
     fprintf(stderr, "psp2i: build \"2026-12-13a android\"\n");
     fprintf(stderr, "psp2i: files in %s\n", g_base);
@@ -1201,6 +1226,7 @@ int main(int argc, char **argv) {
     psp_recomp_register();
     psp_msgdialog_set_handler(msgdialog_show);
     psp_io_set_ms_log(ms_log_line);
+    psp_io_preload_dir("ms0:/PSP/GAME/NPJH50332");   /* the game opens every DLC file twice while the lobby loads */
     psp_audio_set_sink(audio_sink);
     atrac_at3_init(SDL_GetBasePath());
     {
