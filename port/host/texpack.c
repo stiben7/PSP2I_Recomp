@@ -36,13 +36,18 @@ typedef struct {
 extern int psp_gpu_tex_raw(psp_tex_raw *o);
 
 #define TP_SLOTS 65536   /* power of two, well above the entry count */
-static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 1: the optional HD UI; 2: enemy textures; -1: a mod */
+static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 0: the main (HD) pack; 1: the optional HD UI; 2: Textures High (ChatGPT); 3: SeedVR2; -1: a mod */
 static volatile int g_hdui = 1;
-/* Textures: 0 Very Low (the PSP's: the main pack's 3D images are left out), 1 Low (the main pack), 2 Medium (SeedVR2, hdui/enemies/medium,
-   over the main pack), 3 High (ChatGPT, hdui/enemies/high, over Medium). The main pack's 2D folders stay at every level: they go with HD UI. */
+/* Textures: 0 Very Low (the PSP's: no 3D image from any pack), 1 Low (SeedVR2 where there is one, the main pack for the rest),
+   2 Medium (the main pack where it has the texture, SeedVR2 for the rest), 3 High (ChatGPT, hdui/enemies/high, over Medium).
+   Where both have a texture the main pack's hand-made one is the better of the two, so it is the higher level (December 2026;
+   before that Low was the main pack alone and Medium put SeedVR2 over it). The SeedVR2 folder is still named hdui/enemies/medium:
+   installed packs keep working. The main pack's 2D folders stay at every level: they go with HD UI. */
 static int g_texq = 1;
-/* which entry wins when two layers list one key: mods, then the main pack, then enemy textures, then the HD UI layer */
-static int layer_rank(int layer) { return layer == -1 ? -2 : layer == 2 ? -1 : layer == 1 ? 2 : layer; }   /* lower wins: mods, Medium/High, main, HD UI */
+/* which entry wins when two layers list one key; lower wins: mods, High, then the main pack and SeedVR2 in the level's order, HD UI */
+static int layer_rank(int layer) {
+    return layer == -1 ? -2 : layer == 2 ? -1 : layer == 3 ? (g_texq == 1 ? -1 : 1) : layer == 1 ? 2 : layer;
+}
 static int is_2d(const char *v) {
     static const char *const P[] = { "UI/", "ExtraPack/ui/", "ExtraPack/portraits/", "Images/" };
     if (!strchr(v, '/')) return 1;
@@ -248,15 +253,20 @@ float texpack_boost(uint32_t data_hash) {
     return 0.0f;
 }
 
-/* Textures Medium, then High over it (the same layer: the later file wins) */
+/* SeedVR2 (folder "medium") from Low up, ChatGPT (folder "high") at High; layer_rank places each against the main pack */
 static void open_enemies(const char *dir) {
     static const char *const Q[2] = { "medium", "high" };
-    for (int i = 0; i < g_texq - 1 && i < 2; i++) {
+    static const char *const WHAT[2] = { "SeedVR2", "ChatGPT" };
+    static const int LAYER[2] = { 3, 2 }, FROM[2] = { 1, 3 };
+    for (int i = 0; i < 2; i++) {
+        if (g_texq < FROM[i]) continue;
         char p[1300], prefix[64];
         snprintf(p, sizeof p, "%s/hdui/enemies/%s/textures.ini", dir, Q[i]);
         snprintf(prefix, sizeof prefix, "hdui/enemies/%s/", Q[i]);
         const int before = g_nkey;
-        if (parse_ini(p, prefix, 2) >= 0) fprintf(stderr, "texpack: enemy textures (%s): %d new keys\n", Q[i], g_nkey - before);
+        if (parse_ini(p, prefix, LAYER[i]) >= 0)
+            fprintf(stderr, "texpack: %s textures (folder %s): %d new keys%s\n", WHAT[i], Q[i], g_nkey - before,
+                    i ? "" : g_texq == 1 ? ", over the main pack (Textures Low)" : ", under the main pack");
     }
 }
 

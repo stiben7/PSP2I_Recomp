@@ -88,10 +88,13 @@ uint32_t target_lock_dodge(uint32_t target, uint32_t chr) {
    of reach) nothing new is locked. So when the target is lost while the lock is latched, L is let up for a few
    frames and pressed again by us: the nearest target in reach is locked, and with none the lock ends below. */
 static volatile int g_pulse;
+static unsigned g_pick_frame;   /* last frame the game searched targets for the player: it stops while a menu is open */
 uint32_t target_lock_pick(uint32_t slot, uint32_t obj) {
-    if (g_strafe || obj < 0x08800000u || obj >= 0x0A000000u - 920u) return slot;
+    if (obj < 0x08800000u || obj >= 0x0A000000u - 920u) return slot;
     const uint32_t chr = psp_read32(PLAYER_PTR);
     if (chr < 0x08800000u || chr >= 0x0A000000u - 2112u || psp_read32(chr + 2108) != obj) return slot;
+    g_pick_frame = g_frame;
+    if (g_strafe) return slot;
     keep_update(chr);
     {   /* Toggle: the latch is the lock. It ends only by the lock button or when nothing can be locked while the
            game is really reading L (lock held byte, object+12, which the game sets each frame it reads L in play).
@@ -197,6 +200,11 @@ float target_lock_reach(uint32_t helper) {
    ended before the palette was up is played back. The other buttons pass through, so an item can be used
    while it is up. In menus, and with a palette the player opened themself, the keys are the game's own. */
 static int g_dpad_pal;
+/* A game menu is open (the START menu's first row included): the game stops searching targets for the player
+   (08A17E04, already wrapped by target_lock_pick). Recordings of 29 December 2026 in a field: every frame in seven
+   pieces of play, one with the palette up; no frame in three pieces with the menu's first row open. Everything
+   else that was tried stays as in play there: the lock check, the character's action, its controller. */
+static int menu_open_now(void) { return g_frame - g_pick_frame > 6; }
 void target_lock_set_dpad(int on) { g_dpad_pal = on; }
 uint32_t target_lock_dpad(uint32_t buttons, int in_play) {
     enum { CROSS = 0x4000u, DIRS = 0x00F0u };
@@ -205,7 +213,15 @@ uint32_t target_lock_dpad(uint32_t buttons, int in_play) {
     static uint32_t prev, cur, q[4]; static int state, t, qn, tap, lines;
     const uint32_t dirs = buttons & DIRS, fresh = dirs & ~prev;
     prev = dirs;
+    const int menu = menu_open_now();
+    { static int was = -1, n; if (menu != was && n < 40) { n++; was = menu; fprintf(stderr, "d-pad: a game menu is %s\n", menu ? "open, the direction keys are its own" : "closed"); } }
     if (!g_dpad_pal) { state = 0; qn = 0; return buttons; }
+    if (menu) { state = 0; qn = 0; tap = 0; return buttons; }   /* also lets go of Cross if a menu opens while the palette is held */
+    if (!state && in_play) {   /* a menu over the field can still count as "in play" (the player's action skips the
+                                  lock check): there the controller is not with the character, and the keys are the menu's */
+        const uint32_t chr = psp_read32(PLAYER_PTR);
+        in_play = chr >= 0x08800000u && chr < 0x0A000000u - 2200u && pad_driven(psp_read32(chr + 2184));
+    }
     if (!state) {
         if (!in_play || (buttons & (CROSS | PSP_L))) return buttons;   /* L + a direction is the game's own (first person) */
         if (!fresh) return buttons & ~DIRS;

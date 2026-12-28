@@ -343,7 +343,7 @@ static const item TAB0[] = {
     { I_MODELS, K_CHOICE, "Character models", "Detailed: the salon's full heads and bodies everywhere. Applies the next time the game starts", 0, 0, 0 },
     { I_NPCM, K_CHOICE, "NPC models", "Detailed: 14 story NPCs use their larger second models; 5 story NPCs use their event models. Applies in the next area", 0, 0, 0 },
     { I_ENM, K_CHOICE, "Enemy models", "Detailed: enemies use the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Applies in the next area", 0, 0, 0 },
-    { I_ETEX, K_CHOICE, "Textures", "Very Low: the PSP's.  Low: the HD pack.  Medium: SeedVR2 for all.  High: ChatGPT where there is one", 0, 0, 0 },
+    { I_ETEX, K_CHOICE, "Textures", "Very Low: the PSP's.  Low: SeedVR2 upscales first.  Medium: the HD pack first.  High: ChatGPT where there is one", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
     { I_MOVIE, K_CHOICE, "HD movies", "Upscaled cutscenes from the movies folder. Off: the original movies", 0, 0, 0 },
     { I_DUMP, K_CHOICE, "Dump new textures", "Saves textures the HD pack lacks to TEXTURES/NPJH50332/new", 0, 0, 0 },

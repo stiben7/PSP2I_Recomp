@@ -32,7 +32,7 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 
 **Android**
 
-1. Download `psp2i-remaster-recomp-0.3.apk` from [Releases](../../releases) and install it.
+1. Download `psp2i-remaster-recomp-0.4.apk` from [Releases](../../releases) and install it.
 2. On the first start the app asks for four things: a data folder, **your own .iso** of the game, your PSP fonts (optional) and the HD texture pack .zip (optional).
 
 The app does nothing without your own dump of the game: every model, texture, sound and line of text is read from your .iso. The dump has to be Phantasy Star Portable 2 Infinity (NPJH50332) with a decrypted EBOOT, the same one this build was made from. The app checks this and tells you if your .iso does not fit.
@@ -51,7 +51,7 @@ HD textures are a separate download: see [HD texture pack](#hd-texture-pack-opti
 
 ### What's new
 
-**Next version (in the source, not in the 0.3 APK yet): lock-on without the strafe, palette on the direction keys**
+**29 December 2026: Version 0.4, lock-on without the strafe, palette on the direction keys**
 
 The game's lock-on makes the character side-step around the target for as long as it is locked. I made that optional: with the strafe off you stay locked and run freely, as in newer action games.
 
@@ -70,7 +70,9 @@ The game's lock-on makes the character side-step around the target for as long a
 * **Subpalette on the directional buttons.** In play the direction keys only moved the camera, which the right stick already does. With **D-pad in play** on Palette (Settings → Controls, Camera by default = the game's own way), a direction key brings the palette up by itself, no need to hold ×: Up and Down step through the weapons (hold to keep scrolling), Left and Right reach the other columns, and it closes a moment after the last key.
 
   ![The palette on the direction keys](docs/android/dpad_palette.gif)
+  In a game menu the direction keys stay the menu's own.
 * **Palette opens on the right page.** L or R held before the palette came up (a latched lock-on, a guard) used to turn its page at once, so it opened on the items. Now only a press made while the palette is up turns the page.
+* **Textures Low and Medium swapped.** Where both exist, the hand-made HD texture pack looks better than my SeedVR2 upscale, so it is now the higher level: Low shows SeedVR2 first, Medium the HD pack first. High is unchanged.
 
 **29 December 2026: Version 0.3, an APK you can install**
 
@@ -223,7 +225,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
   While running, the blade lights the path:
 
   ![Photon light while running](docs/android/photon_light_run.jpg)
-* **Enemy models** (Simple / Detailed): Detailed gives enemies the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Below: Vahra, Infinity's own model (658 triangles, 128x128 texture) and the Detailed one (1,088 triangles, 1024x1024 texture), each with its mesh.
+* **Enemy models** (Simple / Detailed): Detailed gives enemies the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Below: Vahra, Infinity's own model (658 triangles, 128x128 texture) and the Detailed one (1,088 triangles), each with its mesh. The skin shown is Textures High, redrawn from PSU's texture at 1024x1024.
 
   ![Vahra, original and Detailed](docs/android/vahra_models.jpg)
 * **Glow** (0–100 slider): bloom around blades, spells, lamps, screens and the line patterns on armor.
@@ -232,7 +234,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 
   ![Glow at 0, 50 and 100](docs/android/glow_levels.jpg)
 * **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
-* **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own, Low the HD texture pack, Medium adds my SeedVR2 upscales for every 3D texture, High uses Codex (ChatGPT) versions where there is one (enemies now). Below: Koltova's skin at each level.
+* **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own. Low uses my SeedVR2 upscales where there is one and the HD texture pack for the rest. Medium uses the HD texture pack where it has the texture (hand-made, so the better of the two) and SeedVR2 for the rest. High uses Codex (ChatGPT) versions where there is one (enemies now). Up to version 0.3, Low and Medium were the other way round: Low was the HD pack alone, Medium put SeedVR2 over it. Below: Koltova's skin at each level. The three pictures here were taken with the order of version 0.3, so where both exist their Low shows the HD pack and their Medium shows SeedVR2.
 
   ![Koltova at Very Low, Low, Medium and High](docs/android/textures_levels_koltova.jpg)
 
@@ -300,8 +302,8 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **Chat**: while the chat is open, L1 and R1 page through the symbol sets, and the combat buttons (L lock, R1 Photon Art swap, L2, R2, R3) stay out of it.
 * **R3 button** (Controls): Free by default, or Lock-on, which works like L.
 * **L target lock** (Controls): Hold is the game's way, locked while the button is held. Toggle locks with one press and unlocks with the next, so a thumb is free for the camera.
-* **Enable strafe when locking** (Controls, next version): Off keeps the lock but lets the character run freely. See What's new.
-* **D-pad in play** (Controls, next version): Camera is the game's way. Palette puts the subpalette on the direction keys: they open it and move in it without holding ×.
+* **Enable strafe when locking** (Controls, from 0.4): Off keeps the lock but lets the character run freely. See What's new.
+* **D-pad in play** (Controls, from 0.4): Camera is the game's way. Palette puts the subpalette on the direction keys: they open it and move in it without holding ×.
 * **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
 * **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
 
@@ -370,7 +372,7 @@ The APK contains **no textures**. HD textures are an optional install, in two pa
 
 1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
 2. **My HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
-3. **Enemy textures**: `psp2i-hd-enemies.zip` from the same release, for **Textures Medium** (SeedVR2) and **High** (ChatGPT). Unzip it over the HD layer.
+3. **Enemy textures**: `psp2i-hd-enemies.zip` from the same release, for the SeedVR2 upscales (folder `medium`) and **Textures High** (ChatGPT, folder `high`). Unzip it over the HD layer.
 
 **Install**
 
