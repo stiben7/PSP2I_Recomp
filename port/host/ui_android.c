@@ -51,6 +51,7 @@ static struct {
     int cog, cog_size, cog_alpha;     /* cog: 0 off, 1 auto (hidden with a gamepad), 2 on */
     float cog_x, cog_y;               /* centre, 0..1 */
     int touch_mode;                   /* 0 off, 1 auto (hidden with a gamepad), 2 on */
+    int touch_full;                   /* on-screen buttons: 0 the PSP's, 1 full (second stick, L2, R2, L3, R3) */
     int combo;                        /* Select + Start opens the panel */
     int lock_toggle;                  /* L target lock: 0 hold (the game's way), 1 press to lock, press again to unlock */
     int r3_lock;                      /* R3: 0 free, 1 a second L (lock-on); g_r3_lock in sdl_main.c */
@@ -170,6 +171,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "settings_button_size"))) C.cog_size = atoi(v);
     else if ((v = val(l, "settings_button_opacity"))) C.cog_alpha = atoi(v);
     else if ((v = val(l, "settings_button_pos"))) sscanf(v, "%f,%f", &C.cog_x, &C.cog_y);
+    else if ((v = val(l, "touch_layout"))) C.touch_full = !strncmp(v, "full", 4);
     else if ((v = val(l, "touch_controls"))) C.touch_mode = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "on", 2) ? 2 : 1;
     else if ((v = val(l, "touch"))) { if (!strncmp(v, "off", 3)) C.touch_mode = 0; }   /* the older key */
     else if ((v = val(l, "menu_combo"))) C.combo = strncmp(v, "off", 3) != 0;
@@ -225,6 +227,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "settings_button=%s\nsettings_button_size=%d\nsettings_button_opacity=%d\nsettings_button_pos=%.4f,%.4f\n",
             C.cog == 0 ? "off" : C.cog == 1 ? "auto" : "on", C.cog_size, C.cog_alpha,
             (double)C.cog_x, (double)C.cog_y);
+    fprintf(f, "touch_layout=%s\n", C.touch_full ? "full" : "psp");
     fprintf(f, "touch_controls=%s\nmenu_combo=%s\n", C.touch_mode == 0 ? "off" : C.touch_mode == 1 ? "auto" : "on",
             C.combo ? "on" : "off");
     fprintf(f, "target_lock=%s\nr3_button=%s\n", C.lock_toggle ? "toggle" : "hold", C.r3_lock ? "lock_on" : "free");
@@ -303,8 +306,8 @@ static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "
 enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_HAIR, I_FACE, I_EYEP, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
-       I_TOUCH, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON };
+       I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -349,6 +352,7 @@ static const item TAB1[] = {
 };
 static const item TAB2[] = {
     { I_TOUCH, K_CHOICE, "On-screen controls", "Auto: hidden while a gamepad is connected", 0, 0, 0 },
+    { I_TOUCH_FULL, K_CHOICE, "On-screen buttons", "Full adds a second stick, L2, R2, L3 and R3", 0, 0, 0 },
     { I_TOUCH_ALPHA, K_SLIDER, "Controls opacity", NULL, 20, 100, 10 },
     { I_TOUCH_COLOR, K_CHOICE, "Controls colour", NULL, 0, 0, 0 },
     { I_SWAP, K_CHOICE, "Swap Circle and Cross", NULL, 0, 0, 0 },
@@ -375,6 +379,7 @@ static const item TAB3[] = {
 static const item TAB_SAVES[] = {
     { I_SAVE_IMPORT, K_ACTION, "Import saves", "From PPSSPP or a PSP: pick its SAVEDATA folder. Your saves now are backed up first", 0, 0, 0 },
     { I_SAVE_KEYS, K_ACTION, "Keys file", "Your own psp_keys.txt, needed to read PSP and PPSSPP saves. Applies the next time the game starts", 0, 0, 0 },
+    { I_TEX_INSTALL, K_ACTION, "HD texture pack", "Install a texture pack .zip from the project's Releases page. Applies the next time the game starts", 0, 0, 0 },
 };
 static const item *const TABS[T_N] = { TAB0, TAB1, TAB2, TAB_UI, TAB3, TAB_SAVES, NULL, NULL };
 #define N_OF(a) ((int)(sizeof a / sizeof a[0]))   /* counted from the lists: a typed count hid items added later */
@@ -448,6 +453,7 @@ static int get_val(int id) {
     case I_OSD_SIZE: return C.osd_size;
     case I_OSD_ALPHA: return C.osd_alpha;
     case I_TOUCH: return C.touch_mode;
+    case I_TOUCH_FULL: return C.touch_full;
     case I_TOUCH_ALPHA: return M->touch_alpha * 10;
     case I_TOUCH_COLOR: return M->touch_color;
     case I_SWAP: return M->swap_oc;
@@ -510,6 +516,7 @@ static void set_val(int id, int v) {
     case I_OSD_SIZE: C.osd_size = clampi(v, 50, 200); break;
     case I_OSD_ALPHA: C.osd_alpha = clampi(v, 20, 100); break;
     case I_TOUCH: C.touch_mode = clampi(v, 0, 2); break;
+    case I_TOUCH_FULL: C.touch_full = v ? 1 : 0; break;
     case I_TOUCH_ALPHA: M->touch_alpha = clampi(v / 10, TOUCH_ALPHA_MIN, 10); break;
     case I_TOUCH_COLOR: M->touch_color = clampi(v, 0, TOUCH_COLORS - 1); break;
     case I_SWAP: M->swap_oc = v != 0; g_fx |= MFX_SWAP_OC; return;
@@ -559,6 +566,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_THEME: snprintf(b, n, "%s", v ? "Classic" : "Infinity"); return;
     case I_OSD: snprintf(b, n, "%s", OSD_N[v]); return;
     case I_TOUCH: case I_COG: snprintf(b, n, "%s", MODE_N[v]); return;
+    case I_TOUCH_FULL: snprintf(b, n, "%s", v ? "Full" : "PSP"); return;
     case I_TOUCH_COLOR: {
         const char *c = menu_touch_color_name(v);
         snprintf(b, n, "%c%s", c[0], c + 1);
@@ -578,9 +586,9 @@ static void step_item(const item *it, int dir) {
             C.osd_x = 0.012f; C.osd_y = 0.02f; C.cog_x = 0.955f; C.cog_y = 0.09f;
             g_fx |= MFX_TOUCH;
         }
-        if (it->id == I_SAVE_IMPORT || it->id == I_SAVE_KEYS) {   /* the system picker, on a thread of its own (sdl_main.c) */
-            extern void android_import(int keys);
-            android_import(it->id == I_SAVE_KEYS);
+        if (it->id == I_SAVE_IMPORT || it->id == I_SAVE_KEYS || it->id == I_TEX_INSTALL) {   /* the system picker, on a thread of its own (sdl_main.c) */
+            extern void android_import(int what);
+            android_import(it->id == I_TEX_INSTALL ? 2 : it->id == I_SAVE_KEYS);
         }
         return;
     }
@@ -682,6 +690,7 @@ int ui_is_open(void) { return g_open; }
 
 static int cog_visible(void) { return C.cog == 2 || (C.cog == 1 && g_npads == 0); }
 
+int ui_touch_full(void) { return C.touch_full; }
 int ui_touch_controls_visible(int npads) {
     return !g_open && (C.touch_mode == 2 || (C.touch_mode == 1 && npads == 0));
 }
@@ -1104,6 +1113,11 @@ static void rect(box b, float rad, col c) { quad(b.x, b.y, b.w, b.h, 0, rad, 0, 
 static void ring(box b, float rad, float th, col c) { quad(b.x, b.y, b.w, b.h, 1, rad, th, 0, c, 0, 0, 0, 0); }
 static void gear(float cx, float cy, float r, col c) { quad(cx - r, cy - r, 2 * r, 2 * r, 2, 0, 0, 0, c, 0, 0, 0, 0); }
 
+static void tri_line(float cx, float cy, float r, float th, col c) { quad(cx - r - th, cy - r - th, 2 * (r + th), 2 * (r + th), 4, 0, th, 0, c, 0, 0, 0, 0); }
+static void cross_line(float cx, float cy, float r, float th, col c) { quad(cx - r - th, cy - r - th, 2 * (r + th), 2 * (r + th), 5, 0, th, 0, c, 0, 0, 0, 0); }
+/* dir: quarter turns clockwise from up. round: corner rounding in pixels */
+static void arrow(float cx, float cy, float r, int dir, float round, col c) { quad(cx - r * 1.3f, cy - r * 1.3f, r * 2.6f, r * 2.6f, 6, round, 0, (float)dir, c, 0, 0, 0, 0); }
+
 /* font */
 #define SDF_PX 48.0f
 #define SDF_PAD 6
@@ -1232,6 +1246,13 @@ GLSL_HEADER
 "uniform sampler2D T;\n"
 "in vec2 l; in vec2 h; in vec4 k; in vec4 c; in vec2 uv; out vec4 o;\n"
 "float box(vec2 q, vec2 b, float r) { vec2 d = abs(q) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }\n"
+"float tri(vec2 p, float r) {\n"   /* equilateral triangle, point up (y up), half side r: distance to its edge */
+"  const float q = 1.7320508;\n"
+"  p.x = abs(p.x) - r; p.y = p.y + r / q;\n"
+"  if (p.x + q * p.y > 0.0) p = vec2(p.x - q * p.y, -q * p.x - p.y) / 2.0;\n"
+"  p.x -= clamp(p.x, -2.0 * r, 0.0);\n"
+"  return -length(p) * sign(p.y);\n"
+"}\n"
 "void main() {\n"
 "  float a;\n"
 "  if (k.y < 0.5) a = clamp(0.5 - box(l, h, k.x), 0.0, 1.0);\n"
@@ -1240,9 +1261,20 @@ GLSL_HEADER
 "    float r = length(l), R = h.x, t = clamp(cos(atan(l.y, l.x) * 8.0) * 2.2, -1.0, 1.0) * 0.5 + 0.5;\n"
 "    float d = max(r - R * (0.66 + 0.2 * t), R * 0.27 - r);\n"
 "    a = clamp(0.5 - d, 0.0, 1.0);\n"
-"  } else {\n"
+"  } else if (k.y < 3.5) {\n"
 "    float s = texture(T, uv).r, w = max(fwidth(s), 0.0001) * 0.75, e = 0.5 - k.w;\n"
 "    a = smoothstep(e - w, e + w, s);\n"
+"  } else if (k.y < 4.5) {\n"                                   /* 4: triangle outline, point up */
+"    float rs = (h.x - k.z) * 0.8;\n"
+"    a = clamp(0.5 - (abs(tri(vec2(l.x, rs * 0.2 - l.y), rs)) - k.z * 0.5), 0.0, 1.0);\n"
+"  } else if (k.y < 5.5) {\n"                                   /* 5: cross of two strokes */
+"    vec2 q = abs(l); float d = abs(q.x - q.y) * 0.7071;\n"
+"    d = max(d, max(q.x, q.y) - (h.x - k.z));\n"
+"    a = clamp(0.5 - (d - k.z * 0.5), 0.0, 1.0);\n"
+"  } else {\n"                                                  /* 6: filled arrow; k.w = quarter turns from up */
+"    vec2 q = k.w < 0.5 ? vec2(l.x, -l.y) : k.w < 1.5 ? vec2(l.y, l.x) : k.w < 2.5 ? vec2(l.x, l.y) : vec2(l.y, -l.x);\n"
+"    float rs = h.x * 0.62;\n"
+"    a = clamp(0.5 - (tri(vec2(q.x, q.y + rs * 0.289), rs) - k.x), 0.0, 1.0);\n"
 "  }\n"
 "  o = vec4(c.rgb, c.a * a);\n"
 "}\n";
@@ -1492,7 +1524,7 @@ static void draw_bar(float a) {
         char v[48];
         value_text(it, v, sizeof v);
         rect(vb, 10 * u, it->kind == K_ACTION ? TH->action_bg : TH->chip);
-        if (it->kind == K_ACTION) text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_KEYS ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
+        if (it->kind == K_ACTION) text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_KEYS || it->id == I_TEX_INSTALL ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
         else {
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", RED, 0, 0.1f, 0);
             text(vb.x + vb.w - 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xBA", RED, 2, 0.1f, 0);
@@ -1574,7 +1606,7 @@ static void draw_panel(float slide) {
             text(vb.x + vb.w - 10 * u, cy - 16 * u, 28 * u, v, WHITE, 2, 0.04f, 0);
         } else if (it->kind == K_ACTION) {
             rect(vb, 10 * u, TH->action_bg);
-            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_KEYS ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
+            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_KEYS || it->id == I_TEX_INSTALL ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
         } else {
             rect(vb, 10 * u, TH->chip);
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", focus ? RED : DIM, 0, 0.1f, 0);
@@ -1593,6 +1625,85 @@ static void draw_panel(float slide) {
          (is_list(g_tab) ? list_note()[0] : row_note()[0]) ? GREY : DIM, 0, 0, 0.5f * u, L.content.w - 80 * u);
 }
 
+/* The on-screen pad: PSP-style keys. Dark glass buttons with a light rim; the four action buttons carry their
+   symbol in its own colour, the direction keys an arrow, the rest their name. A colour preset tints all of it. */
+typedef struct { float cx, cy, rx, ry, r, g, b; int pressed; } pad_view;
+extern int sdl_pad_view(pad_view *v, int max, float knob[4], float *alpha, int *preset);
+static void draw_pad(float u) {
+    enum { PV_STICK, PV_UP, PV_DOWN, PV_LEFT, PV_RIGHT, PV_TRI, PV_CIR, PV_CRO, PV_SQU, PV_L, PV_R, PV_SELECT, PV_START, PV_PSP,
+           PV_L2 = PV_PSP, PV_R2, PV_L3, PV_R3, PV_RSTICK, PV_N };
+    static const float PRESET[][3] = { { 0, 0, 0 }, { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.85f, 0.1f }, { 0.2f, 0.9f, 1.0f }, { 1.0f, 0.4f, 0.75f } };
+    pad_view v[PV_N];
+    float knob[4], base;
+    int pre;
+    const int nv = sdl_pad_view(v, PV_N, knob, &base, &pre);
+    if (nv < PV_PSP) return;
+    const int full = nv == PV_N;
+    const int last = full ? PV_RSTICK : PV_PSP;
+    if (pre < 0 || pre >= (int)(sizeof PRESET / sizeof PRESET[0])) pre = 0;
+    const int dark = pre == 2;                            /* the black preset: light glass under black marks */
+    const col ink = pre ? (col){ PRESET[pre][0], PRESET[pre][1], PRESET[pre][2], 1 } : (col){ 0.93f, 0.94f, 0.96f, 1 };
+    const col glass = dark ? (col){ 0.9f, 0.9f, 0.92f, 1 } : (col){ 0.03f, 0.035f, 0.05f, 1 };
+    const float th = 3.0f * u < 1.5f ? 1.5f : 3.0f * u;   /* rim and symbol stroke */
+    #define A(x) ((x) > 1.0f ? 1.0f : (x))
+    for (int i = PV_UP; i < last; i++) {
+        const pad_view *c = &v[i];
+        const int face = i >= PV_TRI && i <= PV_SQU;
+        const col own = pre ? ink : (col){ c->r, c->g, c->b, 1 };   /* the symbol's own colour */
+        const float on = c->pressed ? 1.0f : 0.0f;
+        const box b = { c->cx - c->rx, c->cy - c->ry, 2 * c->rx, 2 * c->ry };
+        const int round = face || i == PV_L3 || i == PV_R3;
+        const float rad = round ? c->rx : i >= PV_L ? c->ry : c->rx * 0.34f;
+        rect(b, rad, alpha(glass, A(base * 0.62f)));
+        if (c->pressed) rect(b, rad, alpha(face ? own : ink, A(base * 0.75f)));
+        const char *name = NULL;
+        ring(b, rad, th, alpha(face && c->pressed ? own : ink, A(base * (0.85f + 0.6f * on))));
+        const col mark = c->pressed ? (dark ? (col){ 1, 1, 1, 1 } : (col){ 0.02f, 0.02f, 0.03f, 1 }) : (face ? own : ink);
+        const col m = alpha(mark, A(base * 1.9f));
+        const float sr = c->rx * 0.46f, st = c->rx * 0.16f;
+        switch (i) {
+        case PV_TRI: tri_line(c->cx, c->cy, sr * 1.12f, st, m); break;
+        case PV_CIR: ring((box){ c->cx - sr, c->cy - sr, 2 * sr, 2 * sr }, sr, st, m); break;
+        case PV_CRO: cross_line(c->cx, c->cy, sr * 0.88f, st, m); break;
+        case PV_SQU: ring((box){ c->cx - sr * 0.9f, c->cy - sr * 0.9f, 1.8f * sr, 1.8f * sr }, st * 0.5f, st, m); break;
+        case PV_UP: arrow(c->cx, c->cy, c->rx * 0.42f, 0, th * 0.6f, m); break;
+        case PV_RIGHT: arrow(c->cx, c->cy, c->rx * 0.42f, 1, th * 0.6f, m); break;
+        case PV_DOWN: arrow(c->cx, c->cy, c->rx * 0.42f, 2, th * 0.6f, m); break;
+        case PV_LEFT: arrow(c->cx, c->cy, c->rx * 0.42f, 3, th * 0.6f, m); break;
+        case PV_L: name = full ? "L1" : "L"; break;
+        case PV_R: name = full ? "R1" : "R"; break;
+        case PV_L2: name = "L2"; break;
+        case PV_R2: name = "R2"; break;
+        case PV_L3: name = "L3"; break;
+        case PV_R3: name = "R3"; break;
+        case PV_SELECT: name = "SELECT"; break;
+        case PV_START: name = "START"; break;
+        default: break;
+        }
+        if (name) {   /* fitted to the button: short names by height, long ones by width */
+            float sz = c->ry * (round ? 0.95f : name[2] ? (name[3] ? 0.92f : 1.05f) : 1.15f);
+            const float sp = name[2] && name[3] ? sz * 0.06f : 0;
+            const float w = text_w(name, sz, sp), room = c->rx * 1.62f;
+            if (w > room) sz *= room / w;
+            text(c->cx, c->cy - sz * 0.6f, sz, name, m, 1, 0.06f, sp);
+        }
+    }
+    /* the analog sticks: a well with a rim, and the cap that follows the thumb */
+    for (int k = 0; k < (full ? 2 : 1); k++) {
+        const pad_view *s = &v[k ? PV_RSTICK : PV_STICK];
+        const float kx = knob[k * 2], ky = knob[k * 2 + 1];
+        const box well = { s->cx - s->rx, s->cy - s->ry, 2 * s->rx, 2 * s->ry };
+        rect(well, s->rx, alpha(glass, A(base * 0.38f)));
+        ring(well, s->rx, th * 1.6f, alpha(ink, A(base * 0.8f)));
+        const float kr = s->rx * 0.47f, cx = s->cx + kx * s->rx * 0.6f, cy = s->cy + ky * s->ry * 0.6f;
+        const int moved = kx != 0 || ky != 0;
+        rect((box){ cx - kr, cy - kr, 2 * kr, 2 * kr }, kr, alpha(moved ? ink : glass, A(base * (moved ? 0.9f : 0.8f))));
+        ring((box){ cx - kr, cy - kr, 2 * kr, 2 * kr }, kr, th, alpha(ink, A(base * 1.5f)));
+        ring((box){ cx - kr * 0.55f, cy - kr * 0.55f, 1.1f * kr, 1.1f * kr }, kr * 0.55f, th * 0.7f, alpha(moved ? glass : ink, A(base * 0.9f)));
+    }
+    #undef A
+}
+
 void ui_draw(int cw, int ch) {
     g_cw = cw > 0 ? cw : 1; g_ch = ch > 0 ? ch : 1;
     static int pin_n;
@@ -1602,6 +1713,7 @@ void ui_draw(int cw, int ch) {
     const float t = (float)((double)(now_ns() - g_anim_t0) / 1e6);
     const float slide = g_open ? ease(t / 220.0f) : 1.0f - ease(t / 160.0f);
     g_nv = 0;
+    draw_pad(u);
     draw_osd(u);
     draw_cog(u);
     if (slide > 0.001f) draw_panel(slide);

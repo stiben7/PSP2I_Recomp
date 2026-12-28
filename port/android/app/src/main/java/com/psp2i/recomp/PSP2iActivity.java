@@ -369,6 +369,22 @@ public class PSP2iActivity extends SDLActivity {
         }
     }
 
+    /* Files the game reads from the data folder and that ship in the APK: copied once, never over the player's own. */
+    private static void installDefaults(final PSP2iActivity a, final String data) {
+        final String[] files = { "sun_areas.txt" };
+        for (String f : files) {
+            final File out = new File(data, f);
+            if (out.exists()) continue;
+            try (InputStream in = a.getAssets().open("defaults/" + f); OutputStream o = new FileOutputStream(out)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+            } catch (Exception e) {
+                out.delete();
+            }
+        }
+    }
+
     private static final String PREF_DATA = "data_folder";
 
     public static String dataFolder() {
@@ -379,6 +395,7 @@ public class PSP2iActivity extends SDLActivity {
         final String saved = prefs.getString(PREF_DATA, null);
         if (saved != null && haveStorage(a) && new File(saved).isDirectory()) {
             installFont(a, saved);
+            installDefaults(a, saved);
             sData = saved;
             return sData;
         }
@@ -391,6 +408,7 @@ public class PSP2iActivity extends SDLActivity {
         copyOld(a, new File(path), saved);
         prefs.edit().putString(PREF_DATA, path).apply();
         installFont(a, path);
+        installDefaults(a, path);
         sData = path;
         SetupScreen.show(a, SetupScreen.STEP_ISO, "CHOOSE", null, null, path);
         return sData;
@@ -490,13 +508,26 @@ public class PSP2iActivity extends SDLActivity {
         return answer[0];
     }
 
-    public static int openGameImage(boolean choose) {
+    /* why: 0 = open the saved ISO; 1 not a disc image, 2 another game, 3 encrypted EBOOT, 4 another version (sdl_main.c ISO_*) */
+    private static String isoRefusal(int why) {
+        switch (why) {
+            case 1: return "That file is not a PSP disc image (.iso). Choose the game's ISO.";
+            case 2: return "That disc is not Phantasy Star Portable 2 Infinity (NPJH50332). Choose your Infinity ISO.";
+            case 3: return "That ISO's game program (EBOOT.BIN) is encrypted. Choose a dump with a decrypted EBOOT, "
+                    + "or put a decrypted EBOOT.BIN in your data folder and choose it again.";
+            default: return "That ISO's game program is not the version this app was built from, so it cannot run it. "
+                    + "Choose another Infinity ISO.";
+        }
+    }
+
+    public static int openGameImage(int why) {
+        final boolean choose = why != 0;
         final PSP2iActivity a = sSelf;
         if (a == null) return -1;
         SharedPreferences prefs = a.getSharedPreferences("psp2i", MODE_PRIVATE);
         String saved = prefs.getString("iso", null);
         Uri uri = !choose && saved != null ? Uri.parse(saved) : null;
-        String error = choose && saved != null ? "That file is not a PSP disc image (.iso). Choose the game's ISO." : null;
+        String error = choose ? isoRefusal(why) : null;
         for (int attempt = 0; attempt < 6; attempt++) {
             if (uri == null) {
                 SetupScreen.show(a, SetupScreen.STEP_ISO, "CHOOSE", null, error, sData);
@@ -527,7 +558,7 @@ public class PSP2iActivity extends SDLActivity {
         String error = null;
         for (;;) {
             SetupScreen.show(a, SetupScreen.STEP_FONTS, "CHOOSE", null, error, sData);
-            if (SetupScreen.waitAction() != SetupScreen.CHOOSE) { SetupScreen.close(a); return false; }
+            if (SetupScreen.waitAction() != SetupScreen.CHOOSE) return false;   // skipped; setupDone() closes the screen
             Uri tree = pick(true);
             if (tree == null) { error = null; continue; }
             ContentResolver cr = a.getContentResolver();
@@ -537,8 +568,114 @@ public class PSP2iActivity extends SDLActivity {
             if (flashId == null) { error = "No font or flash folder there. Pick your GameData folder or its flash folder."; continue; }
             String base = dataFolder();
             File dst = new File(base != null ? new File(base) : a.getExternalFilesDir(null), "GameData/flash");
-            if ((dst.isDirectory() || dst.mkdirs()) && copyTree(cr, tree, flashId, dst)) { SetupScreen.close(a); return true; }
+            if ((dst.isDirectory() || dst.mkdirs()) && copyTree(cr, tree, flashId, dst)) return true;
             error = "The fonts could not be copied from there. Try the flash folder itself.";
+        }
+    }
+
+    /* ---- HD texture pack (.zip): the last first-run step, and Settings > Saves > HD texture pack ---- */
+    private static File findPack(String data) {   // the folders sdl_main.c looks in, in its order
+        final String[] dirs = { data + "/TEXTURES/NPJH50332", data + "/textures", "/storage/emulated/0/Emu/PSP/PSP/TEXTURES/NPJH50332",
+                                "/storage/emulated/0/PSP/TEXTURES/NPJH50332", "/storage/emulated/0/PSP/TEXTURES/ULJM05732" };
+        for (String d : dirs)
+            if (new File(d, "textures.ini").exists() || new File(d, "hdui/textures.ini").exists()) return new File(d);
+        return null;
+    }
+
+    private interface Progress { void at(int files); }
+
+    /* What comes before the pack's own files in the zip: the folder of its topmost textures.ini, or what is
+       above "hdui/" when that file is inside the HD layer. null if the zip holds no textures.ini. */
+    private static String packPrefix(ContentResolver cr, Uri zip) throws Exception {
+        String best = null;
+        int depth = Integer.MAX_VALUE;
+        try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(cr.openInputStream(zip), 1 << 16))) {
+            for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                final String n = e.getName().replace('\\', '/');
+                if (e.isDirectory() || !(n.equals("textures.ini") || n.endsWith("/textures.ini"))) continue;
+                final int d = n.length() - n.replace("/", "").length();
+                if (d < depth) { depth = d; best = n; }
+            }
+        }
+        if (best == null) return null;
+        final String dir = best.substring(0, best.length() - "textures.ini".length());
+        final int h = dir.startsWith("hdui/") ? 0 : dir.indexOf("/hdui/") >= 0 ? dir.indexOf("/hdui/") + 1 : -1;
+        return h >= 0 ? dir.substring(0, h) : dir;
+    }
+
+    /* Unpacks a texture pack into dst. Returns the files written, 0 if the zip holds no pack, -1 if it failed. */
+    private static int unzipPack(ContentResolver cr, Uri zip, File dst, Progress pr) {
+        try {
+            final String prefix = packPrefix(cr, zip);
+            if (prefix == null) return 0;
+            final String root = dst.getCanonicalPath() + File.separator;
+            final byte[] buf = new byte[1 << 16];
+            int files = 0;
+            try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(cr.openInputStream(zip), 1 << 16))) {
+                for (java.util.zip.ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                    final String n = e.getName().replace('\\', '/');
+                    if (e.isDirectory() || !n.startsWith(prefix) || n.length() == prefix.length()) continue;
+                    final File out = new File(dst, n.substring(prefix.length()));
+                    if (!out.getCanonicalPath().startsWith(root)) continue;   // a name that climbs out of the folder
+                    final File dir = out.getParentFile();
+                    if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) return -1;
+                    try (OutputStream o = new FileOutputStream(out)) {
+                        int k;
+                        while ((k = z.read(buf)) > 0) o.write(buf, 0, k);
+                    }
+                    if (++files % 200 == 0 && pr != null) pr.at(files);
+                }
+            }
+            return files > 0 ? files : 0;
+        } catch (Exception e) {
+            android.util.Log.e("PSP2i", "texture pack: " + e);
+            return -1;
+        }
+    }
+
+    private static String packError(int n) {
+        return n == 0 ? "That zip has no texture pack in it (no textures.ini). Choose the pack's .zip."
+                      : "The zip could not be unpacked. Check the free space in your data folder and try again.";
+    }
+
+    /* First run only, and only when no pack is installed yet. Skipping is remembered. */
+    public static boolean setupTextures() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null) return false;
+        final SharedPreferences prefs = a.getSharedPreferences("psp2i", MODE_PRIVATE);
+        if (prefs.getBoolean("tex_asked", false) || findPack(data) != null) return false;
+        boolean done = false;
+        String error = null;
+        for (;;) {
+            SetupScreen.show(a, SetupScreen.STEP_TEX, "CHOOSE", null, error, sData);
+            if (SetupScreen.waitAction() != SetupScreen.CHOOSE) break;
+            final Uri zip = pick(false);
+            if (zip == null) { error = null; continue; }
+            SetupScreen.show(a, SetupScreen.STEP_TEX, "WAIT", "Reading the zip. Please wait.", null, sData);
+            final int n = unzipPack(a.getContentResolver(), zip, new File(data, "TEXTURES/NPJH50332"),
+                files -> SetupScreen.show(a, SetupScreen.STEP_TEX, "WAIT", "Installing the textures: " + files + " files so far. Please wait.", null, sData));
+            if (n > 0) { done = true; break; }
+            error = packError(n);
+        }
+        prefs.edit().putBoolean("tex_asked", true).apply();
+        return done;
+    }
+
+    public static void importTextures() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
+        try {
+            final Uri zip = pick(false);
+            if (zip == null) return;
+            File dst = findPack(data);
+            if (dst == null) dst = new File(data, "TEXTURES/NPJH50332");
+            toast("Installing the texture pack. This can take a few minutes: keep the game open.");
+            final int n = unzipPack(a.getContentResolver(), zip, dst, null);
+            toast(n > 0 ? "Texture pack installed (" + n + " files). Restart the game to use it." : packError(n));
+        } finally {
+            sImporting.set(false);
         }
     }
 

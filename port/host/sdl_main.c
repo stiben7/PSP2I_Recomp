@@ -151,34 +151,63 @@ typedef struct {
     uint32_t bit;
     float    cx, cy, rx, ry;
     float    r, g, b;
+    uint32_t xbit;   /* a button the PSP does not have (X_L2 ...): only in the full layout */
 } control;
+#define X_L2 1u
+#define X_R2 2u
+#define X_L3 4u
+#define X_R3 8u
 
-enum { C_STICK, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_TRI, C_CIR, C_CRO, C_SQU, C_L, C_R, C_SELECT, C_START, C_MENU, C_COUNT };
+enum { C_STICK, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_TRI, C_CIR, C_CRO, C_SQU, C_L, C_R, C_SELECT, C_START,
+       C_L2, C_R2, C_L3, C_R3, C_RSTICK,   /* the full layout only */
+       C_MENU, C_COUNT };
+static int g_lay_full = -1;
+#ifdef SDL_PLATFORM_ANDROID
+int ui_touch_full(void);
+#else
+static int ui_touch_full(void) { return 0; }
+#endif
 static control g_ctl[C_COUNT];
 static int g_lay_w, g_lay_h;
 
 static void layout(int w, int h) {
-    if (w == g_lay_w && h == g_lay_h) return;
-    g_lay_w = w; g_lay_h = h;
+    const int full = ui_touch_full();
+    if (w == g_lay_w && h == g_lay_h && full == g_lay_full) return;
+    g_lay_w = w; g_lay_h = h; g_lay_full = full;
     const float u = (float)(h < w ? h : w);
-    const float lx = 0.22f * u, fx = (float)w - 0.24f * u;
-    #define SET(i, sh, bt, x, y, sx, sy, R, G, B) g_ctl[i] = (control){ sh, bt, x, y, sx, sy, R, G, B }
-    SET(C_STICK, SH_RING, 0, lx, (float)h - 0.25f * u, 0.15f * u, 0.15f * u, 0.9f, 0.9f, 0.9f);
-    const float dy = (float)h - 0.64f * u, d = 0.085f * u, k = 0.045f * u;
+    /* the full layout mirrors left and right: same distance from the edge, same heights, same stick size */
+    const float lx = 0.22f * u, fx = (float)w - (full ? 0.22f : 0.24f) * u;
+    const float stk_y = (float)h - (full ? 0.23f : 0.25f) * u, stk_r = (full ? 0.13f : 0.15f) * u;
+    #define SET(i, sh, bt, x, y, sx, sy, R, G, B) g_ctl[i] = (control){ sh, bt, x, y, sx, sy, R, G, B, 0 }
+    SET(C_STICK, SH_RING, 0, lx, stk_y, stk_r, stk_r, 0.9f, 0.9f, 0.9f);
+    const float dy = (float)h - (full ? 0.615f : 0.64f) * u, d = 0.085f * u, k = 0.045f * u;
     SET(C_UP,    SH_RECT, P_UP,    lx, dy - d, k, k, 0.9f, 0.9f, 0.9f);
     SET(C_DOWN,  SH_RECT, P_DOWN,  lx, dy + d, k, k, 0.9f, 0.9f, 0.9f);
     SET(C_LEFT,  SH_RECT, P_LEFT,  lx - d, dy, k, k, 0.9f, 0.9f, 0.9f);
     SET(C_RIGHT, SH_RECT, P_RIGHT, lx + d, dy, k, k, 0.9f, 0.9f, 0.9f);
-    const float fy = (float)h - 0.32f * u, o = 0.1f * u, br = 0.052f * u;
+    /* full layout: the action buttons move up to make room for the right stick under them */
+    const float fy = (float)h - (full ? 0.615f : 0.32f) * u, o = 0.1f * u, br = 0.052f * u;
     SET(C_TRI, SH_DISC, P_TRIANGLE, fx, fy - o, br, br, 0.35f, 0.85f, 0.6f);
     SET(C_CIR, SH_DISC, P_CIRCLE,   fx + o, fy, br, br, 0.95f, 0.4f, 0.45f);
     SET(C_CRO, SH_DISC, P_CROSS,    fx, fy + o, br, br, 0.5f, 0.65f, 1.0f);
     SET(C_SQU, SH_DISC, P_SQUARE,   fx - o, fy, br, br, 0.95f, 0.55f, 0.85f);
-    SET(C_L, SH_RECT, P_L, 0.17f * u, 0.08f * u, 0.13f * u, 0.05f * u, 0.9f, 0.9f, 0.9f);
-    SET(C_R, SH_RECT, P_R, (float)w - 0.17f * u, 0.08f * u, 0.13f * u, 0.05f * u, 0.9f, 0.9f, 0.9f);
+    /* full layout: L1 and R1 are a little flatter so L2 and R2 fit under them clear of the keys below */
+    const float sy = (full ? 0.065f : 0.08f) * u, sh = (full ? 0.04f : 0.05f) * u;
+    SET(C_L, SH_RECT, P_L, 0.17f * u, sy, 0.13f * u, sh, 0.9f, 0.9f, 0.9f);
+    SET(C_R, SH_RECT, P_R, (float)w - 0.17f * u, sy, 0.13f * u, sh, 0.9f, 0.9f, 0.9f);
     SET(C_SELECT, SH_RECT, P_SELECT, (float)w * 0.5f - 0.1f * u, (float)h - 0.06f * u, 0.065f * u, 0.028f * u, 0.9f, 0.9f, 0.9f);
     SET(C_START,  SH_RECT, P_START,  (float)w * 0.5f + 0.1f * u, (float)h - 0.06f * u, 0.065f * u, 0.028f * u, 0.9f, 0.9f, 0.9f);
     SET(C_MENU,   SH_RECT, 0,        (float)w * 0.5f, 0.05f * u, 0.07f * u, 0.03f * u, 0.9f, 0.9f, 0.9f);
+    for (int i = C_L2; i <= C_RSTICK; i++) g_ctl[i] = (control){ SH_RECT, 0, -1e6f, -1e6f, 0, 0, 0.9f, 0.9f, 0.9f, 0 };
+    if (full) {
+        #define SETX(i, sh, xb, x, y, sx, sy) g_ctl[i] = (control){ sh, 0, x, y, sx, sy, 0.9f, 0.9f, 0.9f, xb }
+        SETX(C_L2, SH_RECT, X_L2, 0.17f * u, 0.168f * u, 0.13f * u, 0.033f * u);
+        SETX(C_R2, SH_RECT, X_R2, (float)w - 0.17f * u, 0.168f * u, 0.13f * u, 0.033f * u);
+        SETX(C_L3, SH_DISC, X_L3, lx + 0.29f * u, (float)h - 0.17f * u, 0.04f * u, 0.04f * u);
+        SETX(C_R3, SH_DISC, X_R3, fx - 0.29f * u, (float)h - 0.17f * u, 0.04f * u, 0.04f * u);
+        SETX(C_RSTICK, SH_RING, 0, fx, stk_y, stk_r, stk_r);
+        #undef SETX
+    }
     #undef SET
 }
 
@@ -191,7 +220,10 @@ static int g_swap_oc;
 static fps_meter g_fm;
 static int g_touch_shown = 1;
 static uint32_t g_touch_bits;
+static uint32_t g_touch_x;            /* X_L2 ... held on the full layout */
 static float g_knob_x, g_knob_y;
+static float g_knob2_x, g_knob2_y;    /* the right touch stick, as drawn */
+static float g_out2_x, g_out2_y;      /* ... and as sent */
 static menu_state g_menu;
 static uint32_t g_menu_latched;
 static int g_menu_fx;
@@ -224,6 +256,11 @@ static void touch_event(const SDL_TouchFingerEvent *e, int down, int up) {
         const control *s = &g_ctl[C_STICK];
         const float dx = (x - s->cx) / (s->rx * 1.6f), dy = (y - s->cy) / (s->ry * 1.6f);
         g_finger[i].stick = dx * dx + dy * dy <= 1.0f;
+        if (!g_finger[i].stick && g_lay_full > 0) {   /* the right stick */
+            const control *q = &g_ctl[C_RSTICK];
+            const float ex = (x - q->cx) / (q->rx * 1.6f), ey = (y - q->cy) / (q->ry * 1.6f);
+            if (ex * ex + ey * ey <= 1.0f) g_finger[i].stick = 2;
+        }
         g_finger[i].menu = 0;
         if (g_menu.open) {
             g_finger[i].stick = 0;
@@ -248,11 +285,35 @@ static void touch_event(const SDL_TouchFingerEvent *e, int down, int up) {
     if (up) g_finger[i].used = 0;
 }
 
+/* A touch stick has no spring to feel, so the thumb's first small move must already count. The left stick's
+   answer starts at TOUCH_START (past the game's own dead zone, which swallowed the first third of the travel)
+   after a slop of a few pixels, and is full at TOUCH_REACH of the ring instead of at its rim. */
+#define TOUCH_SLOP  0.05f
+#define TOUCH_REACH 0.62f
+#define TOUCH_START 0.30f
+static void touch_curve(float *x, float *y, float start) {
+    const float m = sqrtf(*x * *x + *y * *y);
+    if (m <= TOUCH_SLOP) { *x = *y = 0.0f; return; }
+    float t = (m - TOUCH_SLOP) / (TOUCH_REACH - TOUCH_SLOP);
+    if (t > 1.0f) t = 1.0f;
+    const float k = (start + (1.0f - start) * t) / m;
+    *x *= k; *y *= k;
+}
+
 static void touch_state(uint8_t *ax, uint8_t *ay) {
-    uint32_t bits = 0;
-    float kx = 0.0f, ky = 0.0f;
+    uint32_t bits = 0, xb = 0;
+    float kx = 0.0f, ky = 0.0f, qx = 0.0f, qy = 0.0f;
     for (int i = 0; i < MAX_FINGERS; i++) {
         if (!g_finger[i].used || g_finger[i].menu) continue;
+        if (g_finger[i].stick == 2) {
+            const control *s = &g_ctl[C_RSTICK];
+            if (s->rx <= 0) continue;
+            qx = (g_finger[i].x - s->cx) / s->rx;
+            qy = (g_finger[i].y - s->cy) / s->ry;
+            const float m = sqrtf(qx * qx + qy * qy);
+            if (m > 1.0f) { qx /= m; qy /= m; }
+            continue;
+        }
         if (g_finger[i].stick) {
             const control *s = &g_ctl[C_STICK];
             kx = (g_finger[i].x - s->cx) / s->rx;
@@ -261,10 +322,15 @@ static void touch_state(uint8_t *ax, uint8_t *ay) {
             if (m > 1.0f) { kx /= m; ky /= m; }
             continue;
         }
-        for (int c = C_UP; c < C_MENU; c++) if (hit(&g_ctl[c], g_finger[i].x, g_finger[i].y)) bits |= g_ctl[c].bit;
+        for (int c = C_UP; c < C_RSTICK; c++) if (g_ctl[c].rx > 0 && hit(&g_ctl[c], g_finger[i].x, g_finger[i].y)) { bits |= g_ctl[c].bit; xb |= g_ctl[c].xbit; }
     }
     g_touch_bits = g_touch_on ? bits : 0;
-    g_knob_x = kx; g_knob_y = ky;
+    g_touch_x = g_touch_on ? xb : 0;
+    g_knob_x = kx; g_knob_y = ky;       /* the cap is drawn where the thumb is */
+    touch_curve(&kx, &ky, TOUCH_START);
+    g_knob2_x = qx; g_knob2_y = qy;
+    touch_curve(&qx, &qy, 0.0f);        /* the camera stick: same reach, no jump at the start */
+    g_out2_x = qx; g_out2_y = qy;
     *ax = (uint8_t)(128 + (int)(kx * 127.0f));
     *ay = (uint8_t)(128 + (int)(ky * 127.0f));
 }
@@ -278,6 +344,7 @@ static int g_pad_toggle;
 static int g_r1, g_r2;   /* which physical R is held (both send the game R) */
 static int g_l1;          /* L1 itself (L2 and R3 can send the game L too) */
 static int g_l2, g_r3;    /* L2 and R3 themselves */
+int g_l3;                 /* L3 itself: nothing in the game uses it yet; here for mods */
 int g_r3_lock;           /* R3 button setting: 0 free, 1 works like L (lock-on) */
 static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     static const struct { SDL_GamepadButton b; uint32_t bit; } MAP[] = {
@@ -290,7 +357,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     };
     uint32_t bits = 0;
     g_pad_toggle = 0;
-    g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = 0;
+    g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = g_l3 = 0;
 #ifndef SDL_PLATFORM_ANDROID
     const bool *keys = SDL_GetKeyboardState(NULL);
     if (SDL_GetKeyboardFocus() == g_win) {
@@ -325,6 +392,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         if (abs(u) + abs(v) > rbest) { rbest = abs(u) + abs(v); *rx = stick_byte(u); *ry = stick_byte(v); }
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_GUIDE)) g_pad_toggle = 1;   /* R3 no longer opens the panel */
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) { g_r3 = 1; if (g_r3_lock) bits |= P_L; }
+        if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_STICK)) g_l3 = 1;
     }
     if (bits || best > 6000 || rbest > 6000) g_touch_shown = 0;
     if (g_swap_oc && ((bits & P_CIRCLE) != 0) != ((bits & P_CROSS) != 0)) bits ^= P_CIRCLE | P_CROSS;
@@ -460,6 +528,24 @@ static void draw_controls(int cw, int ch) {
     gl_ge_state_reset();
 }
 
+#ifdef SDL_PLATFORM_ANDROID
+/* The on-screen pad as ui_android.c draws it (symbols and labels need its shapes and font): the controls in
+   C_STICK..C_START order, in window pixels. Returns how many, 0 while the pad is hidden. */
+typedef struct { float cx, cy, rx, ry, r, g, b; int pressed; } pad_view;
+int sdl_pad_view(pad_view *v, int max, float knob[4], float *alpha, int *preset) {
+    const int n = g_lay_full > 0 ? C_MENU : C_L2;
+    if (!g_touch_on || !g_touch_shown || max < n) return 0;
+    for (int i = 0; i < n; i++) {
+        const control *c = &g_ctl[i];
+        v[i] = (pad_view){ c->cx, c->cy, c->rx, c->ry, c->r, c->g, c->b, (c->bit && (g_touch_bits & c->bit)) || (c->xbit && (g_touch_x & c->xbit)) };
+    }
+    knob[0] = g_knob_x; knob[1] = g_knob_y; knob[2] = g_knob2_x; knob[3] = g_knob2_y;
+    *alpha = (float)g_menu.touch_alpha / 10.0f;
+    *preset = g_menu.touch_color > TOUCH_DEFAULT && g_menu.touch_color < TOUCH_COLORS ? g_menu.touch_color : TOUCH_DEFAULT;
+    return n;
+}
+#endif
+
 static uint32_t g_menu_box[SCREEN_W * SCREEN_H];
 static int g_menu_bx, g_menu_by, g_menu_bw, g_menu_bh;
 static void menu_make(void) {
@@ -494,10 +580,24 @@ static int g_have_frame;
 
 static int grab_frame(uint32_t addr, uint32_t stride, uint32_t fmt) {
     const int bpp = fmt == 3 ? 4 : 2;
+    /* The whole picture through one pointer. Reading it pixel by pixel went through the checked memory path
+       130,560 times a picture: 11 ms of a 16.7 ms frame during movies, which made them stutter on slower chips. */
+    const uint8_t *all = stride >= SCREEN_W
+        ? (const uint8_t *)psp_mem_ptr(addr, ((uint32_t)(SCREEN_H - 1) * stride + SCREEN_W) * (uint32_t)bpp) : NULL;
+    if (all && bpp == 4) {
+        for (int y = 0; y < SCREEN_H; y++) {
+            const uint8_t *row = all + (size_t)y * stride * 4;
+            uint32_t *o = g_frame + y * SCREEN_W;
+            for (int x = 0; x < SCREEN_W; x++, row += 4) o[x] = 0xFF000000u | (uint32_t)row[0] << 16 | (uint32_t)row[1] << 8 | row[2];
+        }
+        return 1;
+    }
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++) {
             const uint32_t at = addr + (uint32_t)(y * (int)stride + x) * (uint32_t)bpp;
-            const uint32_t p = bpp == 4 ? psp_read32(at) : psp_read16(at);
+            uint32_t p;
+            if (all) { const uint8_t *q = all + ((size_t)y * stride + (size_t)x) * 2; p = (uint32_t)q[0] | (uint32_t)q[1] << 8; }
+            else p = bpp == 4 ? psp_read32(at) : psp_read16(at);
             uint32_t r, g, b;
             switch (fmt) {
             case 0:  r = (p & 0x1F) * 255 / 31; g = ((p >> 5) & 0x3F) * 255 / 63; b = ((p >> 11) & 0x1F) * 255 / 31; break;
@@ -552,8 +652,7 @@ static void present_gl(void) {
         gl_blit_frame(g_frame, SCREEN_W, SCREEN_H, vx, vy, vw, vh, cw, ch);
     }
 #ifdef SDL_PLATFORM_ANDROID
-    draw_controls(cw, ch);
-    ui_draw(cw, ch);
+    ui_draw(cw, ch);   /* draws the on-screen pad too (sdl_pad_view) */
 #else
     fps_overlay_draw(vx, vy, vw, cw, ch);
     draw_controls(cw, ch);
@@ -635,7 +734,7 @@ static void diag_note(uint64_t present_ns) {
 static void on_vblank(void) {
     pump_events();
     uint8_t ax = 128, ay = 128, rx = 128, ry = 128, tx, ty;
-    const uint32_t pad = pad_state(&ax, &ay, &rx, &ry);
+    uint32_t pad = pad_state(&ax, &ay, &rx, &ry);
     const uint8_t pax = ax, pay = ay;
 #ifdef SDL_PLATFORM_ANDROID
     {
@@ -643,8 +742,14 @@ static void on_vblank(void) {
         for (int i = 0; i < MAX_PADS; i++) if (g_pad[i]) npads++;
         g_touch_shown = g_touch_on && ui_touch_controls_visible(npads);
         touch_state(&tx, &ty);
-        if (!g_touch_shown) { tx = ty = 128; g_touch_bits = 0; }
+        if (!g_touch_shown) { tx = ty = 128; g_touch_bits = 0; g_touch_x = 0; g_knob2_x = g_knob2_y = 0; g_out2_x = g_out2_y = 0; }
         if (tx != 128 || ty != 128) { ax = tx; ay = ty; }
+        /* the full layout's extra buttons act exactly like a gamepad's */
+        if (g_touch_x & X_L2) { pad |= P_L; g_l2 = 1; }
+        if (g_touch_x & X_R2) { pad |= P_R; g_r2 = 1; }
+        if (g_touch_x & X_R3) { g_r3 = 1; if (g_r3_lock) pad |= P_L; }
+        if (g_touch_x & X_L3) g_l3 = 1;
+        if (g_out2_x != 0.0f || g_out2_y != 0.0f) { rx = (uint8_t)(128 + (int)(g_out2_x * 127.0f)); ry = (uint8_t)(128 + (int)(g_out2_y * 127.0f)); }
         (void)pax; (void)pay;
         const int toggle = (g_menu_latched & MI_TOGGLE) || g_pad_toggle_edge();
         g_menu_latched = 0;
@@ -887,12 +992,13 @@ static jclass activity_class(JNIEnv **env) {
     return c;
 }
 
-static int android_open_iso(int choose) {
+/* why: 0 = open the saved ISO; otherwise ask again and say why the last one was refused (ISO_* below) */
+static int android_open_iso(int why) {
     JNIEnv *env;
     jclass c = activity_class(&env);
     if (!c) return -1;
-    jmethodID m = (*env)->GetStaticMethodID(env, c, "openGameImage", "(Z)I");
-    const int fd = m ? (*env)->CallStaticIntMethod(env, c, m, (jboolean)(choose != 0)) : -1;
+    jmethodID m = (*env)->GetStaticMethodID(env, c, "openGameImage", "(I)I");
+    const int fd = m ? (*env)->CallStaticIntMethod(env, c, m, (jint)why) : -1;
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, c);
     return fd;
@@ -915,15 +1021,26 @@ static int import_thread(void *arg) {
     JNIEnv *env;
     jclass c = activity_class(&env);
     if (!c) return 0;
-    jmethodID m = (*env)->GetStaticMethodID(env, c, arg ? "importKeys" : "importSaves", "()V");
+    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack */
+    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
     if (m) (*env)->CallStaticVoidMethod(env, c, m);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, c);
     return 0;
 }
-void android_import(int keys) {   /* the Java side ignores a second press while its picker is up */
-    SDL_Thread *t = SDL_CreateThread(import_thread, "import", keys ? (void *)1 : NULL);
+void android_import(int what) {   /* the Java side ignores a second press while its picker is up */
+    SDL_Thread *t = SDL_CreateThread(import_thread, "import", (void *)(intptr_t)what);
     if (t) SDL_DetachThread(t);
+}
+
+static void android_setup_textures(void) {   /* first run: offers to unpack the HD texture pack zip (PSP2iActivity.setupTextures) */
+    JNIEnv *env;
+    jclass c = activity_class(&env);
+    if (!c) return;
+    jmethodID m = (*env)->GetStaticMethodID(env, c, "setupTextures", "()Z");
+    if (m) (*env)->CallStaticBooleanMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
 }
 
 static void android_setup_done(void) {   /* closes the first-run screen (PSP2iActivity.setupDone) */
@@ -1020,20 +1137,65 @@ static void menu_apply(int fx) {
     if (save) write_ini();
 }
 
+/* The game's code is compiled into this program, so only the EBOOT it was made from fits.
+   The hash is over the code, the same one the setup script checks. */
+enum { ISO_OK = 0, ISO_NOT_DISC = 1, ISO_OTHER_GAME = 2, ISO_ENCRYPTED = 3, ISO_OTHER_VERSION = 4 };
+#define EBOOT_CODE_LO   0x08804040u
+#define EBOOT_CODE_HI   0x08DFC170u
+#define EBOOT_CODE_HASH 0xE94D5451B49E4AB4ull
+
+static int eboot_problem(const uint8_t *b, size_t n) {
+    if (n >= 4 && !memcmp(b, "~PSP", 4)) return ISO_ENCRYPTED;
+    if (n < sizeof(Elf32_Ehdr) || memcmp(b, "\x7F" "ELF", 4) != 0) return ISO_OTHER_GAME;
+    const Elf32_Ehdr *eh = (const Elf32_Ehdr *)b;
+    for (unsigned i = 0; i < eh->phnum && (size_t)eh->phoff + (i + 1u) * eh->phentsize <= n; i++) {
+        Elf32_Phdr ph;
+        memcpy(&ph, b + eh->phoff + i * eh->phentsize, sizeof ph);
+        if (ph.type != 1 || ph.vaddr > EBOOT_CODE_LO || EBOOT_CODE_HI > ph.vaddr + ph.filesz) continue;
+        const size_t lo = ph.offset + (EBOOT_CODE_LO - ph.vaddr), hi = ph.offset + (EBOOT_CODE_HI - ph.vaddr);
+        if (hi > n) break;
+        uint64_t h = 0xCBF29CE484222325ull;
+        for (size_t k = lo; k < hi; k++) h = (h ^ b[k]) * 0x100000001B3ull;
+        return h == EBOOT_CODE_HASH ? ISO_OK : ISO_OTHER_VERSION;
+    }
+    return ISO_OTHER_VERSION;
+}
+
+static const char *eboot_problem_text(int why) {
+    switch (why) {
+    case ISO_ENCRYPTED: return "The game program (EBOOT.BIN) is encrypted. PSP2i needs a dump with a decrypted EBOOT.";
+    case ISO_OTHER_GAME: return "That is not Phantasy Star Portable 2 Infinity (NPJH50332).";
+    default: return "The game program (EBOOT.BIN) is not the version PSP2i was built from, so it cannot run it.";
+    }
+}
+
 static uint8_t *find_game(const char *root, size_t *len) {
     char p[1300], msg[1600];
     snprintf(p, sizeof p, "%s/disc/PSP_GAME", root);
     const int extracted = path_exists(p);
     if (!extracted) {
 #ifdef SDL_PLATFORM_ANDROID
-        for (int attempt = 0; ; attempt++) {
-            const int fd = android_open_iso(attempt > 0);
+        /* a decrypted EBOOT.BIN in the data folder stands in for the disc's own */
+        snprintf(p, sizeof p, "%s/EBOOT.BIN", g_base);
+        const int own_eboot = path_exists(p);
+        for (int attempt = 0, why = 0; ; attempt++) {
+            const int fd = android_open_iso(why);
             if (fd < 0) { fail("No game ISO was chosen."); return NULL; }
             FILE *f = fdopen(fd, "rb");
-            if (f && psp_io_set_disc_image(f) == 0) break;
-            if (f) fclose(f);
-            if (attempt >= 3) { fail("That file is not a PSP disc image (.iso)."); return NULL; }
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "PSP2i", "That file is not a PSP disc image (.iso). Choose the game's ISO.", g_win);
+            if (f && psp_io_set_disc_image(f) == 0) {
+                uint32_t l = 0;
+                uint8_t *e = psp_io_disc_file("PSP_GAME/SYSDIR/EBOOT.BIN", &l);
+                why = !e ? ISO_OTHER_GAME : eboot_problem(e, l);
+                free(e);
+                if (why == ISO_ENCRYPTED && own_eboot) why = ISO_OK;
+                if (why == ISO_OK) break;
+                psp_io_set_disc_image(NULL);
+            } else {
+                if (f) fclose(f);
+                why = ISO_NOT_DISC;
+            }
+            fprintf(stderr, "psp2i: the chosen ISO was refused (reason %d)\n", why);
+            if (attempt >= 5) { fail(why == ISO_NOT_DISC ? "That file is not a PSP disc image (.iso)." : eboot_problem_text(why)); return NULL; }
         }
 #else
         if (!g_iso_path[0] || psp_io_open_disc_image(g_iso_path) != 0) {
@@ -1058,11 +1220,15 @@ static uint8_t *find_game(const char *root, size_t *len) {
         n = l;
     }
     if (!b) { fail("The disc has no PSP_GAME/SYSDIR/EBOOT.BIN."); return NULL; }
-    if (n < 4 || memcmp(b, "\x7F" "ELF", 4) != 0) {
-        snprintf(msg, sizeof msg, "The disc's EBOOT.BIN is encrypted. Put a decrypted EBOOT.BIN in:\n%s", g_base);
-        fail(msg);
-        free(b);
-        return NULL;
+    {
+        const int why = eboot_problem(b, n);
+        if (why != ISO_OK) {
+            if (why == ISO_ENCRYPTED) snprintf(msg, sizeof msg, "%s\n\nOr put a decrypted EBOOT.BIN in:\n%s", eboot_problem_text(why), g_base);
+            else snprintf(msg, sizeof msg, "%s\n\nEBOOT.BIN was read from:\n%s", eboot_problem_text(why), path_exists(p) ? p : "the disc image");
+            fail(msg);
+            free(b);
+            return NULL;
+        }
     }
 
     snprintf(p, sizeof p, "%s/flash/font", root);
@@ -1077,6 +1243,7 @@ static uint8_t *find_game(const char *root, size_t *len) {
             if (f) { fputs("PSP fonts skipped; delete this file to be asked for them again.\n", f); fclose(f); }
             fprintf(stderr, "psp2i: no PSP fonts (skipped; not asked again: %s)\n", skip);
         }
+        android_setup_textures();
         android_setup_done();
     }
 #else

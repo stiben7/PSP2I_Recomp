@@ -1,0 +1,15 @@
+# The sun of each area, known by its sky. One line for a sky picture:
+# <sky hash> <heading> <height> <sunlit sides %> <tones %> <water level> <water fade> <name>
+# heading and height in degrees on the map's axes; water fade 0 = no water in that area.
+# A last word "clouds" after the name: cloud shadows drift over the ground there (Parum's open fields only).
+# This file is copied to the data folder on the first start and is yours to edit; delete it to get this one back.
+# Beach (Raffon): measured from the sky dome (true height 26, raised to 57 by eye). No warm/cool tones.
+bb4eca76 -90 57 50 0 0 1 beach clouds
+# Clad 6 city lobby: no sun, lamps in the ceiling. Light from almost straight above, no tones.
+202f6824 -90 80 0 0 0 0 clad6_lobby
+# Any place with no sky in sight when it is entered (control room, cafe, shops, rooms, corridors): lit from the
+# ceiling, the same as the lobby. Sky 00000000 = "indoors".
+00000000 -90 80 0 0 0 0 indoors
+# Cloud shadows only, for areas whose sun is not set yet: <sky hash> clouds <name>
+# Raffon field (Parum).
+bd6b1bac clouds raffon_field

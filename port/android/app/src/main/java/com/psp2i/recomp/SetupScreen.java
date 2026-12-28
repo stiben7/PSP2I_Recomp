@@ -29,7 +29,7 @@ import java.util.concurrent.CountDownLatch;
    (tap, or the controller's bottom / right face buttons). Laid out on a 1920x1080 grid, scaled. */
 final class SetupScreen {
     static final int CHOOSE = 1, BACK = 2;
-    static final int STEP_FOLDER = 1, STEP_ISO = 2, STEP_FONTS = 3;
+    static final int STEP_FOLDER = 1, STEP_ISO = 2, STEP_FONTS = 3, STEP_TEX = 4, STEPS = 4;
 
     private static final int RED = 0xFFD61C29, WHITE = 0xFFF2F2F5, DIM = 0xFFA3A6AD, DARK = 0xFF6B6E75,
                              PANEL = 0xFF1C1C20, ROW = 0xFF2B2B30, BORDER = 0xFF38383D;
@@ -40,7 +40,7 @@ final class SetupScreen {
     private static CountDownLatch sLatch;
     private static volatile int sAction;
     private static int sStep;
-    private static final Card[] sCards = new Card[3];
+    private static final Card[] sCards = new Card[STEPS];
     private static TextView sStart, sBackLabel;
 
     private static final class Card {
@@ -159,7 +159,7 @@ final class SetupScreen {
                 case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BACK:
                     act(BACK); return true;
                 case KeyEvent.KEYCODE_BUTTON_START:
-                    if (sStep == STEP_FONTS) act(BACK);
+                    if (sStep >= STEP_FONTS) act(BACK);
                     return true;
             }
             return false;
@@ -211,7 +211,7 @@ final class SetupScreen {
         fl.leftMargin = px(120); fl.topMargin = px(96); fl.bottomMargin = px(80);
         root.addView(left, fl);
 
-        // right: the title, the three steps, START GAME and the button hints
+        // right: the title, the four steps, START GAME and the button hints
         final LinearLayout right = new LinearLayout(a);
         right.setOrientation(LinearLayout.VERTICAL);
         final LinearLayout h1 = new LinearLayout(a);
@@ -219,17 +219,18 @@ final class SetupScreen {
         h1a.setLetterSpacing(0.12f); h1b.setLetterSpacing(0.12f);
         h1.addView(h1a); h1.addView(h1b);
         p = lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.topMargin = px(10); p.bottomMargin = px(36);
+        p.topMargin = px(10); p.bottomMargin = px(22);
         right.addView(h1, p);
         final String[][] steps = {
             { "Data folder", "Where your saves, settings, logs and HD textures live." },
             { "Your game dump", "Pick your Phantasy Star Portable 2 Infinity disc image (.iso) with a decrypted EBOOT." },
-            { "PSP fonts", "Your GameData/flash folder. Skip it to use the HD font." } };
-        for (int i = 0; i < 3; i++) {
+            { "PSP fonts", "Your GameData/flash folder. Skip it to use the HD font." },
+            { "HD textures", "The texture pack .zip from the project's Releases page. Skip it to play with the original textures; you can add it later in Settings > Saves." } };
+        for (int i = 0; i < STEPS; i++) {
             final Card c = new Card();
             c.root = new LinearLayout(a);
             c.root.setGravity(Gravity.CENTER_VERTICAL);
-            c.root.setPadding(px(34), px(30), px(34), px(30));
+            c.root.setPadding(px(34), px(18), px(34), px(18));   // four cards have to fit the height
             final FrameLayout numBox = new FrameLayout(a);
             c.num = text(a, String.valueOf(i + 1), 26, DIM);
             c.num.setGravity(Gravity.CENTER);
@@ -242,7 +243,7 @@ final class SetupScreen {
             c.title = text(a, steps[i][0], 24, WHITE);
             c.title.setLetterSpacing(0.04f);
             titleRow.addView(c.title);
-            if (i == 2) {
+            if (i >= 2) {
                 final TextView opt = text(a, "OPTIONAL", 13, DARK);
                 opt.setLetterSpacing(0.08f);
                 opt.setPadding(px(12), px(4), px(12), px(4));
@@ -286,7 +287,7 @@ final class SetupScreen {
             noFocus(c.root); noFocus(c.button);   // the controller is read by the dialog: no focus outline
 
             p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            p.bottomMargin = px(22);
+            p.bottomMargin = px(14);
             right.addView(c.root, p);
             sCards[i] = c;
         }
@@ -297,7 +298,7 @@ final class SetupScreen {
         sStart.setLetterSpacing(0.16f);
         sStart.setGravity(Gravity.CENTER);
         sStart.setPadding(px(70), px(26), px(70), px(26));
-        sStart.setOnClickListener(v -> { if (sStep == STEP_FONTS) act(BACK); });
+        sStart.setOnClickListener(v -> { if (sStep >= STEP_FONTS) act(BACK); });
         noFocus(sStart);
         foot.addView(sStart);
         final String[] keys = { "Choose", "Back" };
@@ -332,7 +333,7 @@ final class SetupScreen {
     }
 
     private static void update(String button, String detail, String error, String folderPath) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < STEPS; i++) {
             final Card c = sCards[i];
             final int step = i + 1;
             final boolean done = step < sStep, active = step == sStep;
@@ -380,9 +381,11 @@ final class SetupScreen {
             c.path.setText(path != null ? path : "");
             c.path.setVisibility(path != null ? View.VISIBLE : View.GONE);
         }
-        final boolean last = sStep == STEP_FONTS;
-        sStart.setTextColor(last ? Color.WHITE : DARK);
-        sStart.setBackground(last ? box(RED, RED, 12) : box(ROW, BORDER, 12));
-        sBackLabel.setText(last ? "Start" : "Quit");
+        // the two optional steps can be skipped with Back or the big button; skipping the last one starts the game
+        final boolean optional = sStep >= STEP_FONTS, last = sStep == STEP_TEX, busy = "WAIT".equals(button);
+        sStart.setText(last ? "START GAME" : optional ? "SKIP FONTS" : "START GAME");
+        sStart.setTextColor(optional && !busy ? Color.WHITE : DARK);
+        sStart.setBackground(optional && !busy ? box(RED, RED, 12) : box(ROW, BORDER, 12));
+        sBackLabel.setText(last ? "Start" : optional ? "Skip" : "Quit");
     }
 }

@@ -125,7 +125,8 @@ static void load_fonts(void) {
     static const char *const LATIN[] = { "/system/fonts/Roboto-Medium.ttf", "/system/fonts/RobotoStatic-Regular.ttf",
                                          "/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf", NULL };
     static const char *const CJK[] = { "/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansJP-Regular.otf",
-                                       "/system/fonts/DroidSansFallback.ttf", NULL };
+                                       "/system/fonts/NotoSerifCJK-Regular.ttc", "/system/fonts/MiSansJapaneseVF.ttf",   /* Xiaomi has no Noto Sans CJK */
+                                       "/system/fonts/MiSansTCVF.ttf", "/system/fonts/DroidSansFallback.ttf", NULL };
     g_have_user = g_user_font[0] && load_font(&g_user, (const char *const[]){ g_user_font, NULL });
     g_have_latin = load_font(&g_latin, LATIN);
     g_have_cjk = load_font(&g_cjk, CJK);
@@ -177,12 +178,30 @@ static float narrow_k(const stbtt_fontinfo *fi, int gi, float sc) {
     return k;
 }
 
+/* A space none of the fonts has still has to be a space: sceFont draws its "missing letter" sign, an underscore,
+   for any code it is refused, and the game's notices are laid out with full-width spaces (U+3000), which Latin
+   fonts do not carry. Returns the advance in PSP pixels, 0 if the code is not a space. */
+static float blank_advance(uint32_t code) {
+    if (code == 0x3000) return 15.0f;   /* a full-width em, as jpn0.pgf */
+    if (code == 0x00A0 || (code >= 0x2000 && code <= 0x200A) || code == 0x202F || code == 0x205F)
+        return g_space_user > 0 ? g_space_user : 5.0f;
+    return 0;
+}
+
 /* sceFont answered from the player's font: same conventions as the Windows host font */
 static int host_glyph(uint32_t code, psp_pgf_glyph *g, uint8_t *px, size_t cap) {
     int gi;
     float sc;
     const stbtt_fontinfo *fi = host_pick(code, &gi, &sc);
-    if (!fi) return -1;
+    if (!fi) {
+        const float a = blank_advance(code);
+        if (a <= 0) return -1;
+        if (px) return g->w == 0 && g->h == 0 ? 0 : -1;
+        g->w = g->h = 0; g->left = g->top = 0;
+        g->advance[0] = (int32_t)(a * 64.0f + 0.5f);
+        g->advance[1] = PSP_LINE_PX * 64;
+        return 0;
+    }
     const float sx = sc * narrow_k(fi, gi, sc);
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0, adv, lsb;
     stbtt_GetGlyphBitmapBox(fi, gi, sx, sc, &x0, &y0, &x1, &y1);

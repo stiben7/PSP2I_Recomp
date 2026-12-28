@@ -427,7 +427,9 @@ void texfetch_reset(void) {
     while (g_busy) pthread_cond_wait(&g_cv_done, &g_mu);
     for (int i = 0; i < g_rn; i++) { ready_t *r = &g_ready[(g_rh + i) % QCAP]; if (r->px) texpack_free(r->px); r->px = NULL; }
     g_rn = 0; g_rh = 0; g_ready_bytes = 0;
-    if (g_state) memset(g_state, 0, (size_t)g_nstate);
+    /* g_nstate is -1 from the reset before this one until the entries are matched again; with a small or
+       empty pack that can still be so here, and -1 as a size ran the memset off the end of memory */
+    if (g_state && g_nstate > 0) memset(g_state, 0, (size_t)g_nstate);
     g_nstate = -1;   /* the pack is being read again: match names to entries again afterwards */
     g_paused = 1;
     for (int k = 0; k < BTAB; k++) { g_b[k].last_trig = 0; g_b[k].judge_at = 0; }

@@ -131,6 +131,30 @@ static int in_salon(void) {
     return o >= 0x08800000u && o < 0x09FF0000u && psp_read8(o + 68u) != 0;
 }
 static int g_pick = -1;      /* tried on in the salon and not saved: -1 nothing, 0 take it off, 1-16 a style */
+/* The game keeps more copies of a character's look than the record: the character on screen has one, and so do the
+   blocks it saves from. It looks as if some of them are written back over the record later: the style was in the save
+   file, and gone after the next save. So the style goes into every copy: each place in memory that holds this record's
+   look, byte for byte up to the two "none" entries. Returns how many were found. */
+static int look_copies(uint32_t rec, int style, const char *why) {
+    const uint32_t LO = 0x08800000u, N = 0x01800000u;
+    const uint8_t *ram = (const uint8_t *)psp_mem_ptr(LO, N);
+    if (!ram || rec < LO + 8u || rec + 0x68u > LO + N) return 0;
+    uint8_t key[0x5C];
+    memcpy(key, ram + (rec + 8u - LO), sizeof key);
+    int n = 0;
+    char said[400]; size_t sl = 0; said[0] = 0;
+    for (uint32_t o = 0; o + 0x60u <= N; o += 4) {
+        if (memcmp(ram + o, key, 8) || memcmp(ram + o, key, sizeof key)) continue;
+        const uint8_t *e = ram + o + 0x5Cu;
+        if (e[0] != 0xFF || e[1] != 0xFF || e[2] != 0 || e[3] > 16) continue;
+        if (sl + 24 < sizeof said) sl += (size_t)snprintf(said + sl, sizeof said - sl, " %08X had %u,", LO + o, e[3]);
+        if (e[3] != (uint8_t)style) psp_write8(LO + o + 0x5Fu, (uint8_t)style);
+        n++;
+    }
+    fprintf(stderr, "eyepatch: %s: style %d set in %d copies of this character's look:%s record at %08X\n", why, style, n, said, rec + 8u);
+    return n;
+}
+static int g_want;           /* the style this character should carry (saved here, or read from its record): 0 none */
 static void who_now(void) {
     for (int k = 0; k < g_nwho; k++) g_who[k].now = g_who[k].style;
     if (g_bound >= 0 && g_pick >= 0) g_who[g_bound].now = (uint32_t)g_pick;
@@ -155,9 +179,16 @@ static void who_tick(void) {
     const int look = !same && g_live_ok && g_bound >= 0 && salon && !memcmp(v, g_live, 4 * sizeof v[0]);   /* new face, hair or ears in the salon */
     memcpy(g_live, v, sizeof v); g_live_ok = 1;
     if (look) { who *w = &g_who[g_bound]; w->ear = v[4]; w->face = v[5]; w->hair = v[6]; who_save(); }
-    else if (!same) { g_bound = who_find(v); g_pick = -1; }
+    else if (!same) { g_bound = who_find(v); g_pick = -1; g_want = 0; }
     if (!salon && g_pick >= 0) { g_pick = -1; fprintf(stderr, "eyepatch: left the salon without saving: the style tried on is dropped\n"); }
-    const int in_rec = ear_is_patch(v[4]) ? -1 : rec_style();
+    int in_rec = ear_is_patch(v[4]) ? -1 : rec_style();
+    if (in_rec > 0) g_want = in_rec;
+    else if (in_rec == 0 && g_want > 0) {      /* the game wrote this character's look again from a copy without it */
+        fprintf(stderr, "eyepatch: this character's record lost style %d (%s the salon)\n", g_want, salon ? "in" : "not in");
+        psp_write8(rec + REC_STYLE, (uint8_t)g_want);
+        look_copies(rec, g_want, "put back");
+        in_rec = rec_style();
+    }
     static int told = -2;
     if (!same || in_rec != told) { fprintf(stderr, "eyepatch: this character's record carries style %d\n", in_rec); told = in_rec; }
     if (in_rec >= 0) {
@@ -166,7 +197,11 @@ static void who_tick(void) {
     }
     who_now();
 }
-void eyepatch_frame(void) { if (g_frame++ % 30 == 0) who_tick(); }
+void eyepatch_frame(void) {
+    /* every frame: a style the record should carry and does not is put back at once, before a save can take it */
+    const int lost = g_want > 0 && g_live_ok && rec_style() == 0;
+    if (g_frame++ % 30 == 0 || lost) who_tick();
+}
 int eyepatch_own(void) { return g_live_ok && ear_is_patch(g_live[4]); }
 int eyepatch_can_pick(void) { return g_live_ok && !ear_is_patch(g_live[4]) && in_salon() && rec_style() >= 0; }
 int eyepatch_saved_style(void) { return g_live_ok && g_bound >= 0 ? (int)g_who[g_bound].style : 0; }
@@ -190,6 +225,8 @@ int eyepatch_save(void) {
     if (!rec || was < 0) { fprintf(stderr, "eyepatch: not saved: the end of this character's look is not the usual FF FF 00 xx\n"); return 0; }
     psp_write8(rec + REC_STYLE, (uint8_t)g_pick);
     fprintf(stderr, "eyepatch: style %d written into the character's record at %08X (was %d); the game's next save keeps it\n", g_pick, rec + REC_STYLE, was);
+    g_want = g_pick;
+    look_copies(rec, g_pick, "saved");
     g_who[g_bound].style = (uint32_t)g_pick;
     g_pick = -1;
     who_save();

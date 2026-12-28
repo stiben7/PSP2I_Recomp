@@ -30,22 +30,69 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 
 ### How to get it
 
-There is no APK to download: it would contain the game's code, which belongs to SEGA. The setup script builds it on your computer from **your own dump** of the game.
+**Android**
+
+1. Download `psp2i-remaster-0.3.apk` from [Releases](../../releases) and install it.
+2. On the first start the app asks for four things: a data folder, **your own .iso** of the game, your PSP fonts (optional) and the HD texture pack .zip (optional).
+
+The app does nothing without your own dump of the game: every model, texture, sound and line of text is read from your .iso. The dump has to be Phantasy Star Portable 2 Infinity (NPJH50332) with a decrypted EBOOT, the same one this build was made from. The app checks this and tells you if your .iso does not fit.
+
+If you built the APK yourself before, uninstall that one first (it is signed with a different key). Your saves and settings stay in your data folder.
+
+**Windows, macOS, Linux, or building the APK yourself**
+
+The setup script builds the game on your computer from your own dump:
 
 1. Download `psp2i-setup.zip` from [Releases](../../releases) and unzip it.
 2. Windows: double-click `setup_recomp.bat`. macOS or x86_64 Linux: `bash setup_recomp.sh`.
-3. Give it your .iso, choose **2 (Android)**, and a folder with about 9 GB free. The APK ends up in `<folder>/Android/psp2i-android.apk`.
-4. Install it, then pick a data folder, your .iso and (optionally) your PSP fonts on the first-run screen.
+3. Give it your .iso, choose the version to build, and a folder with about 9 GB free. An Android build ends up in `<folder>/Android/psp2i-android.apk`.
 
 HD textures are a separate download: see [HD texture pack](#hd-texture-pack-optional-separate-download-in-progress).
 
 ### What's new
 
+**29 December 2026: Version 0.3, an APK you can install**
+
+No more building on a computer: install the APK, pick your own .iso, play. This entry also collects what I added since the last release.
+
+*Getting started*
+
+* **Ready-made APK.** The first-run screen asks for a data folder, your .iso, your PSP fonts (optional) and the HD texture pack (optional). If the .iso is not the right game or version, the app says why and lets you pick again.
+* **Texture pack install in the app.** Pick the pack's .zip on the first-run screen or in Settings → Saves → HD texture pack; no unzipping by hand.
+* **New on-screen controls.** PSP-style buttons: △ ○ × □ in their own colours, arrows on the direction keys, L and R, START and SELECT, and a clearer analog stick. Opacity and colour presets still apply.
+* **Full button layout.** Settings → Controls → On-screen buttons: PSP or Full. Full adds a second stick for the camera, L2, R2, L3 and R3, for mods that need more buttons. (L3 has no use in the game yet.)
+* **Touch stick answers at once.** The character moves on the first small thumb move, and full tilt no longer needs the thumb at the rim.
+
+*Graphics*
+
+* **Photon light.** Weapon photon blades light up what is near them. A setting in Graphics.
+* **PSU-style lighting on characters**, Sun shading, the colour filter levels and the armor line glow (see 26 December below), now with a **live sun**: each area's sun direction comes from its sky, with a per-area file you can edit (`sun_areas.txt` in the data folder).
+* **Room and lobby lights.** Indoor places are lit from their ceiling lamps; room lights are stronger; windows reflect.
+* **Cloud shadows** fade out in caves, and the cloud picture now comes with the texture pack.
+* **Redrawn effects** (Textures High): sky and clouds, hit sparks, slash trails, explosions, fire, lightning, and the effects many Photon Arts and spells share.
+
+*Performance*
+
+* **Fewer freezes.** Log files are written by their own threads: writing to the SD card from the game and drawing threads froze the picture for up to 10 seconds.
+* **HD images load in the background.** A draw whose HD image is not ready shows the game's own texture while a worker decodes it.
+* **Shader cache.** Linked shader programs are kept on disk (10 programs: 270 ms down to 9 ms).
+* **Smooth movies on slower chips.** Each movie picture was read out of the game's memory one pixel at a time (11 ms a frame). It is read in one go now; on a Snapdragon 7s Gen 2 tablet the opening went from about one late frame in five to none.
+* **No wait for missing DLC.** A save that lists DLC the device does not have made the game try each file three times: 31 seconds of a still loading screen with 156 items. Missing files are skipped at once now (1 second).
+* **Faster lobby loading.** The DLC folder is kept in memory from launch; the stall while the lobby loads went from 584 ms to about 270 ms.
+
+*Mods and fixes*
+
+* **Additional PA for melee and range, reworked.** Four art slots on every weapon, one-handed ones included: L+△ and L+□ call two more arts. In play L1 calls them; hold R too for the weapon in your left hand. R1 and R2 are the game's R, lock-on is on L2 and R3. Fixed: an L pick no longer replaces the main art.
+* **Mission unlock mods.** Unlock Story Missions and Unlock Open Missions.
+* **Playing without the PSP fonts:** notices no longer show underscores where the game uses wide spaces.
+* **Playing without a texture pack:** fixed a crash when a save was loaded.
+* **Eyepatch** no longer disappears from the character after a second save.
+
 **27 December 2026: Cloud shadows**
 
 PSU's Raffon fields have cloud shadows drifting over the ground; Infinity left them out. I read how PSU does it (a cloud picture laid over the map every 240 units, moving one repeat every 20 seconds) and brought it back.
 
-* **Cloud shadows** (Off / Gentle / Strong). Soft shadows of the clouds drift over the ground, scenery and characters, in areas whose sky has moving clouds. Strong is as dark as PSU's. Needs Real shadows. The cloud picture is read from the texture pack (`hdui/psu/clouds.png`, taken from your own PSU client); without it the game makes its own soft patches.
+* **Cloud shadows** (Off / Gentle / Strong). Soft shadows of the clouds drift over the ground, scenery and characters, in areas whose sky has moving clouds. Strong is as dark as PSU's. Needs Real shadows. The cloud picture comes with the texture pack (`hdui/psu/clouds.png`); without it the game makes its own soft patches.
 * **Lock-on toggle holds.** With Target lock on Toggle, guarding, dodging or any other action no longer drops the lock. It stays until you press the button again.
 * **Texture dump saves costume parts.** With Texture dump on, costume pieces that have no HD version yet are saved to `new/parts`, ready to be redrawn.
 * **One more glowing costume.** The decal of one more outfit joins the armor line glow.
@@ -283,7 +330,7 @@ The APK contains **no textures**. HD textures are an optional install, in two pa
 
 **Install**
 
-Unzip so that the `hdui` folder ends up inside the pack folder, next to the base pack's `textures.ini` if you have one:
+On Android the app can do it: pick the .zip on the first-run screen, or later in **Settings → Saves → HD texture pack**, then restart the game. By hand: unzip so that the `hdui` folder ends up inside the pack folder, next to the base pack's `textures.ini` if you have one:
 
 ```text
 <game folder>/TEXTURES/NPJH50332/hdui/textures.ini

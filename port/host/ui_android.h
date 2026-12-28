@@ -25,6 +25,7 @@ int ui_gpu_vertex(void);   /* the saved vertex-processing choice; read before th
 uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx);
 int  ui_is_open(void);
 int  ui_touch_controls_visible(int npads);
+int  ui_touch_full(void);   /* on-screen buttons: 1 = full layout */
 
 /* Touch, in window pixels. kind: 0 down, 1 move, 2 up. 1 = the UI took this finger. */
 int  ui_touch(int kind, int64_t id, float x, float y);
