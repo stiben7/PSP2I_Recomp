@@ -371,8 +371,8 @@ For a normal build, use the setup script ([How to get it](#how-to-get-it)): it c
 The APK contains **no textures**. HD textures are an optional install, in two parts that can be used together:
 
 1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
-2. **My HD layer**: download `psp2i-hd-layer.zip` from this repository's [Releases](../../releases). It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
-3. **Enemy textures**: `psp2i-hd-enemies.zip` from the same release, for the SeedVR2 upscales (folder `medium`) and **Textures High** (ChatGPT, folder `high`). Unzip it over the HD layer.
+2. **My HD pack, zvenx_hd_pack** (three zips, because GitHub allows 2 GB a file): download `zvenx_hd_pack_1_layer.zip` from the [v0.3 release](../../releases/tag/v0.3-android); `zvenx_hd_pack_2_scenes.zip` there adds landscapes, story scenes and tutorial pictures. It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
+3. **Enemy textures**: `zvenx_hd_pack_3_enemies.zip` from the same release, for the SeedVR2 upscales (folder `medium`) and **Textures High** (ChatGPT, folder `high`). Unzip it over the HD layer.
 
 **Install**
 
