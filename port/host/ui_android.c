@@ -78,7 +78,9 @@ static struct {
     int armor_glow;                   /* armor lines in the Glow effect, percent: 50 as before this slider, 0 none, 100 double */
     int face_shading;                 /* deeper painted shading + shape shading on faces, percent, 0 off; starts at 80 */
     int eyepatch;                     /* Deuman eyepatch over the player's own ears: 0 off, 1-16 the style */
-} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50 };
+    int lock_strafe;                  /* locked on: 1 side-step (the game's way), 0 run freely */
+    int dpad_pal;                     /* direction keys in play: 0 camera (the game's way), 1 Up/Down step the weapon palette */
+} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1 };
 
 static menu_state *M;
 
@@ -175,6 +177,8 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "touch_controls"))) C.touch_mode = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "on", 2) ? 2 : 1;
     else if ((v = val(l, "touch"))) { if (!strncmp(v, "off", 3)) C.touch_mode = 0; }   /* the older key */
     else if ((v = val(l, "menu_combo"))) C.combo = strncmp(v, "off", 3) != 0;
+    else if ((v = val(l, "dpad_in_play"))) { C.dpad_pal = !strncmp(v, "palette", 7); target_lock_set_dpad(C.dpad_pal); }
+    else if ((v = val(l, "lock_strafe"))) { C.lock_strafe = strncmp(v, "off", 3) != 0; target_lock_set_strafe(C.lock_strafe); }
     else if ((v = val(l, "r3_button"))) { C.r3_lock = !strncmp(v, "lock", 4); g_r3_lock = C.r3_lock; }
     else if ((v = val(l, "target_lock"))) { C.lock_toggle = !strncmp(v, "toggle", 6); target_lock_set_toggle(C.lock_toggle); }
     else return 0;
@@ -184,7 +188,7 @@ int ui_ini_line(const char *l) {
 static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "enemy_models=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "game_font=", "hd_movies=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "settings_button=", "settings_button_size=", "settings_button_opacity=",
-                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=" };
+                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=" };
 int ui_ini_owns(const char *line) {
     if (cheats_ini_owns(line) || mods_ini_owns(line)) return 1;
     for (size_t k = 0; k < sizeof OWNED / sizeof OWNED[0]; k++) if (!strncmp(line, OWNED[k], strlen(OWNED[k]))) return 1;
@@ -230,7 +234,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "touch_layout=%s\n", C.touch_full ? "full" : "psp");
     fprintf(f, "touch_controls=%s\nmenu_combo=%s\n", C.touch_mode == 0 ? "off" : C.touch_mode == 1 ? "auto" : "on",
             C.combo ? "on" : "off");
-    fprintf(f, "target_lock=%s\nr3_button=%s\n", C.lock_toggle ? "toggle" : "hold", C.r3_lock ? "lock_on" : "free");
+    fprintf(f, "target_lock=%s\nr3_button=%s\nlock_strafe=%s\ndpad_in_play=%s\n", C.lock_toggle ? "toggle" : "hold", C.r3_lock ? "lock_on" : "free", C.lock_strafe ? "on" : "off", C.dpad_pal ? "palette" : "camera");
     cheats_ini_write(f);
     mods_ini_write(f);
 }
@@ -306,7 +310,7 @@ static const char *const TAB_N[T_N] = { "GRAPHICS", "PERFORMANCE", "CONTROLS", "
 enum { K_CHOICE, K_SLIDER, K_ACTION };
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_HAIR, I_FACE, I_EYEP, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
-       I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_R3, I_COG, I_COG_SIZE, I_COMBO,
+       I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
        I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
@@ -359,6 +363,8 @@ static const item TAB2[] = {
     { I_RS_ON, K_CHOICE, "Right stick camera", NULL, 0, 0, 0 },
     { I_RS_SPEED, K_CHOICE, "Camera speed", NULL, 0, 0, 0 },
     { I_LOCK, K_CHOICE, "L target lock", "Hold: locked while L is held.  Toggle: press L to lock, press again to unlock", 0, 0, 0 },
+    { I_STRAFE, K_CHOICE, "Enable strafe when locking", "On: locked on, the character side-steps and keeps facing the target (the game's way).  Off: stays locked but runs freely", 0, 0, 0 },
+    { I_DPAD, K_CHOICE, "D-pad in play", "Camera: the direction keys move the camera (the game's way).  Palette: they open the palette and move in it, no need to hold Cross", 0, 0, 0 },
     { I_R3, K_CHOICE, "R3 button", "Free: R3 does nothing.  Lock-on: R3 works like L", 0, 0, 0 },
     { I_COMBO, K_CHOICE, "Open with Select + Start", "Hold both for half a second", 0, 0, 0 },
 };
@@ -463,6 +469,8 @@ static int get_val(int id) {
     case I_COG_SIZE: return C.cog_size;
     case I_COMBO: return C.combo;
     case I_LOCK: return C.lock_toggle;
+    case I_STRAFE: return C.lock_strafe;
+    case I_DPAD: return C.dpad_pal;
     case I_R3: return C.r3_lock;
     case I_VOL_MASTER: return M->vol[VOL_MASTER] * 10;
     case I_VOL_MUSIC: return M->vol[VOL_MUSIC] * 10;
@@ -526,6 +534,8 @@ static void set_val(int id, int v) {
     case I_COG_SIZE: C.cog_size = clampi(v, 60, 160); break;
     case I_COMBO: C.combo = v != 0; break;
     case I_LOCK: C.lock_toggle = v != 0; target_lock_set_toggle(C.lock_toggle); break;
+    case I_STRAFE: C.lock_strafe = v != 0; target_lock_set_strafe(C.lock_strafe); break;
+    case I_DPAD: C.dpad_pal = v != 0; target_lock_set_dpad(C.dpad_pal); break;
     case I_R3: C.r3_lock = v != 0; g_r3_lock = C.r3_lock; break;
     case I_VOL_MASTER: M->vol[VOL_MASTER] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
     case I_VOL_MUSIC: M->vol[VOL_MUSIC] = clampi(v / 10, 0, VOL_STEPS); g_fx |= MFX_AUDIO; return;
@@ -562,6 +572,8 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
     case I_LOCK: snprintf(b, n, "%s", v ? "Toggle" : "Hold"); return;
+    case I_STRAFE: snprintf(b, n, "%s", v ? "On" : "Off"); return;
+    case I_DPAD: snprintf(b, n, "%s", v ? "Palette" : "Camera"); return;
     case I_R3: snprintf(b, n, "%s", v ? "Lock-on" : "Free"); return;
     case I_THEME: snprintf(b, n, "%s", v ? "Classic" : "Infinity"); return;
     case I_OSD: snprintf(b, n, "%s", OSD_N[v]); return;

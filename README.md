@@ -51,6 +51,27 @@ HD textures are a separate download: see [HD texture pack](#hd-texture-pack-opti
 
 ### What's new
 
+**Next version (in the source, not in the 0.3 APK yet): lock-on without the strafe, palette on the direction keys**
+
+The game's lock-on makes the character side-step around the target for as long as it is locked. I made that optional: with the strafe off you stay locked and run freely, as in newer action games.
+
+![Lock-on with the strafe removed](docs/android/lock_no_strafe.gif)
+
+* **Enable strafe when locking** (Settings → Controls, On by default = the game's own way). Off:
+  * The lock holds whichever way the character faces or runs, and the camera keeps looking at the target.
+  * Pressing lock finds the nearest enemy in every direction, also behind you.
+  * Attacking turns the character to the target at once, so guns hit what is locked.
+  * A dodge goes where the stick points, not into the target.
+  * When the locked enemy dies, the lock moves to the nearest one.
+  * Menus, the palette and weapon swaps keep the lock on the same enemy.
+  * With **L target lock** on Toggle, the lock ends in two ways only: the lock button, or nothing left in range.
+  * A gun in the left hand alone can lock too.
+* **L3 = first person.** One press goes into the game's first-person view (L + Right on a PSP), the next press leaves it.
+* **Subpalette on the directional buttons.** In play the direction keys only moved the camera, which the right stick already does. With **D-pad in play** on Palette (Settings → Controls, Camera by default = the game's own way), a direction key brings the palette up by itself, no need to hold ×: Up and Down step through the weapons (hold to keep scrolling), Left and Right reach the other columns, and it closes a moment after the last key.
+
+  ![The palette on the direction keys](docs/android/dpad_palette.gif)
+* **Palette opens on the right page.** L or R held before the palette came up (a latched lock-on, a guard) used to turn its page at once, so it opened on the items. Now only a press made while the palette is up turns the page.
+
 **29 December 2026: Version 0.3, an APK you can install**
 
 No more building on a computer: install the APK, pick your own .iso, play. This entry also collects what I added since the last release.
@@ -186,9 +207,25 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Character lighting** (Off / Soft / Full / PSU style): Full also shades the characters themselves. PSU style gives them a lit and a shaded side, a rim and a hair streak, as in Phantasy Star Universe.
 * **Sun shading** (Off / Gentle / Strong): sides of the scenery that face away from the light are darker; flat ground stays as it is. Needs Real shadows.
 * **Cloud shadows** (Off / Gentle / Strong): the shadows of the clouds drift over the ground as in PSU, where the sky has moving clouds. Needs Real shadows.
+
+  Raffon with its clouds moving (2x speed):
+
+  ![Raffon clouds](docs/android/raffon_clouds.gif)
 * **Shadow light** (Fixed / Area light): Area light is experimental and looks for each map's own light direction.
 * **Color filter** (Off / Natural / Enhanced / PSU less / PSU accurate): contrast, saturation and gamma of the final picture, for PSU's deeper look.
 * **Rounding** (experimental, off by default): rounds the corners of models on the GPU. Heavy.
+* **Photon light**: weapon photon blades light the ground, the scenery and the character near them.
+
+  Glow and Photon light off and on, in a dark spot:
+
+  ![Photon light off and on](docs/android/photon_light_dark.jpg)
+
+  While running, the blade lights the path:
+
+  ![Photon light while running](docs/android/photon_light_run.jpg)
+* **Enemy models** (Simple / Detailed): Detailed gives enemies the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Below: Vahra, Infinity's own model (658 triangles, 128x128 texture) and the Detailed one (1,088 triangles, 1024x1024 texture), each with its mesh.
+
+  ![Vahra, original and Detailed](docs/android/vahra_models.jpg)
 * **Glow** (0–100 slider): bloom around blades, spells, lamps, screens and the line patterns on armor.
 
   Glow at 0, 50 and 100:
@@ -262,6 +299,9 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.
 * **Chat**: while the chat is open, L1 and R1 page through the symbol sets, and the combat buttons (L lock, R1 Photon Art swap, L2, R2, R3) stay out of it.
 * **R3 button** (Controls): Free by default, or Lock-on, which works like L.
+* **L target lock** (Controls): Hold is the game's way, locked while the button is held. Toggle locks with one press and unlocks with the next, so a thumb is free for the camera.
+* **Enable strafe when locking** (Controls, next version): Off keeps the lock but lets the character run freely. See What's new.
+* **D-pad in play** (Controls, next version): Camera is the game's way. Palette puts the subpalette on the direction keys: they open it and move in it without holding ×.
 * **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
 * **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
 
@@ -292,6 +332,10 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
     The R arts in a fight with a double saber: Spiral Dance on R + △ and Cyclone Dance on R + □ (Glow at 35%, my usual setting):
 
     ![Photon Arts in a fight](docs/android/mod_pa_action.jpg)
+
+    One-handed weapons work too. Here a weapon in each hand, left and right, each with its own arts, while I swap palettes:
+
+    ![Swapping palettes with a weapon in each hand](docs/android/palette_swap.gif)
   * **Boost Photon Colors**: brighter element colours on weapon swings, and Photon Arts in the colour of the weapon's element.
 
     Every element gets Photon Arts in its own colour. Three examples (Glow at 35%, my usual setting):

@@ -827,7 +827,12 @@ static void on_vblank(void) {
             if (lmode != lmode_was) { lmode_was = lmode; fprintf(stderr, "extra pa: %s\n", lmode ? "in play: L1 = extra arts, R1/R2 = R, lock-on on L2 and R3" : "not in play: the buttons are the game's own"); }
             extra_pa_play(lmode);
             const uint32_t to_game = extra_pa_frame(g2, arts, game_r, (g_touch_bits & P_R) != 0, ui_is_open());
-            psp_ctrl_set(ui_is_open() ? to_game : target_lock_buttons(to_game), ax, ay);   /* L target lock: Hold or Toggle */
+            {   /* L3: first person (the game's L + Right), on a new press, in play */
+                static int l3_was;
+                if (g_l3 && !l3_was && !ui_is_open() && (target_lock_in_play() || target_lock_fp_on())) target_lock_first_person();
+                l3_was = g_l3;
+            }
+            psp_ctrl_set(ui_is_open() ? to_game : target_lock_palette_filter(target_lock_fp_buttons(target_lock_buttons(target_lock_dpad(to_game, target_lock_in_play())))), ax, ay);   /* L target lock: Hold or Toggle */
         }
         camera_set_stick(rx, ry);
         {   /* the right stick turns the character only where the field camera is not running */
