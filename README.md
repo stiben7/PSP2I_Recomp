@@ -16,7 +16,7 @@ AI-generated code and suggestions are reviewed, tested, and integrated as part o
 
 This fork is built on [zmbkilla's PSP2I_Recomp](https://github.com/zmbkilla/PSP2I_Recomp) and its [psprecomp](https://github.com/zmbkilla/psprecomp) runtime: the recompilation itself is their work, and all credit for it goes to them. *Phantasy Star Portable 2 Infinity* belongs to SEGA; this is an unofficial fan project and contains no game files.
 
-In my fork I made an Android build tuned for handhelds, which I test on my AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740). I added optional graphics upgrades, a new interface, cheats, mods and an optional HD texture layer. Every graphics effect I added is optional and can be turned off in the settings panel.
+In my fork I made an Android build tuned for handhelds, which I test on my AYN Odin 2 Portal (Snapdragon 8 Gen 2, Adreno 740). I added optional graphics upgrades, a new interface, cheats and mods. Every graphics effect I added is optional and can be turned off in the settings panel.
 
 > **AI disclosure:** I built this Android edition with the help of AI tools: **Claude Code** for code, reverse engineering and debugging; **SeedVR2** for upscaling portraits and textures; and **Codex (ChatGPT)** for enhancing the enemy portraits. I review and test every change on my own device.
 
@@ -33,7 +33,7 @@ I make this fan remaster in my free time. If you enjoy it and want to help me ke
 **Android**
 
 1. Download `psp2i-remaster-recomp-0.4.apk` from [Releases](../../releases) and install it.
-2. On the first start the app asks for four things: a data folder, **your own .iso** of the game, your PSP fonts (optional) and the HD texture pack .zip (optional).
+2. On the first start the app asks for four things: a data folder, **your own .iso** of the game, your PSP fonts (optional) and a texture pack .zip (optional).
 
 The app does nothing without your own dump of the game: every model, texture, sound and line of text is read from your .iso. The dump has to be Phantasy Star Portable 2 Infinity (NPJH50332) with a decrypted EBOOT, the same one this build was made from. The app checks this and tells you if your .iso does not fit.
 
@@ -46,8 +46,6 @@ The setup script builds the game on your computer from your own dump:
 1. Download `psp2i-setup.zip` from [Releases](../../releases) and unzip it.
 2. Windows: double-click `setup_recomp.bat`. macOS or x86_64 Linux: `bash setup_recomp.sh`.
 3. Give it your .iso, choose the version to build, and a folder with about 9 GB free. An Android build ends up in `<folder>/Android/psp2i-android.apk`.
-
-HD textures are a separate download: see [HD texture pack](#hd-texture-pack-optional-separate-download-in-progress).
 
 ### What's new
 
@@ -72,7 +70,7 @@ The game's lock-on makes the character side-step around the target for as long a
   ![The palette on the direction keys](docs/android/dpad_palette.gif)
   In a game menu the direction keys stay the menu's own.
 * **Palette opens on the right page.** L or R held before the palette came up (a latched lock-on, a guard) used to turn its page at once, so it opened on the items. Now only a press made while the palette is up turns the page.
-* **Textures Low and Medium swapped.** Where both exist, the hand-made HD texture pack looks better than my SeedVR2 upscale, so it is now the higher level: Low shows SeedVR2 first, Medium the HD pack first. High is unchanged.
+* **Textures Low and Medium swapped.** Where both exist, a hand-made texture looks better than a SeedVR2 upscale, so it is now the higher level: Low shows SeedVR2 first, Medium the hand-made one first. High is unchanged.
 
 **29 December 2026: Version 0.3, an APK you can install**
 
@@ -80,8 +78,8 @@ No more building on a computer: install the APK, pick your own .iso, play. This 
 
 *Getting started*
 
-* **Ready-made APK.** The first-run screen asks for a data folder, your .iso, your PSP fonts (optional) and the HD texture pack (optional). If the .iso is not the right game or version, the app says why and lets you pick again.
-* **Texture pack install in the app.** Pick the pack's .zip on the first-run screen or in Settings → Saves → HD texture pack; no unzipping by hand.
+* **Ready-made APK.** The first-run screen asks for a data folder, your .iso, your PSP fonts (optional) and a texture pack (optional). If the .iso is not the right game or version, the app says why and lets you pick again.
+* **Texture pack install in the app.** Pick a pack's .zip on the first-run screen or in Settings → Saves → HD texture pack; no unzipping by hand.
 * **New on-screen controls.** PSP-style buttons: △ ○ × □ in their own colours, arrows on the direction keys, L and R, START and SELECT, and a clearer analog stick. Opacity and colour presets still apply.
 * **Full button layout.** Settings → Controls → On-screen buttons: PSP or Full. Full adds a second stick for the camera, L2, R2, L3 and R3, for mods that need more buttons. (L3 has no use in the game yet.)
 * **Touch stick answers at once.** The character moves on the first small thumb move, and full tilt no longer needs the thumb at the rim.
@@ -91,7 +89,7 @@ No more building on a computer: install the APK, pick your own .iso, play. This 
 * **Photon light.** Weapon photon blades light up what is near them. A setting in Graphics.
 * **PSU-style lighting on characters**, Sun shading, the colour filter levels and the armor line glow (see 26 December below), now with a **live sun**: each area's sun direction comes from its sky, with a per-area file you can edit (`sun_areas.txt` in the data folder).
 * **Room and lobby lights.** Indoor places are lit from their ceiling lamps; room lights are stronger; windows reflect.
-* **Cloud shadows** fade out in caves, and the cloud picture now comes with the texture pack.
+* **Cloud shadows** fade out in caves.
 * **Redrawn effects** (Textures High): sky and clouds, hit sparks, slash trails, explosions, fire, lightning, and the effects many Photon Arts and spells share.
 
 *Performance*
@@ -115,7 +113,7 @@ No more building on a computer: install the APK, pick your own .iso, play. This 
 
 PSU's Raffon fields have cloud shadows drifting over the ground; Infinity left them out. I read how PSU does it (a cloud picture laid over the map every 240 units, moving one repeat every 20 seconds) and brought it back.
 
-* **Cloud shadows** (Off / Gentle / Strong). Soft shadows of the clouds drift over the ground, scenery and characters, in areas whose sky has moving clouds. Strong is as dark as PSU's. Needs Real shadows. The cloud picture comes with the texture pack (`hdui/psu/clouds.png`); without it the game makes its own soft patches.
+* **Cloud shadows** (Off / Gentle / Strong). Soft shadows of the clouds drift over the ground, scenery and characters, in areas whose sky has moving clouds. Strong is as dark as PSU's. Needs Real shadows.
 * **Lock-on toggle holds.** With Target lock on Toggle, guarding, dodging or any other action no longer drops the lock. It stays until you press the button again.
 * **Texture dump saves costume parts.** With Texture dump on, costume pieces that have no HD version yet are saved to `new/parts`, ready to be redrawn.
 * **One more glowing costume.** The decal of one more outfit joins the armor line glow.
@@ -134,7 +132,7 @@ I compared the game with Phantasy Star Universe's PC client to see where its dee
 * The shadows no longer drag behind the camera when Area light is on.
 * The armor line glow no longer shines through bodies in front of it.
 * **Character models: Detailed** now works with every outfit in the field. Larger outfits used to stay a blue silhouette there because the detailed parts did not fit the memory the game gives a field character; detailed characters now get the amount the salon uses.
-* HD packs can hold smooth fade maps (`.ramp.png`) for line patterns and soft effects, so their edges stay clean at any size while the game still colours them.
+* Texture packs can hold smooth fade maps (`.ramp.png`) for line patterns and soft effects, so their edges stay clean at any size while the game still colours them.
 
 ### Roadmap
 
@@ -234,7 +232,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 
   ![Glow at 0, 50 and 100](docs/android/glow_levels.jpg)
 * **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
-* **Textures** (Very Low / Low / Medium / High): Very Low is the PSP's own. Low uses my SeedVR2 upscales where there is one and the HD texture pack for the rest. Medium uses the HD texture pack where it has the texture (hand-made, so the better of the two) and SeedVR2 for the rest. High uses Codex (ChatGPT) versions where there is one (enemies now). Up to version 0.3, Low and Medium were the other way round: Low was the HD pack alone, Medium put SeedVR2 over it. Below: Koltova's skin at each level. The three pictures here were taken with the order of version 0.3, so where both exist their Low shows the HD pack and their Medium shows SeedVR2.
+* **Textures** (Very Low / Low / Medium / High): which textures the game shows. Very Low is the PSP's own. Low shows SeedVR2 upscales first, Medium hand-made textures first, and High adds Codex (ChatGPT) versions where there is one. Up to version 0.3, Low and Medium were the other way round. Below: Koltova's skin at each level. The three pictures here were taken with the order of version 0.3, so where both exist their Low shows the hand-made texture and their Medium shows SeedVR2.
 
   ![Koltova at Very Low, Low, Medium and High](docs/android/textures_levels_koltova.jpg)
 
@@ -366,52 +364,7 @@ For a normal build, use the setup script ([How to get it](#how-to-get-it)): it c
 * Freeze after loading a save (the file thread's queue was being served from the wrong thread).
 * Game message dialogs (`sceUtilityMsgDialog`) are shown.
 
-## HD texture pack (optional, separate download, in progress)
-
-The APK contains **no textures**. HD textures are an optional install, in two parts that can be used together:
-
-1. **Base pack (recommended)**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration) by Rozalin, a project to restore the game's textures with authentic high-resolution versions. Optional add-on: M4he's [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack) for Infinity-only content. Get them from their own pages.
-2. **My HD pack, zvenx_hd_pack** (three zips, because GitHub allows 2 GB a file): download `zvenx_hd_pack_1_layer.zip` from the [v0.3 release](../../releases/tag/v0.3-android); `zvenx_hd_pack_2_scenes.zip` there adds landscapes, story scenes and tutorial pictures. It holds the redrawn UI and AI-upscaled portraits and textures (below). It works on its own or on top of the base pack.
-3. **Enemy textures**: `zvenx_hd_pack_3_enemies.zip` from the same release, for the SeedVR2 upscales (folder `medium`) and **Textures High** (ChatGPT, folder `high`). Unzip it over the HD layer.
-
-**Install**
-
-On Android the app can do it: pick the .zip on the first-run screen, or later in **Settings → Saves → HD texture pack**, then restart the game. By hand: unzip so that the `hdui` folder ends up inside the pack folder, next to the base pack's `textures.ini` if you have one:
-
-```text
-<game folder>/TEXTURES/NPJH50332/hdui/textures.ini
-```
-
-PPSSPP's folders work too: `/storage/emulated/0/PSP/TEXTURES/NPJH50332/hdui/`. Restart the game. **Settings → Graphics → HD UI** switches the layer off and on without restarting. To uninstall, delete the `hdui` folder.
-
-**Before and after**
-
-![Enemy portrait](docs/android/portrait_enemy.jpg)
-![Character portrait](docs/android/portrait_character.jpg)
-![Weapon portrait](docs/android/portrait_weapon.jpg)
-![HUD and menu icons](docs/android/ui_icons.jpg)
-
-**What is in the layer now**
-
-| Part | Count | How |
-|---|---|---|
-| Menus, HUD sheets, icons, button prompts | all UI sheets except the title logo | redrawn by hand as vectors |
-| Enemy and boss portraits | 213 of 224 | enhanced with Codex (ChatGPT) and checked against each enemy's 3D model, or SEGA's original art where it exists |
-| Character portraits | 273 of 284 (431 files) | SeedVR2 4x |
-| Weapon portraits | 919 (1,626 texture keys) | SeedVR2 4x |
-| Costumes, faces, accessories, salon and dressing-room 3D textures | 3,179 files | SeedVR2 4x |
-| Weapon 3D textures | 112 | SeedVR2 4x |
-| Wall posters, vending machine | done | SeedVR2 4x; the vending machine uses the real 2009 Fanta logo and cans |
-
-**Still to do**
-
-- [ ] Costume (outfit) portraits, 241: upscaling now
-- [ ] Landscapes and area pictures (216 of 220 left)
-- [ ] The last 11 enemy and 11 character portraits
-- [ ] Story scenes (188), loading screens (40), chapter cards (26), tutorial pictures (139)
-- [ ] Remaining 3D textures: enemy skins (matched to their portraits), gold pieces, the rest of the costume set
-- [ ] Touch-ups on a few enemy portraits that came out too smooth
-- [ ] Title logo (last)
+## Still to do
 
 Engine work still open: a better way to enhance the cutscenes (the first HD movies were not good enough), a 120 Hz mode on Android, optional colour/contrast, fog and metal-shine effects, and testing the shared renderer changes on macOS and Linux.
 
