@@ -1,0 +1,154 @@
+
+
+#include "atrac_at3.h"
+#include "psu_music.h"
+
+#include <psprecomp/hle.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32) || defined(__unix__) || defined(__APPLE__)
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#define AT3_LIB "psp2i_atrac.dll"
+#else
+#include <dlfcn.h>
+#ifdef __APPLE__
+#define AT3_LIB "libpsp2i_atrac.dylib"
+#else
+#define AT3_LIB "libpsp2i_atrac.so"
+#endif
+#endif
+
+static struct {
+    int   (*api)(void);
+    void *(*open)(int channels, int *block_align);
+    void  (*close)(void *ctx);
+    void  (*flush)(void *ctx);
+    int   (*decode)(void *ctx, float *l, float *r, int *samples, const uint8_t *buf, int size);
+} A;
+
+typedef struct {
+    void *ctx;
+    int channels, block_align, fails;
+    float l[2048], r[2048];
+    int calls;          /* frames handed in since the track was opened */
+    psu_music *psu;     /* the same track from PSU, when the player has it */
+} dec;
+
+static float g_gain = 1.0f;
+static volatile float g_duck_target = 1.0f;
+static float g_duck = 1.0f;
+void atrac_at3_set_gain(float g) { g_gain = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g; }
+void atrac_at3_set_duck(float g) { g_duck_target = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g; }
+
+float atrac_at3_level(void) { return g_gain * g_duck_target; }
+
+static int16_t to16(float v, float gain) {
+    int x = (int)(v * gain * 32767.0f);
+    return (int16_t)(x < -32768 ? -32768 : x > 32767 ? 32767 : x);
+}
+
+static void *dec_open(int at3plus, int channels, int block_align, int sample_rate) {
+    (void)sample_rate;
+    if (!at3plus) {
+        fprintf(stderr, "audio: ATRAC3 (not plus) needs codec extradata, not supported; that stream is silent\n");
+        return NULL;
+    }
+    dec *d = (dec *)calloc(1, sizeof *d);
+    if (!d) return NULL;
+    d->channels = channels == 1 ? 1 : 2;
+    d->block_align = block_align;
+    d->ctx = A.open(d->channels, &d->block_align);
+    if (!d->ctx) { fprintf(stderr, "audio: ATRAC3plus decoder refused %d channel(s), %d-byte frames\n", channels, block_align); free(d); return NULL; }
+    return d;
+}
+
+static int dec_decode(void *p, const uint8_t *frame, int size, int16_t *out, int max) {
+    dec *d = (dec *)p;
+    int n = 0;
+    const int call = d->calls++;
+    if (!d->psu && call < 8) d->psu = psu_music_match(frame, size, call);
+    else if (d->psu && call > 64 && psu_music_is_start(d->psu, frame, size)) psu_music_restart(d->psu);   /* the game went back to the top */
+    const int rc = A.decode(d->ctx, d->l, d->r, &n, frame, size);
+    if (rc < 0) return ++d->fails > 64 ? -1 : 0;
+    d->fails = 0;
+    if (n > 2048) n = 2048;
+    if (n > max) n = max;
+    const float *r = d->channels == 2 ? d->r : d->l, *l = d->l;
+    float pl[2048], pr[2048];
+    if (d->psu && n > 0) {   /* kept in step while it is switched off, so the switch works in the middle of a track */
+        psu_music_render(d->psu, pl, pr, n);
+        if (psu_music_enabled()) { l = pl; r = pr; }
+    }
+    const float target = g_duck_target, down = 1.0f / (0.15f * 44100.0f), up = 1.0f / (0.5f * 44100.0f);
+    float duck = g_duck;
+    for (int i = 0; i < n; i++) {
+        if (duck > target) { duck -= down; if (duck < target) duck = target; }
+        else if (duck < target) { duck += up; if (duck > target) duck = target; }
+        const float g = g_gain * duck;
+        out[i * 2] = to16(l[i], g);
+        out[i * 2 + 1] = to16(r[i], g);
+    }
+    g_duck = duck;
+    return n;
+}
+
+static void dec_reset(void *p) { dec *d = (dec *)p; if (d && d->ctx) A.flush(d->ctx); }
+
+static void dec_close(void *p) {
+    dec *d = (dec *)p;
+    if (!d) return;
+    if (d->ctx) A.close(d->ctx);
+    psu_music_close(d->psu);
+    free(d);
+}
+
+static const psp_atrac_codec CODEC = { "psp2i_atrac (FFmpeg ATRAC3plus, LGPL)", dec_open, dec_decode, dec_reset, dec_close };
+
+#ifdef _WIN32
+static void *lib_open(const char *dir) {
+    char path[900];
+    snprintf(path, sizeof path, "%s\\" AT3_LIB, dir);
+    return (void *)LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+static void *lib_sym(void *m, const char *name) { return (void *)GetProcAddress((HMODULE)m, name); }
+static void lib_close(void *m) { FreeLibrary((HMODULE)m); }
+#else
+static void *lib_open(const char *dir) {
+    char path[900];
+    snprintf(path, sizeof path, "%s/" AT3_LIB, dir ? dir : ".");
+    void *m = dir ? dlopen(path, RTLD_NOW) : NULL;
+    return m ? m : dlopen(AT3_LIB, RTLD_NOW);
+}
+static void *lib_sym(void *m, const char *name) { return dlsym(m, name); }
+static void lib_close(void *m) { dlclose(m); }
+#endif
+
+int atrac_at3_init(const char *exedir) {
+    void *m = lib_open(exedir);
+    if (!m) { fprintf(stderr, "audio: " AT3_LIB " not found next to the exe; ATRAC music will be silent\n"); return -1; }
+    *(void **)&A.api    = lib_sym(m, "psp2i_atrac_api");
+    *(void **)&A.open   = lib_sym(m, "psp2i_at3p_open");
+    *(void **)&A.close  = lib_sym(m, "psp2i_at3p_close");
+    *(void **)&A.flush  = lib_sym(m, "psp2i_at3p_flush");
+    *(void **)&A.decode = lib_sym(m, "psp2i_at3p_decode");
+    if (!A.api || !A.open || !A.close || !A.flush || !A.decode || A.api() != 1) {
+        fprintf(stderr, "audio: " AT3_LIB " has another interface; ATRAC music will be silent\n");
+        lib_close(m);
+        return -1;
+    }
+    psp_atrac_set_codec(&CODEC);
+    fprintf(stderr, "audio: ATRAC music decoded by " AT3_LIB "\n");
+    return 0;
+}
+
+#else
+int atrac_at3_init(const char *exedir) { (void)exedir; return -1; }
+void atrac_at3_set_gain(float g) { (void)g; }
+void atrac_at3_set_duck(float g) { (void)g; }
+float atrac_at3_level(void) { return 1.0f; }
+#endif

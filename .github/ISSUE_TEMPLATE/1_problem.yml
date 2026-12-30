@@ -1,0 +1,38 @@
+name: "Problem report"
+description: "Something in the game, the graphics settings or a mod does not work"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. I only test on my AYN Odin 2 Portal, so your device details help a lot.
+        Never attach game files or anything extracted from the game. Logs (psp2i_log.txt), saves and screenshots are fine.
+  - type: textarea
+    id: what
+    attributes:
+      label: "What"
+      description: "The issue: what went wrong, and what you expected instead."
+      placeholder: "The R arts do nothing when no Photon Art is on the triangle slot."
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: "How"
+      description: "How it happened, step by step: where you were, what you did, and which settings or mods were on."
+      placeholder: "1. Equip a double saber with arts on R + triangle and R + square only.\n2. Hold R and press triangle."
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: "Device"
+      description: "The device you played on."
+      placeholder: "AYN Odin 2 Portal"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: "Log or screenshots"
+      description: "Optional: drag in psp2i_log.txt from the data folder, or screenshots."

@@ -1,0 +1,105 @@
+
+plugins {
+    id 'com.android.application'
+}
+
+def sdlDir = project.hasProperty('sdlDir') ? file(project.property('sdlDir')) : file("${rootDir}/deps/SDL")
+def abiList = (project.findProperty('abis') ?: 'arm64-v8a').toString().split(',').collect { it.trim() }
+def psp2iJobs = (project.findProperty('psp2iJobs') ?: '4').toString()
+
+tasks.register('fetchSdl') {
+    description = 'Downloads the newest SDL3 release source into deps/SDL'
+    doLast {
+        if (new File(sdlDir, 'CMakeLists.txt').exists()) return
+        def conn = new URL('https://api.github.com/repos/libsdl-org/SDL/releases/latest').openConnection()
+        def token = System.getenv('GITHUB_TOKEN')
+        if (token) conn.setRequestProperty('Authorization', "Bearer ${token}")
+        def release = new groovy.json.JsonSlurper().parse(conn.inputStream)
+        def asset = release.assets.find { it.name ==~ /SDL3-[0-9.]+\.zip/ }
+        if (asset == null) throw new GradleException("SDL ${release.tag_name}: no source zip among its assets")
+        logger.lifecycle("SDL3: downloading ${release.tag_name}")
+        def zip = new File(buildDir, asset.name)
+        zip.parentFile.mkdirs()
+        new URL(asset.browser_download_url).withInputStream { input -> zip.withOutputStream { it << input } }
+        def deps = sdlDir.parentFile
+        copy { from zipTree(zip); into deps }
+        def unpacked = new File(deps, asset.name - '.zip')
+        if (!unpacked.renameTo(sdlDir)) throw new GradleException("cannot move ${unpacked} to ${sdlDir}")
+    }
+}
+preBuild.dependsOn 'fetchSdl'
+
+android {
+    namespace 'com.psp2i.recomp'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.psp2i.recomp'
+        minSdk 24
+        targetSdk 35
+        versionCode 4
+        versionName '0.4'
+        // -PsetupCopy: a second install with its own name, settings and data folder, to test the first-run screen
+        manifestPlaceholders = [appLabel: '@string/app_name']
+        if (project.hasProperty('setupCopy')) {
+            applicationIdSuffix '.setupcopy'
+            manifestPlaceholders = [appLabel: 'PSP2i (setup test)']
+        }
+        ndk { abiFilters.addAll(abiList) }
+        externalNativeBuild {
+            cmake {
+                arguments "-DSDL_DIR=${sdlDir}", '-DANDROID_STL=c++_shared',
+                          "-DCMAKE_JOB_POOLS=compile=${psp2iJobs}", '-DCMAKE_JOB_POOL_COMPILE=compile'
+                if (project.hasProperty('parec')) arguments '-DPSP2I_PAREC=ON'   // Photon Art input recorder (diagnostic)
+                targets 'main', 'psp2i_atrac'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += "${sdlDir}/android-project/app/src/main/java"
+        }
+    }
+
+    // -Ppsp2iSigning=<file>: a properties file (storeFile, storePassword, keyAlias, keyPassword) kept outside the
+    // repository, for builds that are handed out. Without it the APK is signed with this computer's debug key.
+    def signingFile = project.hasProperty('psp2iSigning') ? file(project.property('psp2iSigning')) : null
+    if (signingFile != null && !signingFile.exists()) throw new GradleException("psp2iSigning: ${signingFile} not found")
+    signingConfigs {
+        if (signingFile != null) {
+            handedOut {
+                def sp = new Properties()
+                signingFile.withInputStream { sp.load(it) }
+                storeFile file(sp.getProperty('storeFile'))
+                storePassword sp.getProperty('storePassword')
+                keyAlias sp.getProperty('keyAlias')
+                keyPassword sp.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingFile != null ? signingConfigs.handedOut : signingConfigs.debug
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}

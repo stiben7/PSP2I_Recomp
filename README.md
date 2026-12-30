@@ -12,6 +12,10 @@ SHA-256: `af3202e3a1bbf4bebdca78de9aa6b70ecffa137e6b9291aa7e915cdcdce748ef`
 2. Install it over version 0.3 or 0.4; your settings and saves stay. If you built the app yourself, uninstall that one first: it is signed with a different key. Your data folder stays.
 3. New here? You need your own disc image of the game. No game assets come with the app.
 
+## Source code
+
+This branch now also has my current source code. It is **newer than the test build above** and not finished: it adds the Android launcher with update notices, and PSU recordings for the mission music and sound effects. Building works as described in the [project README](https://github.com/stiben7/PSP2I_Recomp#readme). Clone it with `git clone --recurse-submodules -b dev-testing https://github.com/stiben7/PSP2I_Recomp.git`.
+
 ## What is new since 0.4
 
 ### Local multiplayer (Multi Mode)
