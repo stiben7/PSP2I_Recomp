@@ -520,6 +520,7 @@ Thanks to the **Phantasy Star Portable 2 Infinity community** for research and d
 * **Rozalin**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration), the base HD texture pack. **M4he**: [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack).
 * **[rolandhazoto](https://gitlab.com/rolandhazoto/Plus1)**: InfinityPlus1, whose Multi Mode connection for more than Windows I use for local multiplayer.
 * **[Peanuts Native](https://github.com/stiben7/peanuts-native)** (MIT): the update check in the Android launcher comes from it.
+* **kirigaia**: the replacement-music patch that gave me the idea of recognising a track by its first frames, and how to read PSU's music files.
 * **SeedVR2** (ByteDance Seed) for the upscales, and the **Michroma** font (SIL Open Font License).
 * **SEGA** for Phantasy Star Portable 2 Infinity and its art.
 
