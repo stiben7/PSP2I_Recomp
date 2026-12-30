@@ -46,7 +46,7 @@ add_executable(psp2i
     ${PORT}/host/hitch.c
     ${PORT}/host/bglog.c
     ${PORT}/host/texfetch.c
-    ${PORT}/host/compose.c
+    ${PORT}/host/compose.c ${PORT}/host/extram.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
     ${PORT}/host/mods_builtin.c

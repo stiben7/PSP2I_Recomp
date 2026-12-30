@@ -22,7 +22,7 @@ set_source_files_properties(${GEN_PARTS} PROPERTIES COMPILE_OPTIONS "-O1;-g0")
 add_executable(psp2i ${PORT}/host/sdl_main.c ${PORT}/host/gl_ge.c ${PORT}/host/texpack.c
     ${PORT}/host/gl_load.c ${PORT}/host/atrac_at3.c ${PORT}/host/psu_music.c ${PORT}/host/psu_song.c ${PORT}/host/psu_sfx.c ${PORT}/host/psu_import.c ${PORT}/host/psu_archive.c ${PORT}/host/camera.c
     ${PORT}/host/framerate.c ${PORT}/host/menu.c ${PORT}/host/hitch.c ${PORT}/host/bglog.c ${PORT}/host/texfetch.c
-    ${PORT}/host/compose.c ${PORT}/host/cheats.c ${PORT}/host/mods.c ${PORT}/host/mods_builtin.c
+    ${PORT}/host/compose.c ${PORT}/host/extram.c ${PORT}/host/cheats.c ${PORT}/host/mods.c ${PORT}/host/mods_builtin.c
     ${PORT}/host/font_hd.c ${PORT}/host/textlog.c ${PORT}/host/dlc_text.c ${PORT}/host/pa_colour.c
     ${PORT}/host/extra_pa.c ${PORT}/host/eyepatch.c ${PORT}/host/race_mod.c ${PORT}/host/target_lock.c
    

@@ -746,7 +746,7 @@ static bool SDLCALL lifecycle_watch(void *user, SDL_Event *e) {
    (One place only made a scene that took more than a refresh show every second frame: 26 a second made, 13 seen.)
    Elsewhere the overlays are drawn into shared pictures first, so there one at a time stays. */
 #ifdef SDL_PLATFORM_ANDROID
-#define PQ_MAX 2
+#define PQ_MAX 0   /* pq_limit decides */
 #else
 #define PQ_MAX 1
 #endif
@@ -757,6 +757,29 @@ static uint64_t n_pq_full;
 volatile int g_pq_max = PQ_MAX;
 static uint64_t n_present_same;
 static int g_pq_busy;   /* pictures waiting or being drawn; both threads, atomic */
+/* How many may wait. Two only where one loses pictures all the time (a scene that takes longer than a refresh): on a
+   faster device that once fell behind, the second one kept it behind, 48 frames a second where one held 60 (Odin 2,
+   turning the camera in the lobby). So one, unless two seconds running lost 8 or more; then one is tried again after
+   3 seconds, and after a failed try twice as long, up to 48. Called once a vblank with the pictures just lost. */
+static uint64_t n_pq_two;
+static int pq_limit(unsigned lost) {
+    static int two, tick, bad, trial, wait = 180, left, good;
+    static unsigned sum;
+    sum += lost;
+    if (two) {
+        n_pq_two++;
+        if (--left <= 0) { two = 0; trial = 1; tick = bad = good = 0; sum = 0; }
+    } else if (++tick >= 60 || (trial && sum >= 8)) {
+        bad = sum >= 8 ? bad + 1 : 0;
+        if (!bad && ++good >= 10) wait = 180;
+        if (bad >= 2 || (bad && trial)) {
+            if (trial && wait < 2880) wait *= 2;
+            two = 1; left = wait; good = 0;
+        }
+        trial = 0; tick = 0; sum = 0;
+    }
+    return two ? 2 : 1;
+}
 
 volatile int g_screen_scale = 1;   /* set_now debug_screen=0: always the full size */
 #ifdef SDL_PLATFORM_ANDROID
@@ -880,7 +903,13 @@ static void present_job(void *p) {
 }
 
 static void present(void) {
-    if (__atomic_load_n(&g_pq_busy, __ATOMIC_ACQUIRE) >= g_pq_max) { n_pq_full++; return; }
+    int room = g_pq_max;
+#ifdef SDL_PLATFORM_ANDROID
+    static unsigned lost;
+    if (!room) room = pq_limit(lost);
+    lost = 0;
+#endif
+    if (__atomic_load_n(&g_pq_busy, __ATOMIC_ACQUIRE) >= room) { n_pq_full++; return; }
     uint32_t addr, stride, fmt;
     psp_display_get(&addr, &stride, &fmt);
 #ifdef SDL_PLATFORM_ANDROID
@@ -892,6 +921,7 @@ static void present(void) {
     static int left;
     const uint64_t flips = psp_display_flips();
     if (g_ge_mt && flips == shown && !left && !ui_is_open()) { left = 1; n_present_same++; return; }
+    if (flips > shown + 1 && flips - shown < 60) lost = (unsigned)(flips - shown) - 1;   /* made, but never on the screen */
     shown = flips;
     left = 0;
 #endif
@@ -935,6 +965,7 @@ static void diag_note(uint64_t present_ns) {
             secs > 0 ? 100.0 * (double)g_diag_present_ns / 1e9 / secs : 0.0,
             (double)g_diag_present_ns / 1e6 / 600.0);
     if (n_pq_full) fprintf(stderr, "  pictures left out   %llu, the ones before were not done\n", (unsigned long long)n_pq_full);
+    if (n_pq_two) fprintf(stderr, "  two pictures wait   %llu vblanks\n", (unsigned long long)n_pq_two);
     if (n_present_same) fprintf(stderr, "  pictures left up    %llu vblanks with nothing new from the game\n", (unsigned long long)n_present_same);
     gl_ge_report(stderr);
     hitch_report(stderr);

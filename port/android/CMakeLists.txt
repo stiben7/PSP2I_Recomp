@@ -60,7 +60,7 @@ add_library(main SHARED
     ${PORT}/host/texfetch.c
     ${PORT}/host/hitch.c
     ${PORT}/host/bglog.c
-    ${PORT}/host/compose.c
+    ${PORT}/host/compose.c ${PORT}/host/extram.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
     ${PORT}/host/mods_builtin.c

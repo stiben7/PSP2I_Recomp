@@ -11,6 +11,7 @@
  * compose_blit runs on the game thread, compose_build on the GE thread: a mutex guards the records. */
 #include "compose.h"
 #include "texpack.h"
+#include "extram.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -348,6 +349,47 @@ void char_model_budget(void) {
     if (!g_char_models_active || psp_cpu.r[2] >= 0x20800u) return;
     if (!logged) { logged = 1; fprintf(stderr, "models: detailed characters get the salon's model memory (133120 bytes each, was %u)\n", psp_cpu.r[2]); }
     psp_cpu.r[2] = 0x20800u;
+}
+
+/* Room for the game's drawing lists. It has three buffers: two of 472 KB in main memory, and one of 208 KB in video
+   memory for the time around a loading screen. Straight behind them lies the pool with the menu pictures (0x04100000,
+   copied to 0x08724000). It looks at the size only between layers, and with Detailed models one layer of a full lobby
+   is so long that it ran on into the pool: 257 KB, the main menu's icons turned into noise until the next start.
+   Each buffer now gets 1 MB of our own memory instead. Called from the generated code before 08DABF4C (start a list:
+   type, address, size). */
+#define LIST_ROOM 0x100000u
+void list_room(void) {
+    static struct { uint32_t from, to, room; } b[3];
+    static uint32_t longest;
+    static int n, said;
+    for (uint32_t t = 0; t <= 4; t += 4) {   /* how long the last one of each type became: start and end in the library's own notes */
+        const uint32_t c = 0x08FA2A70u + 76u + t * 252u, at = psp_read32(c + 4) & 0x1FFFFFFFu, used = (psp_read32(c + 8) & 0x1FFFFFFFu) - at;
+        for (int i = 0; i < n; i++) {
+            if (b[i].to != at || used <= b[i].room || used <= longest + 0x8000u || used > 0x04000000u) continue;
+            longest = used;
+            fprintf(stderr, "lists: %u KB in one drawing list, the game's own buffer has %u KB\n", used / 1024u, b[i].room / 1024u);
+        }
+    }
+    const uint32_t from = psp_cpu.r[5] & 0x1FFFFFFFu, room = psp_cpu.r[6];
+    if (room != 0x76000u && room != 0x34000u) return;   /* the others are a few commands long */
+    int i = 0;
+    while (i < n && b[i].from != from && b[i].to != from) i++;
+    if (i == n) {
+        const uint32_t to = n < 3 ? extram_alloc(LIST_ROOM) : 0;
+        if (!to) {
+            if (!said) { said = 1; fprintf(stderr, "lists: no room for a larger buffer, 0x%08X stays\n", from); }
+            return;
+        }
+        b[i].from = from; b[i].to = to; b[i].room = room;
+        n++;
+        fprintf(stderr, "lists: the buffer at 0x%08X (%u KB) is now at 0x%08X (%u KB)\n", from, room / 1024u, to, LIST_ROOM / 1024u);
+    }
+    /* The two in main memory are drawn a frame later, and the game takes the address from this table again then
+       (08B861F8). It holds 0 while loading, and the game writes its own addresses back afterwards. */
+    for (uint32_t t = 0x08EDA748u; t <= 0x08EDA74Cu; t += 4)
+        if (from && psp_read32(t) == from) psp_write32(t, b[i].to);
+    psp_cpu.r[5] = b[i].to;
+    psp_cpu.r[6] = LIST_ROOM;
 }
 
 /* NPC models: the NPC pack (pack 0x30) holds 18 story NPCs twice, entries 44-61 and 62-79; 14 of the second set

@@ -1,6 +1,6 @@
 # All hand edits to the generated game code (port/gen is not tracked: it is made from each player's own EBOOT).
 # The setup scripts apply it right after allegrexrecomp emit. By hand: patch -p1 < port/patches/game_gen.patch
-# Covers: five delay-slot instructions the recompiler dropped (double add 08DE861C, 08CEE020, 08DEDDDC, 08DF0174, 08A4A1AC), Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names, Eyepatch for all races. Enemy models (file size, 08B8B0A4). Archive key setup done once per key (08D657D8). Missing files are not retried by the file thread (08B8D748). Strafe when locking Off (08A2FE24, camera 08A2DA38, target list 08A23840 and 08A23890, camera angle 08AF8D24, pick 08A17E04, dodge 08A4C73C, press 08A32170).
+# Covers: five delay-slot instructions the recompiler dropped (double add 08DE861C, 08CEE020, 08DEDDDC, 08DF0174, 08A4A1AC), Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names, Eyepatch for all races. Enemy models (file size, 08B8B0A4). Archive key setup done once per key (08D657D8). Larger drawing list buffers (08DABF4C). Missing files are not retried by the file thread (08B8D748). Strafe when locking Off (08A2FE24, camera 08A2DA38, target list 08A23840 and 08A23890, camera angle 08AF8D24, pick 08A17E04, dodge 08A4C73C, press 08A32170).
 --- a/port/gen/recomp_funcs.c
 +++ b/port/gen/recomp_funcs.c
 @@ -91788,7 +91788,9 @@
@@ -589,6 +589,15 @@
      /* 08DA4BD4  lw         $ra, 8($sp) */
      r_ra = psp_read32(r_sp + 8);
      /* 08DA4BD8  lw         $s1, 4($sp) */
+@@ -4572831,7 +4573002,7 @@
+     { uint32_t _spc = r_sp; psp_func_08DAC1A0(); PSP_SP_CALL(0x08DAC1A0u, _spc, r_sp); }
+     return;
+ }
+-void psp_func_08DABF4C(void) { psp_body_08DABF4C(0x08DABF4Cu); }
++void psp_func_08DABF4C(void) { { extern void list_room(void); list_room(); } psp_body_08DABF4C(0x08DABF4Cu); }   /* HAND EDIT: larger buffers for the drawing lists (compose.c) */
+ void psp_at_08DAC130(void) { psp_body_08DABF4C(0x08DAC130u); }
+ void psp_at_08DAC190(void) { psp_body_08DABF4C(0x08DAC190u); }
+ void psp_at_08DAC1A8(void) { psp_body_08DABF4C(0x08DAC1A8u); }
 @@ -4749263,6 +4749434,9 @@
      psp_write32(r_t2 + 8, r_a2);
  L_08DE8618: PSP_MARK(0x08DE8618u);

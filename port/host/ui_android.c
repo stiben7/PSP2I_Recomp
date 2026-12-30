@@ -157,7 +157,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "debug_cover"))) gl_ge_debug_cover(atoi(v));
 #ifdef SDL_PLATFORM_ANDROID
     else if ((v = val(l, "debug_queue"))) { extern volatile int g_swap_want; g_swap_want = atoi(v); }
-    else if ((v = val(l, "debug_pictures"))) { extern volatile int g_pq_max; g_pq_max = atoi(v) == 1 ? 1 : 2; }
+    else if ((v = val(l, "debug_pictures"))) { extern volatile int g_pq_max; g_pq_max = atoi(v) == 1 ? 1 : atoi(v) == 2 ? 2 : 0; }   /* 0: as needed */
     else if ((v = val(l, "debug_refresh"))) { extern volatile int g_refresh_on; g_refresh_on = atoi(v); }
 #endif
     else if ((v = val(l, "debug_hz"))) { const double hz = atof(v); psp_sched_set_refresh(hz > 20 ? (uint64_t)(1e9 / hz) : 0, 1000000000u); }   /* stand in for a screen of that rate */
