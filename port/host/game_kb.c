@@ -5,6 +5,7 @@
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "multi.h"
@@ -56,6 +57,20 @@ static const uint8_t EMOJI[70] = {
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,  42, 43, 44, 45, 46, 47, 48, 49,  56, 57, 58, 59, 51, 52, 53, 54, 55,
     61, 63, 64,  65, 60, 66, 67, 68, 69 };
 
+/* as the game's text drawing reads them (0x08AD18F0) */
+const gkb_ink GKB_INK[GKB_INKS] = {
+    { 0xF801, 0xFD, 0x30, 0x30, "Red" },    { 0xF806, 0xD7, 0x64, 0x00, "Orange" }, { 0xF805, 0xFF, 0xFF, 0x00, "Yellow" },
+    { 0xF802, 0x49, 0xFB, 0x31, "Green" },  { 0xF80E, 0x00, 0xFF, 0xFF, "Cyan" },   { 0xF803, 0x00, 0x80, 0xFF, "Blue" },
+    { 0xF808, 0x80, 0x49, 0xEE, "Violet" }, { 0xF809, 0xBC, 0x49, 0xBC, "Purple" }, { 0xF807, 0xFF, 0xCD, 0xB4, "Peach" },
+    { 0xF804, 0x8E, 0x8E, 0x8E, "Grey" },   { 0xF80F, 0x00, 0x00, 0x00, "Black" },  { GKB_INK_NORMAL, 0xFF, 0xFF, 0xFF, "Normal" } };
+const gkb_ink *gkb_ink_of(int code) {
+    for (int i = 0; i < GKB_INKS; i++) if (GKB_INK[i].code == code) return &GKB_INK[i];
+    return NULL;
+}
+/* The character record keeps 31 characters of a name. The game stops a name by its width on the screen, which the
+   codes have none of, so a text with colours is stopped here: 30, and the code that ends the last colour. */
+#define INK_MAX 30
+
 static uint16_t wide_of(uint16_t c) {
     if (c == ' ') return 0x3000;
     if (c == '\'') return 0x2019;
@@ -92,7 +107,7 @@ static void build(gkb_view *v) {
             if (!v->last_field) add(v, 4, &x, 3500, GKF_NEXT, 0);
             add(v, 4, &x, 10000 - x, GKF_SEND, 0);
         } else {
-            if (v->chat) add(v, 4, &x, 1500, GKF_BUBBLE, 0); else { letters(v, 4, &x, "-"); }
+            if (v->chat) add(v, 4, &x, 1500, GKF_BUBBLE, 0); else { add(v, 4, &x, 1500, GKF_COLOR, 0); letters(v, 4, &x, "-"); }
             letters(v, 4, &x, ",.");
             add(v, 4, &x, 7000 - x, GKF_SPACE, 0);
             add(v, 4, &x, 1000, GKF_LEFT, 0);
@@ -101,9 +116,15 @@ static void build(gkb_view *v) {
         }
         return;
     }
+    if (v->page == GKB_COLOR) {
+        for (int i = 0; i < GKB_INKS; i++) {
+            x = 10000 * (i % 3) / 3;
+            add(v, i / 3, &x, 10000 * (i % 3 + 1) / 3 - x, GKF_INK, GKB_INK[i].code);
+        }
+    }
     const int cols = v->page == GKB_SYM ? 12 : v->page == GKB_SYM2 ? 16 : v->page == GKB_EMOJI ? 18 : 17;
     const uint16_t *s = v->page == GKB_SYM ? SYM : v->page == GKB_SYM2 ? SYM2 : KANA;
-    for (int i = 0; v->page == GKB_EMOJI ? i < 70 : s[i] != 0; i++) {
+    for (int i = 0; v->page == GKB_COLOR ? 0 : v->page == GKB_EMOJI ? i < 70 : s[i] != 0; i++) {
         uint16_t c = v->page == GKB_EMOJI ? (uint16_t)(0xEF20 + EMOJI[i]) : (uint16_t)s[i];
         if (v->page == GKB_KATA && c >= 0x3041 && c <= 0x3093) c = (uint16_t)(c + 0x60);
         const int a = 10000 * (i % cols) / cols, b = 10000 * (i % cols + 1) / cols;
@@ -117,7 +138,7 @@ static void build(gkb_view *v) {
         add(v, 4, &x, 10000 - x, GKF_SEND, 0);
         return;
     }
-    if (v->chat) add(v, 4, &x, 1500, GKF_BUBBLE, 0);
+    add(v, 4, &x, 1500, v->chat ? GKF_BUBBLE : GKF_COLOR, 0);
     add(v, 4, &x, 1500, GKF_DEL, 0);
     add(v, 4, &x, 7000 - x, GKF_SPACE, 0);
     add(v, 4, &x, 1000, GKF_LEFT, 0);
@@ -162,10 +183,12 @@ static void set_page(gkb_view *v, int page) {   /* the chosen place stays */
     v->sel = best;
 }
 
+static int g_ink_back;   /* the page the colours were opened from */
 static void start(int open) {
     memset(&g_v, 0, sizeof g_v);
     g_v.open = open;
-    g_v.npages = open == 2 ? 3 : GKB_PAGES;
+    g_v.npages = open == 2 ? 3 : GKB_COLOR;   /* one more for names: hook_input */
+    g_ink_back = GKB_ABC;
     g_v.chat = open == 1;
     build(&g_v);
     g_v.sel = 14;   /* t: the middle */
@@ -194,12 +217,18 @@ static multi_act act(int fn, int cp) {
         break;
     case GKF_DEL:    if (two) { m.what = M_KEY; m.ch = '\b'; } else push(Q_BACK); break;
     case GKF_BUBBLE: if (g_v.chat) push(Q_BUBBLE); break;
+    case GKF_COLOR:
+        if (two || g_v.chat) break;
+        if (g_v.page == GKB_COLOR) set_page(&g_v, g_ink_back);
+        else { g_ink_back = g_v.page; set_page(&g_v, GKB_COLOR); }
+        break;
+    case GKF_INK:    if (!two && !g_v.chat) { push((uint32_t)cp); set_page(&g_v, g_ink_back); } break;
     case GKF_SPACE:  if (!two) push(g_v.page == GKB_WIDE || g_v.page == GKB_SYM2 || g_v.page == GKB_KANA || g_v.page == GKB_KATA ? 0x3000 : ' '); break;
     case GKF_LEFT:   if (!two) push(Q_LEFT); break;
     case GKF_RIGHT:  if (!two) push(Q_RIGHT); break;
     case GKF_SEND:   if (two) { m.what = M_KEY; m.ch = '\r'; } else push(Q_OK); break;
     case GKF_NEXT:   if (two && !g_v.last_field) { m.what = M_KEY; m.ch = '\t'; } break;
-    case GKF_PAGE:   set_page(&g_v, cp); break;
+    case GKF_PAGE:   if (cp == GKB_COLOR && g_v.page != GKB_COLOR) g_ink_back = g_v.page; set_page(&g_v, cp); break;
     case GKF_CLOSE:  if (two) m.what = M_CLOSE; else push(Q_CANCEL); break;
     default: break;
     }
@@ -251,9 +280,44 @@ static uint16_t to_game(uint16_t c) {
 static void commit(uint32_t kb) {   /* anything still waiting for the kanji step stays as it is */
     if (psp_read8(kb + 324) || psp_read32(kb + 336)) psp_call_guest(FN_COMMIT, kb, 0, 0);
 }
+static int text_len(uint32_t t, int *inks) {
+    int n = 0;
+    *inks = 0;
+    for (uint16_t c; n < 250 && (c = psp_read16(t + 2u * (uint32_t)n)) != 0; n++) if (gkb_ink_of(c)) ++*inks;
+    return n;
+}
+/* A colour goes in at the cursor, straight into the text: the typing function would take the code for Shift-JIS. */
+static void type_ink(uint32_t kb, uint16_t c) {
+    commit(kb);
+    const uint32_t t = psp_read32(kb + 300), at = psp_read32(kb + 328);
+    int inks;
+    const uint32_t n = t ? (uint32_t)text_len(t, &inks) : 0;
+    if (!t || at > n) return;
+    if (at && gkb_ink_of(psp_read16(t + 2 * (at - 1)))) { psp_write16(t + 2 * (at - 1), c); return; }   /* another choice */
+    if (n >= INK_MAX) return;
+    for (uint32_t i = n + 1; i > at; i--) psp_write16(t + 2 * i, psp_read16(t + 2 * (i - 1)));
+    psp_write16(t + 2 * at, c);
+    psp_write32(kb + 328, at + 1);
+}
+/* Before OK: colours that colour nothing go, and the last one ends with the name, not in the text the game puts after it. */
+static void end_ink(uint32_t kb) {
+    const uint32_t t = psp_read32(kb + 300);
+    int inks, on = 0;
+    if (!t) return;
+    int n = text_len(t, &inks);
+    if (!inks) return;
+    while (n && gkb_ink_of(psp_read16(t + 2u * (uint32_t)(n - 1)))) psp_write16(t + 2u * (uint32_t)--n, 0);
+    for (int i = 0; i < n; i++) { const uint16_t c = psp_read16(t + 2u * (uint32_t)i); if (gkb_ink_of(c)) on = c != GKB_INK_NORMAL; }
+    if (on) { psp_write16(t + 2u * (uint32_t)n, GKB_INK_NORMAL); psp_write16(t + 2u * (uint32_t)(n + 1), 0); n++; }
+    if (psp_read32(kb + 328) > (uint32_t)n) psp_write32(kb + 328, (uint32_t)n);
+}
 static void type_char(uint32_t kb, uint16_t c) {
     const uint16_t g = to_game(c);
     if (!g) return;
+    if (psp_read32(kb + 256) != 1 && psp_read32(kb + 300)) {
+        int inks;
+        if (text_len(psp_read32(kb + 300), &inks) >= INK_MAX && inks) return;
+    }
     const uint8_t convert = psp_read8(kb + 325);   /* 1: kana wait for the kanji step, which ours has not */
     psp_write8(kb + 325, 0);
     psp_call_guest(FN_TYPE, kb, g, 0);
@@ -277,16 +341,26 @@ static void hook_finish(void (*original)(void)) {
 static void hook_input(void (*original)(void)) {
     const uint32_t kb = psp_cpu.r[4];
     if (!g_on) { original(); return; }
-    const int chat = psp_read32(kb + 256) == 1;
+    static int color_test = -1;   /* a test: colours in the chat line too, where the game shows the text at once */
+    if (color_test < 0) color_test = getenv("PSP2I_KBD_COLOR") != NULL;
+    const int chat = psp_read32(kb + 256) == 1 && !color_test;
     uint32_t q[64];
     int n;
     SDL_LockSpinlock(&g_lock);
     const int fresh = kb != g_kb || g_closed || g_v.open != 1;
     if (fresh && g_v.open != 2) {
-        if (kb == g_kb && !g_closed && g_v.nkeys && g_v.npages == GKB_PAGES) { g_v.open = 1; g_prev = ~0u; }   /* only a hitch of the game: the page stays */
+        if (kb == g_kb && !g_closed && g_v.nkeys && g_v.npages > 3) { g_v.open = 1; g_prev = ~0u; }   /* only a hitch of the game: the page stays */
         else start(1);
     }
-    if (g_v.chat != chat) { g_v.chat = chat; build(&g_v); if (g_v.sel >= g_v.nkeys) g_v.sel = 0; }
+    if (g_v.open == 1) {
+        const int pages = chat ? GKB_COLOR : GKB_PAGES;
+        if (g_v.chat != chat || g_v.npages != pages) {
+            g_v.chat = chat; g_v.npages = pages;
+            if (g_v.page >= pages) g_v.page = GKB_ABC;
+            build(&g_v);
+            if (g_v.sel >= g_v.nkeys) g_v.sel = 0;
+        }
+    }
     n = g_nq; memcpy(q, g_q, sizeof q[0] * (size_t)n); g_nq = 0;
     g_kb = kb; g_closed = 0; g_seen = 14;
     SDL_UnlockSpinlock(&g_lock);
@@ -311,6 +385,7 @@ static void hook_input(void (*original)(void)) {
                 }
             }
             g_hold = 0;
+            if (!chat) end_ink(kb);
             psp_call_guest(FN_FINISH, kb, 1, 0);
             if (!chat) { finished = 1; break; }
         } else if (a == Q_CANCEL) {
@@ -326,7 +401,8 @@ static void hook_input(void (*original)(void)) {
             const int c = at > 0 && at < 128 ? voiced(psp_read16(t + 2 * (at - 1)), a == 0x309C) : 0;
             if (c && back(kb)) type_char(kb, (uint16_t)c);
             /* alone it is nothing: the game's typing function would bring back an older text */
-        } else type_char(kb, (uint16_t)a);
+        } else if (gkb_ink_of((int)a)) { if (!chat) type_ink(kb, (uint16_t)a); }
+        else type_char(kb, (uint16_t)a);
     }
     if (finished) {
         g_closed = 1;
@@ -344,6 +420,7 @@ static void hook_input(void (*original)(void)) {
         g_v.cursor = (int)psp_read32(kb + 328);
         if (g_v.cursor < 0 || g_v.cursor > len) g_v.cursor = len;
         g_v.limit = (int)psp_read32(kb + 276);
+        if (!chat) for (int i = 0; i < len; i++) if (gkb_ink_of(text[i])) { if (g_v.limit > INK_MAX) g_v.limit = INK_MAX; break; }
         g_v.bubble = (int)psp_read32(kb + 344) % 3;
         g_v.done = chat ? "Send" : "OK";
     }
@@ -446,7 +523,7 @@ int gkb_frame(uint32_t pad, int l2, int r2, int covered) {
     if (press & P_CIRCLE) m = act(g_v.key[g_v.sel].fn, g_v.key[g_v.sel].cp);
     else if (press & P_CROSS) m = act(GKF_CLOSE, 0);
     else if (press & P_SQUARE) m = act(GKF_DEL, 0);
-    else if (press & P_TRIANGLE) m = act(GKF_BUBBLE, 0);
+    else if (press & P_TRIANGLE) m = act(g_v.chat ? GKF_BUBBLE : GKF_COLOR, 0);
     else if (press & P_R2) m = act(two ? GKF_NEXT : GKF_SPACE, 0);
     else if (press & P_START) m = act(GKF_SEND, 0);
     SDL_UnlockSpinlock(&g_lock);

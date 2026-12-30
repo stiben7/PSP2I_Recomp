@@ -30,6 +30,17 @@ void gl_ge_set_rounding_tune(float most, float px, float alpha);
 void gl_ge_set_line_glow(float k);   /* strength of the armor lines in the Glow effect; 1 = default, 0 = off */
 void gl_ge_set_rounding(int on);     /* lit models cut finer and rounded on the GPU */
 void gl_ge_debug_band(int m);        /* diagnostic: 1 logs the band layer, 2 leaves it out */
+void gl_ge_debug_tall(int on);
+void gl_ge_debug_rows(int rows);
+void gl_ge_debug_lean(int on);
+void gl_ge_set_aspect(float ratio);   /* width / height of the picture; 0 the game's own */
+extern float gl_win_k;   /* the window's own picture is this much of the window's size (sdl_main.c, screen_scale) */
+#define WIN_PX(v) ((int)((float)(v) * gl_win_k + 0.5f))
+int gl_ge_render_rows(void);
+void gl_ge_debug_cover(int on);
+void gl_ge_debug_skip(int n);
+void gl_ge_debug_solid(int on);
+void gl_ge_debug_keepdepth(int on);
 void gl_ge_debug_fog(int off);       /* diagnostic: 1 leaves the game's fog out */
 void gl_ge_debug_sun(int on, float heading_deg, float up_deg);   /* tuning: where the sun stands on the map's axes; off = the fixed light */
 void gl_ge_debug_leaf(float size, float open);                   /* tuning: leaf-card shade, patches per map unit and how much is open */

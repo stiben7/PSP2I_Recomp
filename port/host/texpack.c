@@ -98,12 +98,13 @@ static int path_index(const char *p) {
 /* Keys whose middle word is 0x52000RRR ("R", rows) match a paletted texture by the hash of its first RRR
    rows only, any palette: for textures shorter than the power-of-two size the GE is given, whose last
    rows hold whatever follows them in memory (the 64x96 costume textures). */
+static int is_rows_key(uint64_t k) { return (k >> 44) == 0x52000; }   /* all five digits: a palette's own hash can start with 52, and those used up g_rows */
 static uint16_t g_rows[8];
 static int g_nrows;
 static unsigned g_keygen;   /* bumped when keys change: the any-palette table is rebuilt */
 static void key_add(uint64_t k, int path, int layer) {
     g_keygen++;
-    if ((k >> 56) == 0x52) {
+    if (is_rows_key(k)) {
         const uint16_t r = (uint16_t)((k >> 32) & 0xFFF);
         int have = 0;
         for (int i = 0; i < g_nrows; i++) have |= g_rows[i] == r;
@@ -369,7 +370,7 @@ static int anypal_find(uint32_t h) {
     if (g_ap_gen != g_keygen) {
         memset(g_ap, 0, sizeof g_ap);
         for (uint32_t i = 0; i < TP_SLOTS; i++) {
-            if (!g_slot[i].path || !(g_slot[i].key >> 32) || (g_slot[i].key >> 56) == 0x52) continue;
+            if (!g_slot[i].path || !(g_slot[i].key >> 32) || is_rows_key(g_slot[i].key)) continue;
             if (g_slot[i].layer == 1 && !g_hdui) continue;
             const char *pp = g_path[g_slot[i].path - 1];
             const size_t n = strlen(pp);

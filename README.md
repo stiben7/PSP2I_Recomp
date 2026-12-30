@@ -65,7 +65,7 @@ The game's lock-on makes the character side-step around the target for as long a
   * With **L target lock** on Toggle, the lock ends in two ways only: the lock button, or nothing left in range.
   * A gun in the left hand alone can lock too.
 * **L3 = first person.** One press goes into the game's first-person view (L + Right on a PSP), the next press leaves it.
-* **Subpalette on the directional buttons.** In play the direction keys only moved the camera, which the right stick already does. With **D-pad in play** on Palette (Settings → Controls, Camera by default = the game's own way), a direction key brings the palette up by itself, no need to hold ×: Up and Down step through the weapons (hold to keep scrolling), Left and Right reach the other columns, and it closes a moment after the last key.
+* **Subpalette on the directional buttons.** In play the direction keys only moved the camera, which the right stick already does. With **D-pad in play** on Palette (Settings → Controls; the default for new players, Camera is the game's own way), a direction key brings the palette up by itself, no need to hold ×: Up and Down step through the weapons (hold to keep scrolling), Left and Right reach the other columns, and it closes a moment after the last key.
 
   ![The palette on the direction keys](docs/android/dpad_palette.gif)
   In a game menu the direction keys stay the menu's own.
@@ -233,7 +233,8 @@ All of these are in **Settings → Graphics** and can be switched while playing:
   Glow at 0, 50 and 100:
 
   ![Glow at 0, 50 and 100](docs/android/glow_levels.jpg)
-* **Render resolution** (native 272p up to 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
+* **Render resolution** (native 272p, 408p, 544p, 612p, 720p, 1080p, 1440p), **FXAA anti-aliasing**, **anisotropic filtering**, **texture filtering** and **draw distance**.
+* **Aspect ratio** (from 0.5; Android, macOS and Linux): 16:9 is the game's own. 16:10, 3:2, 4:3, 18:9, 20:9 and 21:9 show more of the scene and keep characters, menus and the HUD in shape. Stretch fills the screen and pulls everything along. Movies stay 16:9, and menus made for 16:9 show plain background in the extra space.
 * **Textures** (Very Low / Low / Medium / High): which textures the game shows. Very Low is the PSP's own. Low shows SeedVR2 upscales first, Medium hand-made textures first, and High adds Codex (ChatGPT) versions where there is one. Up to version 0.3, Low and Medium were the other way round. Below: Koltova's skin at each level. The three pictures here were taken with the order of version 0.3, so where both exist their Low shows the hand-made texture and their Medium shows SeedVR2.
 
   ![Koltova at Very Low, Low, Medium and High](docs/android/textures_levels_koltova.jpg)
@@ -270,6 +271,9 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 * **Memory access**: the recompiled code reads and writes guest memory at about 600,000 places. These were function calls; now they are inlined (`psprecomp` `mem.h`).
 * **Object shadows**: the scenery sort no longer runs on every batch change. It used to cause 120 ms freezes in large areas.
 * **Frame pacing**: a late frame is no longer presented twice. That used to fill the buffer queue and cause 1-second hitches at 44–48 fps.
+* **Screens that are not exactly 60 Hz** (from 0.5, Android): the game now follows the screen's real refresh. My tablet's screen runs at about 57.7 Hz, so two frames a second were thrown away. On such a screen the game runs a little slower (about 4% there).
+* **Every finished frame is shown** (from 0.5, Android): when a scene took too long, about half of the finished frames never reached the screen, and the fps counter did not show it.
+* **Low-end devices** (from 0.5): copies that the next draw paints over are left out, simple surfaces use simpler shaders, and up to 720p the screen hardware enlarges the picture. On my tablet with a Unisoc T606, the first mission at 720p went from 27 to 46-52 fps with all effects off, and 612p holds the screen's full rate. I measured this in one mission only.
 * **Threads**: the game and draw threads stay on the fast cores, with Android performance hints.
 * Fixed VRAM readback hitches in the city and a fence stall in the control room.
 * Fixed a freeze when skipping the opening movie.
@@ -296,6 +300,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 **Card counter crosshair**: it was a fixed low-res picture, now a clean drawing.
 ![Crosshair](docs/android/ui_card_crosshair.jpg)
 
+* **Coloured names** (from 0.5, Android): the Color key on the on-screen keyboard colours the letters you type next in your character's name, with the game's own colours.
 * **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
 * **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
 * **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.
@@ -303,7 +308,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **R3 button** (Controls): Free by default, or Lock-on, which works like L.
 * **L target lock** (Controls): Hold is the game's way, locked while the button is held. Toggle locks with one press and unlocks with the next, so a thumb is free for the camera.
 * **Enable strafe when locking** (Controls, from 0.4): Off keeps the lock but lets the character run freely. See What's new.
-* **D-pad in play** (Controls, from 0.4): Camera is the game's way. Palette puts the subpalette on the direction keys: they open it and move in it without holding ×.
+* **D-pad in play** (Controls, from 0.4): Camera is the game's way. Palette, the default for new players, puts the subpalette on the direction keys: they open it and move in it without holding ×.
 * **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
 * **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
 
@@ -311,7 +316,7 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 
 If you have your own copy of **Phantasy Star Universe (PC)**, the game can play PSU's clearer recordings of the same music and sound effects. Nothing from PSU is included here, and nothing in your PSU folder is changed. It takes about 800 MB.
 
-* **Android**: copy your PSU folder (or only its `DATA` folder) to the device or an SD card, then open Settings, Audio, **Import PSU/Enhanced sounds** and choose that folder. I haven't tested this button on a device yet.
+* **Android**: copy your PSU folder (or only its `DATA` folder) to the device or an SD card, then open Settings, Audio, **Import PSU/Enhanced sounds** and choose that folder. A zip of it works too: the game unpacks what it needs and tidies up after. I haven't tested this button on a device yet.
 * **macOS and Linux**: drop your PSU folder on the game window.
 * **Windows**: drop your PSU folder on the game's program file, before starting it. I haven't tested this one yet.
 

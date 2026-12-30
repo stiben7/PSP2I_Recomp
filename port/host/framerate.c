@@ -421,7 +421,7 @@ void framerate_set_fixed_step(int on) {
 static void adapt(double secs) {
     if (g_base <= 0 || g_fixed_step) return;
     static const int RATES[] = { 120, 60, 30, 20, 15 };
-    g_debt += secs;
+    g_debt += secs * (1e6 / 59.94 / rate_for(g_target)) / psp_sched_vblank_us();   /* counted in the display's own ticks: a 58 Hz screen is not late */
     if (g_debt > 1.0 / 15.0) g_debt = 1.0 / 15.0;
     int eff = 15;
     double best = 1e9;

@@ -74,6 +74,7 @@ static struct {
     int color_filter;                 /* 0 off, 1 Natural, 2 Enhanced, 3 PSU less, 4 PSU accurate */
     int rounding;                             /* models rounded on the GPU */
     int sun;                                  /* sun shading on the areas: 0 off, 1 gentle, 2 strong */
+    int aspect;                               /* shape of the picture: ASPECT_T */
     int curtain;                              /* dark curtain: 0 as the game, 1 removed */
     int lift;                                 /* lift dark areas: 0 off, 1 gentle, 2 strong */
     int roomlt;                               /* room lights: the room's own light pass strengthened: 0 off, 1 gentle (x2), 2 strong (x3) */
@@ -95,6 +96,13 @@ static struct {
     int dpad_pal;                     /* direction keys in play: 0 camera (the game's way), 1 Up/Down step the weapon palette */
 } C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1, .kbd = 1, .kbb = 2, .kbb_x = 0.364f, .kbb_y = 0.083f };
 
+#define ASPECTS 8
+static const struct { const char *ini, *name; float r; } ASPECT_T[ASPECTS] = {
+    { "game", "16:9", 0.0f }, { "16:10", "16:10", 1.6f }, { "3:2", "3:2", 1.5f }, { "4:3", "4:3", 4.0f / 3.0f },
+    { "18:9", "18:9", 2.0f }, { "20:9", "20:9", 20.0f / 9.0f }, { "21:9", "21:9", 21.0f / 9.0f }, { "stretch", "Stretch", -1.0f } };
+static void aspect_apply(void) { const float r = ASPECT_T[C.aspect >= 0 && C.aspect < ASPECTS ? C.aspect : 0].r; gl_ge_set_aspect(r > 0.0f ? r : 0.0f); }
+float ui_aspect(float window) { const float r = ASPECT_T[C.aspect >= 0 && C.aspect < ASPECTS ? C.aspect : 0].r; return r < 0.0f ? window : r; }
+
 static menu_state *M;
 
 static const char *const SHADOW_N[] = { "Off", "Low", "High" };
@@ -105,7 +113,7 @@ static const char *const TEXF_N[] = { "Game", "Smooth", "Sharp" };
 static const char *const DRAWD_N[] = { "Normal", "Far" };
 static const char *const MODELS_N[] = { "Simple", "Detailed" };
 static const char *const ETEX_N[] = { "Very Low", "Low", "Medium", "High" };
-static const char *const SCALE_N[] = { "Native (272p)", "720p", "1080p", "1440p" };
+static const char *const SCALE_N[] = { "Native (272p)", "408p (1.5x)", "544p (2x)", "612p", "720p", "1080p", "1440p" };
 static const char *const FPS_N[] = { "30", "60" };
 static const char *const STEP_N[] = { "Adaptive", "Fixed" };
 static const char *const ONOFF_N[] = { "Off", "On" };
@@ -133,6 +141,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "round_px"))) gl_ge_set_rounding_tune(0.0f, (float)atof(v), -1.0f);
     else if ((v = val(l, "round_alpha"))) gl_ge_set_rounding_tune(0.0f, 0.0f, (float)atof(v));
     else if ((v = val(l, "line_glow"))) gl_ge_set_line_glow((float)atof(v));   /* debug: armor line glow strength, 1 = default */
+    else if ((v = val(l, "aspect_ratio"))) { for (int i = 0; i < ASPECTS; i++) if (!strncmp(v, ASPECT_T[i].ini, strlen(ASPECT_T[i].ini))) C.aspect = i; aspect_apply(); }
     else if ((v = val(l, "dark_curtain"))) C.curtain = !strncmp(v, "off", 3);
     else if ((v = val(l, "dark_lift"))) C.lift = !strncmp(v, "strong", 6) ? 2 : !strncmp(v, "gentle", 6) ? 1 : 0;
     else if ((v = val(l, "room_lights"))) C.roomlt = !strncmp(v, "strong", 6) ? 2 : !strncmp(v, "gentle", 6) ? 1 : 0;
@@ -143,6 +152,21 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "glow"))) C.glow = atoi(v);
     else if ((v = val(l, "debug_glow"))) gl_ge_debug_glow(v);
     else if ((v = val(l, "debug_merge"))) gl_ge_debug_merge(v);
+    else if ((v = val(l, "debug_solid"))) gl_ge_debug_solid(atoi(v));
+    else if ((v = val(l, "debug_skip"))) gl_ge_debug_skip(atoi(v));
+    else if ((v = val(l, "debug_cover"))) gl_ge_debug_cover(atoi(v));
+#ifdef SDL_PLATFORM_ANDROID
+    else if ((v = val(l, "debug_queue"))) { extern volatile int g_swap_want; g_swap_want = atoi(v); }
+    else if ((v = val(l, "debug_pictures"))) { extern volatile int g_pq_max; g_pq_max = atoi(v) == 1 ? 1 : 2; }
+    else if ((v = val(l, "debug_refresh"))) { extern volatile int g_refresh_on; g_refresh_on = atoi(v); }
+#endif
+    else if ((v = val(l, "debug_hz"))) { const double hz = atof(v); psp_sched_set_refresh(hz > 20 ? (uint64_t)(1e9 / hz) : 0, 1000000000u); }   /* stand in for a screen of that rate */
+    else if ((v = val(l, "debug_phase"))) psp_sched_refresh_phase(atoi(v));
+    else if ((v = val(l, "debug_screen"))) { extern volatile int g_screen_scale; g_screen_scale = atoi(v); }
+    else if ((v = val(l, "debug_lean"))) gl_ge_debug_lean(atoi(v));
+    else if ((v = val(l, "debug_rows"))) { if (atoi(v) >= 272 && atoi(v) <= 1440) gl_ge_debug_rows(atoi(v)); }
+    else if ((v = val(l, "debug_tall"))) gl_ge_debug_tall(atoi(v) != 0);
+    else if ((v = val(l, "debug_keepdepth"))) gl_ge_debug_keepdepth(atoi(v) != 0);
     else if ((v = val(l, "debug_hold"))) framerate_debug_hold(v);
     else if ((v = val(l, "debug_photon"))) gl_ge_debug_photon(v);
     else if ((v = val(l, "photon_light"))) C.photon = !strncmp(v, "on", 2);
@@ -204,7 +228,7 @@ int ui_ini_line(const char *l) {
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "enemy_models=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=" };
@@ -229,6 +253,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "shadow_light=%s\n", C.sh_src ? "area" : "fixed");
     fprintf(f, "rounding=%s\n", C.rounding ? "on" : "off");
     fprintf(f, "sun_shading=%s\n", C.sun == 2 ? "strong" : C.sun ? "gentle" : "off");
+    fprintf(f, "aspect_ratio=%s\n", ASPECT_T[clampi(C.aspect, 0, ASPECTS - 1)].ini);
     fprintf(f, "dark_curtain=%s\n", C.curtain ? "off" : "game");
     fprintf(f, "dark_lift=%s\n", C.lift == 2 ? "strong" : C.lift ? "gentle" : "off");
     fprintf(f, "room_lights=%s\n", C.roomlt == 2 ? "strong" : C.roomlt ? "gentle" : "off");
@@ -283,6 +308,7 @@ void ui_apply_all(void) {
     gl_ge_set_photon_light(C.photon);
     gl_ge_set_room_lights(C.roomlt);
     gl_ge_set_dark_lift(C.lift);
+    aspect_apply();
     gl_ge_set_curtain(C.curtain);
     gl_ge_set_rounding(C.rounding);
     C.glow = clampi(C.glow, 0, 100);
@@ -337,13 +363,14 @@ enum { K_CHOICE, K_SLIDER, K_ACTION, K_INFO };   /* K_INFO: shown, not changed *
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_HAIR, I_FACE, I_EYEP, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON,
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
        I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
 static const item TAB0[] = {
     { I_SCALE, K_CHOICE, "Render resolution", "Sharper 3D. Applies the next time the game starts", 0, 0, 0 },
+    { I_ASPECT, K_CHOICE, "Aspect ratio", "The shape of the picture. The game is made for 16:9; the others show more of the scene and keep menus and the HUD in shape. Stretch fills the screen and pulls everything along", 0, 0, 0 },
     { I_AA, K_CHOICE, "Anti-aliasing", "FXAA smooths jagged edges", 0, 0, 0 },
     { I_SHADOW, K_CHOICE, "Real shadows", "Experimental. Off: the game's round shadows", 0, 0, 0 },
     { I_SH_OBJ, K_CHOICE, "Object shadows", "Trees, plants and furniture. Needs Real shadows", 0, 0, 0 },
@@ -414,7 +441,7 @@ static const item TAB3[] = {
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
     { I_PSU_MUSIC, K_CHOICE, "PSU music", "Clearer music, from your own copy of Phantasy Star Universe. Import it first", 0, 0, 0 },
     { I_PSU_SFX, K_CHOICE, "PSU sound effects", "Clearer weapon, enemy, step and menu sounds from your copy of PSU. Import it first", 0, 0, 0 },
-    { I_PSU_IMPORT, K_ACTION, "Import PSU/Enhanced sounds", "Choose your PSU (PC) folder once. The game takes the music and effects it needs, about 800 MB", 0, 0, 0 },
+    { I_PSU_IMPORT, K_ACTION, "Import PSU/Enhanced sounds", "Choose your PSU (PC) folder, or a zip of it, once. The game takes the music and effects it needs, about 800 MB", 0, 0, 0 },
 };
 static const item TAB_MULTI[] = {
     { I_MP_ADDR, K_INFO, "Your local address", "Friends on the same Wi-Fi type this to join you", 0, 0, 0 },
@@ -439,7 +466,7 @@ static const int TAB_LEN[T_N] = { N_OF(TAB0), N_OF(TAB1), N_OF(TAB2), N_OF(TAB_U
 
 static int choice_count(int id) {
     switch (id) {
-    case I_SCALE: return 4;
+    case I_SCALE: return RS_CHOICES;
     case I_AA: case I_PHOTON: return 2;
     case I_EYEP: return 17;   /* off and the 16 styles */
     case I_CFILTER: return 5;
@@ -448,6 +475,7 @@ static int choice_count(int id) {
     case I_SUN: return 3;
     case I_CLOUD: case I_ROOMLT: case I_LIFT: return 3;
     case I_CURTAIN: return 2;
+    case I_ASPECT: return ASPECTS;
     case I_CHAR: return 4;
     case I_REFL: return 4;
     case I_ANISO: return 5;
@@ -479,6 +507,7 @@ static int get_val(int id) {
     case I_ROOMLT: return C.roomlt;
     case I_LIFT: return C.lift;
     case I_CURTAIN: return C.curtain;
+    case I_ASPECT: return C.aspect;
     case I_ROUND: return C.rounding;
     case I_AO: return C.ao;
     case I_CHAR: return C.char_light;
@@ -536,7 +565,7 @@ static int g_fx;   /* menu effects for sdl_main; MFX_TOUCH also means "save the 
 
 static void set_val(int id, int v) {
     switch (id) {
-    case I_SCALE: M->render_scale = clampi(v, 0, 3); g_fx |= MFX_RENDER_SCALE; return;
+    case I_SCALE: M->render_scale = clampi(v, 0, RS_CHOICES - 1); g_fx |= MFX_RENDER_SCALE; return;
     case I_AA: C.aa = v != 0; gl_ge_set_fxaa(C.aa); break;
     case I_CFILTER: C.color_filter = clampi(v, 0, 4); gl_ge_set_color_filter(C.color_filter); break;
     case I_SHADOW: C.shadows = clampi(v, 0, 3); gl_ge_set_shadows(C.shadows); break;
@@ -548,6 +577,7 @@ static void set_val(int id, int v) {
     case I_PHOTON: C.photon = v != 0; gl_ge_set_photon_light(C.photon); break;
     case I_ROOMLT: C.roomlt = clampi(v, 0, 2); gl_ge_set_room_lights(C.roomlt); break;
     case I_LIFT: C.lift = clampi(v, 0, 2); gl_ge_set_dark_lift(C.lift); break;
+    case I_ASPECT: C.aspect = clampi(v, 0, ASPECTS - 1); aspect_apply(); break;
     case I_CURTAIN: C.curtain = clampi(v, 0, 1); gl_ge_set_curtain(C.curtain); break;
     case I_ROUND: C.rounding = v != 0; gl_ge_set_rounding(C.rounding); break;
     case I_CHAR: C.char_light = clampi(v, 0, 3); gl_ge_set_char_light(C.char_light); break;
@@ -624,7 +654,7 @@ static void value_text(const item *it, char *b, size_t n) {
     if (it->kind == K_INFO) { multi_value(it->id, b, n); return; }
     const int v = get_val(it->id);
     switch (it->id) {
-    case I_SCALE: snprintf(b, n, "%s", SCALE_N[clampi(v, 0, 3)]); return;
+    case I_SCALE: snprintf(b, n, "%s", SCALE_N[clampi(v, 0, RS_CHOICES - 1)]); return;
     case I_AA: snprintf(b, n, "%s", AA_N[v]); return;
     case I_CFILTER: snprintf(b, n, "%s", v == 4 ? "PSU accurate" : v == 3 ? "PSU less" : v == 2 ? "Enhanced" : v == 1 ? "Natural" : "Off"); return;
     case I_CHAR: snprintf(b, n, "%s", C.char_light == 3 ? "PSU style" : C.char_light == 2 ? "Full" : C.char_light ? "Soft" : "Off"); return;
@@ -633,6 +663,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_AO: snprintf(b, n, "%s", SHADOW_N[clampi(v, 0, 2)]); return;
     case I_SH_SRC: snprintf(b, n, "%s", v ? "Area light" : "Fixed"); return;
     case I_SUN: snprintf(b, n, "%s", v == 2 ? "Strong" : v ? "Gentle" : "Off"); return;
+    case I_ASPECT: snprintf(b, n, "%s", ASPECT_T[clampi(v, 0, ASPECTS - 1)].name); return;
     case I_CURTAIN: snprintf(b, n, "%s", v ? "Removed" : "As the game"); return;
     case I_PHOTON: snprintf(b, n, "%s", v ? "On" : "Off"); return;
     case I_CLOUD: case I_ROOMLT: case I_LIFT: snprintf(b, n, "%s", v == 2 ? "Strong" : v ? "Gentle" : "Off"); return;
@@ -1156,7 +1187,7 @@ static box kb_bar_box(const kb_lay *L) { return (box){ 164 * L->v, L->y0 + 442 *
 static int kb_tabs(const gkb_view *k, int page[GKB_PAGES]) {   /* Multi Mode's window has the two plain ones */
     int n = 0;
     if (k->open == 2) { page[n++] = GKB_ABC; page[n++] = GKB_SYM; return n; }
-    while (n < GKB_PAGES) { page[n] = n; n++; }
+    while (n < k->npages) { page[n] = n; n++; }
     return n;
 }
 static box kb_tab_box(const kb_lay *L, int i, int n) {
@@ -2369,6 +2400,13 @@ static float kb_cap(float x, float cy, float v, const char *s) {
     return w;
 }
 
+/* a colour of the game's text, as a round with a rim so that black shows too */
+static void kb_ink_dot(float cx, float cy, float r, const gkb_ink *k) {
+    const col c = { (float)k->r / 255, (float)k->g / 255, (float)k->b / 255, 1 };
+    rect((box){ cx - r, cy - r, 2 * r, 2 * r }, r, c);
+    ring((box){ cx - r, cy - r, 2 * r, 2 * r }, r, r * 0.14f, GREY);
+}
+
 /* a key's word with the button that presses it in front */
 static void kb_cap_label(float cx, float cy, float v, const char *cap, const char *s, col c) {
     const float cw = text_w(cap, 18 * v, 0) + 22 * v, w = cw + 10 * v + text_w(s, 26 * v, 0);
@@ -2405,13 +2443,17 @@ static void kb_text_bar(const gkb_view *k, const kb_lay *L) {
     const float room = b.x + b.w - 160 * v - x0;
     float at[129];
     at[0] = 0;
-    for (int i = 0; i < k->len; i++) at[i + 1] = at[i] + (is_emoji(k->text[i]) ? E + 2 * v : text_w(utf8_of(k->text[i], c8), S, 0));
+    for (int i = 0; i < k->len; i++) at[i + 1] = at[i] + (gkb_ink_of(k->text[i]) ? 22 * v : is_emoji(k->text[i]) ? E + 2 * v : text_w(utf8_of(k->text[i], c8), S, 0));
     const float off = at[k->cursor] > room ? at[k->cursor] - room : 0;   /* a long line slides so the cursor stays in sight */
+    col ink = WHITE;
     for (int i = 0; i < k->len; i++) {
         const float x = x0 + at[i] - off;
+        const gkb_ink *const ic = gkb_ink_of(k->text[i]);
+        if (ic) ink = (col){ (float)ic->r / 255, (float)ic->g / 255, (float)ic->b / 255, 1 };   /* also when it has slid out of sight */
         if (at[i] - off < -0.5f || at[i + 1] - off > room + 60 * v) continue;
-        if (is_emoji(k->text[i])) emoji(x + E / 2 + v, cy, E, k->text[i]);
-        else ctext(x, cy, S, utf8_of(k->text[i], c8), WHITE, 0);
+        if (ic) kb_ink_dot(x + 11 * v, cy + 20 * v, 6 * v, ic);   /* small and low: it can be seen and deleted, it is no letter */
+        else if (is_emoji(k->text[i])) emoji(x + E / 2 + v, cy, E, k->text[i]);
+        else ctext(x, cy, S, utf8_of(k->text[i], c8), ink, 0);
     }
     if (now_ns() / 500000000ull % 3 != 2) rect((box){ x0 + at[k->cursor] - off, cy - 22 * v, 3 * v, 44 * v }, 0, RED);
 }
@@ -2427,7 +2469,7 @@ static void draw_keyboard(void) {
     rect((box){ -4, top, (float)g_cw + 8, (float)g_ch - top + 8 }, 0, alpha(TH->sheet, 1));
     rect((box){ 0, top, (float)g_cw, 3 * v }, 0, RED);
 
-    static const char *const TAB_N[GKB_PAGES] = { "ABC", "\uFF21\uFF22\uFF23 wide", "? # 1", "\u221E \u2606", "\u304B\u306A", "\u30AB\u30CA", "Emoji" };
+    static const char *const TAB_N[GKB_PAGES] = { "ABC", "\uFF21\uFF22\uFF23 wide", "? # 1", "\u221E \u2606", "\u304B\u306A", "\u30AB\u30CA", "Emoji", "Color" };
     int page[GKB_PAGES];
     const int nt = kb_tabs(&k, page);
     kb_cap(L.m, L.y0 + 604 * v, v, "{L1}");
@@ -2466,6 +2508,20 @@ static void draw_keyboard(void) {
             kb_symbol(cx + w / 2 - 17 * v, cy, 17 * v, BTN_SQUARE);
             icon(IC_BACKSPACE, ix, cy, 20 * v, 3 * v, WHITE);
             cross_line(ix + 5 * v, cy, 5.5f * v, 3 * v, WHITE);
+            break;
+        }
+        case GKF_COLOR: {
+            const float w = text_w("Color", 26 * v, 0) + 46 * v;
+            kb_symbol(cx - w / 2 + 17 * v, cy, 17 * v, BTN_TRIANGLE);
+            ctext(cx - w / 2 + 46 * v, cy, 26 * v, "Color", k.page == GKB_COLOR ? RED : WHITE, 0);
+            break;
+        }
+        case GKF_INK: {
+            const gkb_ink *const ic = gkb_ink_of(q->cp);
+            if (!ic) break;
+            const float w = 50 * v + text_w(ic->name, 32 * v, 0);
+            kb_ink_dot(cx - w / 2 + 18 * v, cy, 18 * v, ic);
+            ctext(cx - w / 2 + 50 * v, cy, 32 * v, ic->name, WHITE, 0);
             break;
         }
         case GKF_BUBBLE: {
@@ -2568,7 +2624,7 @@ static void draw_toast(float u) {
 static void ui_flush(int cw, int ch) {
     if (!g_nv) return;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, cw, ch);
+    glViewport(0, 0, WIN_PX(cw), WIN_PX(ch));
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glColorMask(1, 1, 1, 1);

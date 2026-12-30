@@ -28,9 +28,13 @@
 #define EFFECTS "b787754faa6817fc3b980e751e0907f2"   /* PSU's name for its effects file */
 enum { MAX_FILES = 128, MAX_DEPTH = 3, MAX_DIRS = 600 };
 
-static volatile int g_at = -1, g_stop, g_busy;
+static volatile int g_at = -1, g_stop, g_busy, g_zip = -1;
 
-int psu_import_progress(void) { return g_at; }
+int psu_import_progress(void) {
+    const int at = g_at, zip = g_zip;
+    return zip < 0 ? at : at < 0 ? zip * 70 / 100 : 70 + at * 30 / 100;
+}
+void psu_import_unpacking(int percent) { g_zip = percent > 100 ? 100 : percent; }
 void psu_import_stop(void) { g_stop = 1; }
 
 static int take(void) {
@@ -77,6 +81,8 @@ static int is_ours(const char *name) {
     for (int i = 0; psu_music_file(i); i++) if (!strncmp(name, psu_music_file(i), 32)) return 1;
     return 0;
 }
+
+int psu_import_wants(const char *name) { return is_ours(name); }
 
 static void add_dir(queue *q, const char *in, const char *name, int depth) {
     if (name[0] == '.' || depth > MAX_DEPTH || q->n >= MAX_DIRS) return;
@@ -147,6 +153,11 @@ static int good(const char *path) {
 /* 1 copied, 0 this file is no good, -1 it cannot be written */
 static int copy(const char *from, const char *to, int64_t size, int64_t *done, int64_t all, int upto, uint8_t *buf, size_t bufn) {
     char part[PATH + 8];
+    if (g_zip >= 0) {   /* from our own unpacked copy */
+        if (!good(from)) return 0;
+        remove(to);
+        if (!rename(from, to)) { *done += size; g_at = all > 0 ? (int)(*done * upto / all) : 0; return 1; }
+    }
     snprintf(part, sizeof part, "%s.part", to);
     FILE *in = fopen(from, "rb");
     if (!in) return 0;
@@ -284,7 +295,7 @@ static int run(const char *src, const char *data, char *msg, int size) {
     }
     snprintf(a, sizeof a, "%s" SEP "%s", from, EFFECTS);
     const int had = effects_ready(fx), make = !had && size_of(a) > 0;
-    const int64_t need = all + (make ? (int64_t)lay_out(at) : 0) + (int64_t)16 * 1024 * 1024, free_ = room(data);
+    const int64_t need = (g_zip >= 0 ? 0 : all) + (make ? (int64_t)lay_out(at) : 0) + (int64_t)16 * 1024 * 1024, free_ = room(data);
     if ((all || make) && free_ >= 0 && free_ < need) {
         snprintf(msg, (size_t)size, "Not enough free space for PSU's music and sounds.\nIt needs %d MB more.", (int)((need - free_ + 1048575) >> 20));
         return 0;

@@ -1295,7 +1295,7 @@ static int display_load(void) {
             g_ui_scale_saved = u < UI_SCALE_MIN ? UI_SCALE_MIN : u > UI_SCALE_MAX ? UI_SCALE_MAX : (u + UI_SCALE_STEP / 2) / UI_SCALE_STEP * UI_SCALE_STEP;
         }
         else if (!strncmp(line, "render_scale=", 13))
-            g_rscale_saved = !strncmp(line + 13, "1080", 4) ? RS_1080P : !strncmp(line + 13, "720", 3) ? RS_720P : RS_NATIVE;
+            g_rscale_saved = menu_render_scale_parse(line + 13);
         else if (!strncmp(line, "frame_rate=", 11)) {
             const char *v = line + 11;
             g_fps_saved = !strncmp(v, "120exp", 6) ? 120 : !strncmp(v, "60exp", 5) ? 60
@@ -1377,7 +1377,8 @@ static void display_save(int res) {
     fprintf(f, "; renderer: d3d11 or opengl (used from the next start)\n");
     fprintf(f, "renderer=%s\n", menu_ren_key(g_ren_saved));
     fprintf(f, "; render scale (OpenGL): native, 720p or 1080p -- the game drawn at that height, not the window (used from the next start)\n");
-    fprintf(f, "render_scale=%s\n", g_rscale_saved == RS_1080P ? "1080p" : g_rscale_saved == RS_720P ? "720p" : "native");
+    if (g_rscale_saved == RS_NATIVE) fprintf(f, "render_scale=native\n");
+    else fprintf(f, "render_scale=%dp\n", menu_render_scale_rows(g_rscale_saved));
     fprintf(f, "; UI scale (OpenGL), percent 50..150: the game's 2D elements drawn smaller or larger, each kept at its nearest screen edge\n");
     fprintf(f, "ui_scale=%d\n", g_ui_scale_saved);
     if (g_fps_saved) {

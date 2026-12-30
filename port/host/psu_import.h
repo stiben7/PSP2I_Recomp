@@ -11,5 +11,9 @@ enum { PSU_MUSIC = 1, PSU_EFFECTS = 2 };
    bits), 0 for nothing; msg says what happened, for the player, in either case. Takes a while: use a thread. */
 int  psu_import(const char *src, const char *data, char *msg, int size);
 int  psu_import_progress(void);   /* -1 while none is running, else 0..100 */
+/* On Android the files can come out of a zip first (PsuZip.java). percent: how far that is, -1 when all is over. While
+   it is not -1, psu_import's src is that throwaway copy, and the music is moved out of it. */
+void psu_import_unpacking(int percent);
+int  psu_import_wants(const char *name);   /* is a file with this name one the import uses? */
 void psu_import_stop(void);       /* the running one ends soon; whole files stay, a half one is removed */
 #endif

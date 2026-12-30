@@ -430,6 +430,10 @@ static void bl_note(const psp_gpu_state *st) {
     tl_flush();
     rt_entry *t = rt_find(vram_off(st->fb_addr), 512, 3), *m = rt_find(mask, 512, 3);
     if (!t || !t->dirty || t == m || t->w < 480 || t->h < 272 || (m && (m->sw != t->sw || m->sh < rs_px(272)))) return;
+    if (m && m->sh != t->sh) {   /* the two are read with the same coordinates */
+        if (!g_rt_tall) { g_rt_tall = 1; fprintf(stderr, "gl: glow: its two pictures differ in height; all targets 512 lines tall again\n"); }
+        m = NULL;
+    }
     sh_late(st);   /* shadows still waiting belong under the glow */
     if (g_bl_probe == frame_no() && g_bl_pn > g_bl_k) { g_bl_k = g_bl_pn; fprintf(stderr, "gl: glow: %d flat draws come before the game's glow here\n", g_bl_k); }
     if (g_bl_good < 3) g_bl_good++;

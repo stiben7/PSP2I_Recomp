@@ -3,12 +3,14 @@ package com.psp2i.recomp;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.net.Uri;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -33,6 +35,8 @@ final class SetupScreen {
 
     private static final int RED = 0xFFD61C29, WHITE = 0xFFF2F2F5, DIM = 0xFFA3A6AD, DARK = 0xFF6B6E75,
                              PANEL = 0xFF1C1C20, ROW = 0xFF2B2B30, BORDER = 0xFF38383D;
+
+    private static final String ROZALIN = "https://psp2i.wiki/w/PSP2i_Texture_Restoration";
 
     private static Dialog sDialog;
     private static float u;
@@ -225,7 +229,7 @@ final class SetupScreen {
             { "Data folder", "Where your saves, settings, logs and HD textures live." },
             { "Your game dump", "Pick your Phantasy Star Portable 2 Infinity disc image (.iso) with a decrypted EBOOT." },
             { "PSP fonts", "Your GameData/flash folder. Skip it to use the HD font." },
-            { "HD textures", "The texture pack .zip from the project's Releases page. Skip it to play with the original textures; you can add it later in Settings > Saves." } };
+            { "HD textures", "You download these yourself. Start with Rozalin's pack (.7z): unpack it to your internal storage and the app finds it. Have the bigger, sharper HD pack? Choose its .zip here." } };
         for (int i = 0; i < STEPS; i++) {
             final Card c = new Card();
             c.root = new LinearLayout(a);
@@ -260,6 +264,17 @@ final class SetupScreen {
             p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             p.topMargin = px(12);
             txt.addView(c.desc, p);
+            if (i + 1 == STEP_TEX) {   // where to get a pack; opens the browser
+                final TextView link = text(a, "Get Rozalin's pack: psp2i.wiki", 16, 0xFFFF5A64);
+                link.setPaintFlags(link.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+                link.setPadding(0, px(8), px(40), px(8));
+                link.setOnClickListener(v -> {
+                    try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ROZALIN))); }
+                    catch (Exception e) { link.setText(ROZALIN); }   // no browser: show the address
+                });
+                noFocus(link);
+                txt.addView(link, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
             c.path = new TextView(a);
             c.path.setTextColor(DARK);
             c.path.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14 * u);

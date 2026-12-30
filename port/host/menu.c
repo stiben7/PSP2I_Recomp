@@ -49,8 +49,14 @@ static const struct { const char *name; int w, h; } RES[RES_MODES] = {
     { "2560X1440", 2560, 1440 }, { "3840X2160", 3840, 2160 }, { "FULLSCREEN", 0, 0 },
 };
 
-int menu_render_scale_rows(int rs) { return rs == RS_1440P ? 1440 : rs == RS_1080P ? 1080 : rs == RS_720P ? 720 : 272; }
-const char *menu_render_scale_name(int rs) { return rs == RS_1440P ? "1440P" : rs == RS_1080P ? "1080P" : rs == RS_720P ? "720P" : "NATIVE"; }
+static const struct { int rows; const char *name; } RS[RS_CHOICES] = { { 272, "NATIVE" }, { 408, "408P" }, { 544, "544P" }, { 612, "612P" }, { 720, "720P" }, { 1080, "1080P" }, { 1440, "1440P" } };
+int menu_render_scale_rows(int rs) { return RS[rs >= 0 && rs < RS_CHOICES ? rs : 0].rows; }
+const char *menu_render_scale_name(int rs) { return RS[rs >= 0 && rs < RS_CHOICES ? rs : 0].name; }
+int menu_render_scale_parse(const char *s) {
+    const int rows = atoi(s);
+    for (int i = 1; i < RS_CHOICES; i++) if (RS[i].rows == rows) return i;
+    return RS_NATIVE;
+}
 
 const char *menu_res_name(int mode) { return mode >= 0 && mode < RES_MODES ? RES[mode].name : "?"; }
 

@@ -24,6 +24,7 @@ int ui_gpu_vertex(void);   /* the saved vertex-processing choice; read before th
    *fx and returns the buttons the game should see. */
 uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx);
 int  ui_is_open(void);
+float ui_aspect(float window);   /* width / height the picture should have in a window of that shape; 0 the game's own */
 int  ui_touch_controls_visible(int npads);
 int  ui_touch_full(void);   /* on-screen buttons: 1 = full layout */
 

@@ -146,13 +146,14 @@ static void sc_uniform4ui(GLint loc, GLuint a, GLuint b, GLuint c, GLuint d) {
     p_glUniform4ui(loc, a, b, c, d);
 }
 
+static uint64_t n_passes;
 static void sc_bind_framebuffer(GLenum target, GLuint f) {
     sc_valid();
     const int r = target != GL_DRAW_FRAMEBUFFER, d = target != GL_READ_FRAMEBUFFER;
     if ((!r || S.rfbo == f) && (!d || S.dfbo == f)) { n_gl_skipped++; return; }
     n_gl_calls++;
     if (r) S.rfbo = f;
-    if (d) S.dfbo = f;
+    if (d) { S.dfbo = f; n_passes++; }
     p_glBindFramebuffer(target, f);
 }
 static void sc_bind_vertex_array(GLuint v) { SC_SAME(S.vao == v); S.vao = v; p_glBindVertexArray(v); }
@@ -264,7 +265,15 @@ static uint32_t g_tex_recol;   /* 0x1RRGGBB: the last texture_view() texture is 
 /* the same two, by GL texture name: draws are queued and set up later, after other textures were looked up */
 #define FX_TEX_N 65536
 static uint32_t g_fx_recol[FX_TEX_N], g_fx_map[FX_TEX_N][4]; static uint16_t g_fx_boost[FX_TEX_N];
-static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_recol[t] = 0; g_fx_boost[t] = 0; memset(g_fx_map[t], 0, sizeof g_fx_map[t]); } }
+static uint8_t g_fx_solid[FX_TEX_N];   /* every pixel of the texture has alpha 255 */
+static int px_solid(const void *px, size_t n) {
+    const uint32_t *p = (const uint32_t *)px;
+    uint32_t a = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) a &= p[i];
+    return a >> 24 == 0xFF;
+}
+static void fx_solid(GLuint t, int solid) { if (t && t < FX_TEX_N) g_fx_solid[t] = (uint8_t)(solid != 0); }
+static void fx_forget(GLuint t) { if (t && t < FX_TEX_N) { g_fx_solid[t] = 0; g_fx_recol[t] = 0; g_fx_boost[t] = 0; memset(g_fx_map[t], 0, sizeof g_fx_map[t]); } }
 static uint32_t g_tex_dh;     /* the last texture_view() texture's data hash, 0 if none */
 static float g_tex_boost;   /* the last texture_view() texture's effect colour boost (hdui/boost.txt), 0 if none */
 static uint32_t g_vb_pos;
@@ -358,12 +367,23 @@ static uint32_t g_res_w, g_res_h;
 
 static int rs_px(uint32_t v) { return (int)((float)v * g_rs + 0.5f); }
 static int res_ready(uint32_t w, uint32_t h);
+/* How tall a target is made. The game draws 272 lines; a phone's chip that works in tiles (Mali above all) carries a
+   whole target to memory and back at every change of target, so lines nobody uses cost as much as the picture.
+   16 spare ones keep filtered reads at the last line off the first. set_now debug_tall=1: 512 for all, as before. */
+static volatile int g_rt_tall;
+static uint32_t rt_height(uint32_t rows) { return rows > 272 || g_rt_tall ? 512 : 288; }
+static volatile int g_keep_depth;     /* set_now debug_keepdepth=1: the old depth is read back in before the game clears it, as before */
+static uint64_t n_depth_dropped;
+void gl_ge_debug_tall(int on) { g_rt_tall = on; fprintf(stderr, "gl: targets %s\n", on ? "512 lines tall" : "as tall as the game uses them"); }
+void gl_ge_debug_keepdepth(int on) { g_keep_depth = on; fprintf(stderr, "gl: depth %s before a clear\n", on ? "read back" : "dropped"); }
 static uint32_t rt_rowbytes(const rt_entry *t);
 static void rs_down(const rt_entry *t, uint32_t y0, uint32_t y1);
 
 void gl_ge_set_render_rows(int rows) {
     g_rs = rows > 272 ? (float)rows / 272.0f : 1.0f;
 }
+static volatile int g_rows_want;      /* measuring (set_now debug_rows=N): another resolution without a restart */
+void gl_ge_debug_rows(int rows) { g_rows_want = rows; }
 
 static uint8_t *vram(void) { return psp_mem.vram; }
 static uint64_t frame_no(void) { return psp_display_flips(); }
@@ -545,8 +565,67 @@ GLSL_HEADER
 "  o_c = c;\n"
 "}\n";
 
+/* The same drawing without the options (character light, recolouring): for everything while those are off. LEAN_CUT
+   is the one that may throw pixels away (the game's alpha test). A shader that can do so keeps a phone's chip from
+   skipping hidden pixels before it colours them, so solid things get the one that cannot. */
+#define LFS_BODY(CUT) \
+"uniform vec4 env; uniform uvec4 tf; uniform uvec4 at; uniform uvec4 misc; uniform vec4 fogc;\n" \
+"uniform mediump sampler2D T;\n" \
+"in vec2 v_uv; in vec4 v_c; in float v_f; out mediump vec4 o_c;\n" \
+"void main() {\n" \
+"  mediump vec4 c = v_c;\n" \
+"  if (tf.x != 0u) {\n" \
+"    mediump vec4 t = texture(T, v_uv);\n" \
+"    mediump vec3 rgb; mediump float a = c.a;\n" \
+"    uint f = tf.y;\n" \
+"    if (f == 0u) { rgb = c.rgb * t.rgb; if (tf.z != 0u) a = c.a * t.a; }\n" \
+"    else if (f == 1u) { rgb = tf.z != 0u ? mix(c.rgb, t.rgb, t.a) : t.rgb; }\n" \
+"    else if (f == 2u) { rgb = mix(c.rgb, env.rgb, t.rgb); if (tf.z != 0u) a = c.a * t.a; }\n" \
+"    else if (f == 3u) { rgb = t.rgb; if (tf.z != 0u) a = t.a; }\n" \
+"    else { rgb = c.rgb + t.rgb; if (tf.z != 0u) a = c.a * t.a; }\n" \
+"    if (tf.w != 0u) rgb *= 2.0;\n" \
+"    c = vec4(clamp(rgb, 0.0, 1.0), a);\n" \
+"  }\n" \
+"  if (misc.y != 0u) c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n" CUT \
+"  o_c = c;\n" \
+"}\n"
+#define LFS_CUT \
+"  if (at.x != 0u) {\n" \
+"    uint ai = uint(round(c.a * 255.0)) & at.w; uint r = at.z & at.w; bool ok;\n" \
+"    uint fn = at.y;\n" \
+"    if (fn == 0u) ok = false; else if (fn == 1u) ok = true;\n" \
+"    else if (fn == 2u) ok = ai == r; else if (fn == 3u) ok = ai != r;\n" \
+"    else if (fn == 4u) ok = ai < r; else if (fn == 5u) ok = ai <= r;\n" \
+"    else if (fn == 6u) ok = ai > r; else ok = ai >= r;\n" \
+"    if (!ok) discard;\n" \
+"  }\n"
+#define LEAN_SRC_ GLSL_HEADER LFS_BODY("")
+#define LEAN_CUT_SRC_ GLSL_HEADER LFS_BODY(LFS_CUT)
+/* and the commonest cases of all, each with only what it needs: colour times picture or plain colour, with or without
+   the distance fog, with or without the alpha test (6 and 7 of the game's kinds) */
+#define MFS_BODY(DECL, COL, FOG, CUT) GLSL_HEADER \
+DECL "in mediump vec4 v_c; out mediump vec4 o_c;\n" \
+"void main() {\n" \
+"  mediump vec4 c = " COL ";\n" FOG CUT \
+"  o_c = c;\n" \
+"}\n"
+#define MFS_TEX "uniform mediump sampler2D T; in vec2 v_uv;\n"
+#define MFS_FOGD "uniform mediump vec4 fogc; in mediump float v_f;\n"
+#define MFS_CUTD "uniform mediump vec4 af;\n"
+#define MFS_MUL "clamp(v_c * texture(T, v_uv), 0.0, 1.0)"
+#define MFS_FOG "  c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n"
+/* af: the alpha a pixel needs, half a step under or over the game's 8-bit one: the same answer as comparing whole numbers */
+#define MFS_CUT "  if (c.a < af.x) discard;\n"
+#define LEAN_N 12   /* 0, 1 the full programs, 2, 3 LEAN_SRC, LEAN_CUT_SRC, from 4 these: +1 alpha test, +2 fog, +4 no picture */
+static const char *const LEAN_SRCS[LEAN_N] = { NULL, NULL, LEAN_SRC_, LEAN_CUT_SRC_,
+    MFS_BODY(MFS_TEX, MFS_MUL, "", ""), MFS_BODY(MFS_TEX MFS_CUTD, MFS_MUL, "", MFS_CUT),
+    MFS_BODY(MFS_TEX MFS_FOGD, MFS_MUL, MFS_FOG, ""), MFS_BODY(MFS_TEX MFS_FOGD MFS_CUTD, MFS_MUL, MFS_FOG, MFS_CUT),
+    MFS_BODY("", "v_c", "", ""), MFS_BODY(MFS_CUTD, "v_c", "", MFS_CUT),
+    MFS_BODY(MFS_FOGD, "v_c", MFS_FOG, ""), MFS_BODY(MFS_FOGD MFS_CUTD, "v_c", MFS_FOG, MFS_CUT) };
+
 static const char *TLVS_SRC =
 GLSL_HEADER
+"invariant gl_Position;\n"   /* several programs draw passes over one surface */
 "uniform vec4 U[82]; uniform ivec4 LI[4]; uniform vec4 vp;\n"
 "uniform usamplerBuffer VB;\n"
 "out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p; out vec3 v_rn;\n"
@@ -947,6 +1026,7 @@ static GLuint new_texture(uint32_t w, uint32_t h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    fx_solid(tex, 0);
     return tex;
 }
 
@@ -1029,7 +1109,7 @@ static rt_entry *rt_get(uint32_t off, uint32_t stride, int fmt, uint32_t rows) {
             rt_free(t);
         }
         t->off = off; t->stride = stride; t->fmt = fmt;
-        t->w = stride; t->h = 512;
+        t->w = stride; t->h = rt_height(rows);
         t->sw = (uint32_t)rs_px(t->w); t->sh = (uint32_t)rs_px(t->h);
         t->tex = new_texture(t->sw, t->sh);
         t->fbo = new_fbo(t->tex);
@@ -1043,9 +1123,20 @@ static rt_entry *rt_get(uint32_t off, uint32_t stride, int fmt, uint32_t rows) {
         rt_upload(t);
         t->check_frame = frame_no();
     }
-    if (rows > t->rows) {
+    const uint32_t tall = rt_height(rows > t->rows ? rows : t->rows);
+    if (rows > t->rows || tall != t->h) {
         if (t->dirty) { g_rb_reason = 2; rt_readback(t); }
-        t->rows = rows;
+        if (rows > t->rows) t->rows = rows;
+        if (tall != t->h) {
+            const GLuint tex = new_texture(t->sw, (uint32_t)rs_px(tall)), fbo = new_fbo(tex);
+            if (fbo) {
+                twin_free(t);
+                glDeleteFramebuffers(1, &t->fbo);
+                fx_forget(t->tex); glDeleteTextures(1, &t->tex);
+                t->tex = tex; t->fbo = fbo; t->depth_rb = 0;
+                t->h = tall; t->sh = (uint32_t)rs_px(tall);
+            } else glDeleteTextures(1, &tex);
+        }
         rt_upload(t);
     }
     t->last_use = t->wstamp = ++g_use;
@@ -1066,7 +1157,7 @@ static void rt_check(rt_entry *t) {
 static depth_entry *depth_get(uint32_t off, uint32_t w, uint32_t h) {
     depth_entry *d = NULL;
     for (int i = 0; i < MAX_DEPTH; i++)
-        if (g_depth[i].used && g_depth[i].off == off && g_depth[i].w == w && g_depth[i].h == h) d = &g_depth[i];
+        if (g_depth[i].used && g_depth[i].off == off && g_depth[i].w == w && g_depth[i].h >= h && (!d || g_depth[i].last_use > d->last_use)) d = &g_depth[i];
     if (!d) {
         for (int i = 0; i < MAX_DEPTH && !d; i++) if (!g_depth[i].used) d = &g_depth[i];
         if (!d) {
@@ -1272,6 +1363,7 @@ static GLuint pack_upload(int i, uint8_t *px, int w, int h) {
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    fx_solid(t, px_solid(px, (size_t)w * (size_t)h));
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     texpack_free(px);
@@ -1280,7 +1372,7 @@ static GLuint pack_upload(int i, uint8_t *px, int w, int h) {
 }
 /* A prepared image goes up in slices, over several frames when it is large: a 2048 x 2048 one in a single call,
    with its mipmaps, held a frame up for more than 10 ms. One at a time; a draw that needs it finishes it. */
-static struct { int on, room, ent, w, h, row; GLuint tex; uint8_t *px; uint64_t f; } g_pu;
+static struct { int on, room, ent, w, h, row, see; GLuint tex; uint8_t *px; uint64_t f; } g_pu;
 static int pu_run(uint64_t t0, uint64_t limit) {   /* limit 0: to the end. 1 = done */
     twin_flush();
     if (!g_pu.tex) {
@@ -1293,11 +1385,13 @@ static int pu_run(uint64_t t0, uint64_t limit) {   /* limit 0: to the end. 1 = d
     while (g_pu.row < g_pu.h) {
         const int n = g_pu.h - g_pu.row < rows ? g_pu.h - g_pu.row : rows;
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, g_pu.row, g_pu.w, n, GL_RGBA, GL_UNSIGNED_BYTE, g_pu.px + (size_t)g_pu.row * (size_t)g_pu.w * 4u);
+        if (!g_pu.see) g_pu.see = !px_solid(g_pu.px + (size_t)g_pu.row * (size_t)g_pu.w * 4u, (size_t)n * (size_t)g_pu.w);
         g_pu.row += n;
         if (limit && ring_now() - t0 > limit) return 0;   /* the mipmaps too wait for the next frame */
     }
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    fx_solid(g_pu.tex, !g_pu.see);
     texpack_free(g_pu.px);
     pack_keep(g_pu.ent, g_pu.tex, g_pu.w, g_pu.h);
     memset(&g_pu, 0, sizeof g_pu);
@@ -1440,6 +1534,7 @@ static GLuint idx_gl(int ent) {
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    fx_solid(t, px_solid(px, (size_t)w * (size_t)h));
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     free(px);
@@ -1547,6 +1642,7 @@ static GLuint repal_gl(int ent, uint32_t data, int swz) {
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    fx_solid(t, px_solid(px, (size_t)w * (size_t)h));
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     free(px);
@@ -1670,6 +1766,7 @@ static GLuint compose_gl(const psp_gpu_state *st, uint32_t data_hash, int base) 
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    fx_solid(t, px_solid(px, (size_t)w * (size_t)h));
     if (p_glGenerateMipmap) glGenerateMipmap(GL_TEXTURE_2D);
     else glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     free(px);
@@ -1821,6 +1918,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
     }
     glBindTexture(GL_TEXTURE_2D, e->tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)st->tex_w, (GLsizei)st->tex_h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    fx_solid(e->tex, px_solid(px, (size_t)st->tex_w * st->tex_h));
     {
         static int nlog;
         if (font_hd_on() && nlog < 60 && st->tex_w >= 256 && st->tex_h >= 128) {
@@ -1842,6 +1940,7 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
             if (!e->hd || e->hdw != w4 || e->hdh != h4) {
                 if (e->hd) { fx_forget(e->hd); glDeleteTextures(1, &e->hd); }
                 glGenTextures(1, &e->hd);
+                fx_solid(e->hd, 0);
                 glBindTexture(GL_TEXTURE_2D, e->hd);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w4, (GLsizei)h4, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
                 e->hdw = w4; e->hdh = h4;
@@ -2126,6 +2225,7 @@ static GLuint texture_view_real(const psp_gpu_state *st, rt_entry *target, float
     return e ? (e->rep ? e->rep : e->tex) : 0;
 }
 
+static int g_clear_all;   /* the draw being set up clears the depth of the whole picture */
 static uint64_t g_trace_flip = (uint64_t)-1;
 static int trace_on(void) {
     static int init;
@@ -2265,21 +2365,26 @@ static int rt_resolve_copy(rt_entry *r) {
     return newer;
 }
 
-typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc, fxm; } draw_prog;
+typedef struct { GLuint prog; GLint vp, env, tf, at, misc, fogc, fxm, af; } draw_prog;
 static draw_prog g_dp, g_tlp;
 static GLint  u_tl_u, u_tl_li, u_tl_cl, u_tl_rf;
 /* the two programs the vertex work can use: [0] plain, [1] with rounding. g_tlp and the u_tl_ locations are the one in use */
 static struct { draw_prog p; GLint u, li, cl, rf, group[4], rnd, rc; int rc_sent;
-                float sent_u[PSP_TL_NU * 4], cl_sent[4], rf_sent[4]; GLint sent_i[PSP_TL_NI * 4]; int sent; } g_tlv[2];   /* and what each was last sent */
+                float sent_u[PSP_TL_NU * 4], cl_sent[4], rf_sent[4]; GLint sent_i[PSP_TL_NI * 4]; int sent; } g_tlv[LEAN_N];   /* from 2: LEAN_SRCS */
+static draw_prog g_dpv[LEAN_N];            /* the same choice for what the CPU has worked out: menus, the HUD */   /* and what each was last sent */
 static float g_tl_cl_sent[4], g_tl_rf_sent[4];
 static volatile int g_round;          /* wanted: 0 off, 1 on */
-static int g_round_on;                /* the program in use */
+static int g_round_on, g_prog_on;     /* rounding in use; the program in use (g_tlv) */
 void gl_ge_set_rounding(int on) { g_round = on != 0; }
 /* test knobs (settings lines round_max, round_px): most pieces to an edge, PSP pixels to a piece */
 static volatile float g_round_max = 4.0f, g_round_px = 6.0f, g_round_alpha = 0.75f;
 static volatile int g_round_tune;
 void gl_ge_set_rounding_tune(float most, float px, float alpha) { if (most >= 1.0f) g_round_max = most; if (px >= 1.0f) g_round_px = px; if (alpha >= 0.0f) g_round_alpha = alpha; g_round_tune = 1; }
-static void tl_pick(const GLint *li);
+static void tl_pick(const GLint *li, const psp_gpu_state *st, GLuint tex);
+static const draw_prog *dp_pick(const psp_gpu_state *st, GLuint tex);
+static volatile int g_lean = 2;
+static uint64_t n_lean[LEAN_N], n_lean2d[LEAN_N], n_cut_free;
+void gl_ge_debug_lean(int on) { g_lean = on; fprintf(stderr, "gl: lean programs %d\n", on); }
 
 static const int TL_GROUPS[][2] = { { 0, 13 }, { 13, 24 }, { 37, 10 }, { 47, 35 } };
 static GLint u_tl_group[4];
@@ -2292,7 +2397,169 @@ static uint64_t n_tl_draws;
 static uint32_t g_tlvb_bytes = 64u << 20;
 #define TLIB_BYTES (32u << 20)
 
+/* The game keeps its glow pictures in the memory of the picture it will show next: every frame that memory changes
+   format twice, and each change copied the old bytes over although the draw then painted over them. g_cover says what
+   the draw being set up paints without looking at what is there: 2 all of its target, 1 a good part of it. */
+static volatile int g_cover_on = 1;
+static int g_cover;
+static uint64_t n_cover_skip, n_cover_clear;
+void gl_ge_debug_cover(int on) { g_cover_on = on; fprintf(stderr, "gl: painted-over copies %s\n", on ? "left out" : "made"); }
+static int cover_state(const psp_gpu_state *st) {
+    return g_cover_on && !g_ip && !st->clear && !st->blend && !(st->atest && st->afunc != 1) && !(st->ztest && st->zfunc != 1) &&
+           !st->mask_rgb && !st->mask_a && st->sx0 == 0 && st->sy0 == 0;
+}
+static int cover_of(const psp_gpu_state *st, const float (*p)[2], int n) {
+    double area = 0;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i + 2 < n; i += 3) {
+        const float *a = p[i], *b = p[i + 1], *c = p[i + 2];
+        for (int k = 0; k < 3; k++) {
+            const float *q = p[i + k];
+            if (!(q[0] > -1.0f && q[1] > -1.0f && q[0] < 1025.0f && q[1] < 1025.0f)) return 0;
+            if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0];
+            if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1];
+        }
+        /* halves of upright rectangles only */
+        if (!((a[0] == b[0] || b[0] == c[0] || a[0] == c[0]) && (a[1] == b[1] || b[1] == c[1] || a[1] == c[1]))) return 0;
+        const double t = ((double)b[0] - a[0]) * ((double)c[1] - a[1]) - ((double)c[0] - a[0]) * ((double)b[1] - a[1]);
+        area += (t < 0 ? -t : t) / 2;
+    }
+    const float w = (float)(st->sx1 + 1), h = (float)(st->sy1 + 1);
+    if (x0 > 0.01f || y0 > 0.01f || area < ((double)x1 - x0) * ((double)y1 - y0) - 0.5) return 0;
+    if (x1 >= w - 0.01f && y1 >= h - 0.01f) return 2;
+    return area >= 0.25 * w * h;
+}
+static int cover_cpu(const psp_gpu_state *st, const psp_gpu_vertex *v, int n) {
+    float p[192][2];
+    if (n < 6 || n > 192 || !cover_state(st)) return 0;
+    for (int i = 0; i < n; i++) { p[i][0] = v[i].x; p[i][1] = v[i].y; }
+    return cover_of(st, (const float (*)[2])p, n);
+}
+/* the corners of a small 3D draw on the screen, in PSP pixels; 0 if it is not a plain one. *flat: all at one depth */
+static int tl_corners(const psp_gpu_tl *tl, float (*p)[2], int *flat) {
+    const int n = tl->nidx, vt = tl->i[4 * PSP_TL_I_LAYOUT0 + 2], fp = (vt >> 7) & 3;
+    if (n < 6 || n > 192 || fp < 2 || (tl->i[4 * PSP_TL_I_LAYOUT2 + 1] & 2)) return 0;
+    const uint32_t stride = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0], at = (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT0 + 1] + (uint32_t)tl->i[4 * PSP_TL_I_LAYOUT2];
+    const float (*U)[4] = (const float (*)[4])tl->u;
+    float w0 = 0;
+    *flat = 1;
+#define CV_DOT(r, q) (U[r][0] * (q)[0] + U[r][1] * (q)[1] + U[r][2] * (q)[2] + U[r][3] * (q)[3])
+    for (int i = 0; i < n; i++) {
+        const uint32_t o = at + tl->idx[i] * stride;
+        float a[4] = { 0, 0, 0, 1 }, b[4];
+        if (o + (fp == 3 ? 12u : 6u) > tl->vbytes) return 0;
+        const uint8_t *s = (const uint8_t *)tl->vdata + o;
+        if (fp == 3) memcpy(a, s, 12);
+        else { int16_t h[3]; memcpy(h, s, 6); for (int k = 0; k < 3; k++) a[k] = (float)h[k] / 32768.0f; }
+        for (int k = 0; k < 3; k++) b[k] = CV_DOT(PSP_TL_U_WORLD + k, a);
+        b[3] = 1;
+        for (int k = 0; k < 3; k++) a[k] = CV_DOT(PSP_TL_U_VIEW + k, b);
+        a[3] = 1;
+        for (int k = 0; k < 4; k++) b[k] = CV_DOT(PSP_TL_U_PROJ + k, a);
+        if (!(b[3] > 0.0f)) return 0;
+        if (!i) w0 = b[3]; else if (fabsf(b[3] - w0) > 1e-3f * w0) *flat = 0;
+        /* a hundredth of a pixel: the rows and columns of one grid come out equal */
+        p[i][0] = floorf((b[0] / b[3] * U[PSP_TL_U_VSCALE][0] + U[PSP_TL_U_VCENTRE][0]) * 100.0f + 0.5f) / 100.0f;
+        p[i][1] = floorf((b[1] / b[3] * U[PSP_TL_U_VSCALE][1] + U[PSP_TL_U_VCENTRE][1]) * 100.0f + 0.5f) / 100.0f;
+    }
+#undef CV_DOT
+    return n;
+}
+static int cover_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
+    float p[192][2];
+    int flat, n;
+    if (tl->nidx > 192 || !cover_state(st) || !(n = tl_corners(tl, p, &flat))) return 0;
+    return cover_of(st, (const float (*)[2])p, n);
+}
+/* the draw reads from the memory it paints over */
+static int cover_reads(const psp_gpu_state *st, uint32_t t0, uint32_t t1) {
+    if (!st->tex || (st->tex_addr & 0x0F000000u) != 0x04000000u) return 0;
+    const uint32_t a = vram_off(st->tex_addr);
+    return overlaps(a, a + st->tex_bufw * st->tex_h * 4u, t0, t1);
+}
+
+/* Aspect ratio. The game draws 480 x 272. For another shape everything drawn is made smaller about the middle, in one
+   direction only, and the finished picture is stretched back by as much when it is shown: shapes stay right and a
+   taller or wider piece of the scene comes into the picture. What fills the whole screen by itself (fades, the glow,
+   the copy to the display) stays full; a flat picture that does (a title card, a movie) keeps its shape on black. */
+static volatile float g_asp_want = 1.0f;       /* > 1: x made smaller by this; < 1: y made smaller by this */
+static float g_ax = 1.0f, g_ay = 1.0f;
+static int g_asp_blank;
+static uint64_t n_asp, n_asp_full;
+void gl_ge_set_aspect(float ratio) { g_asp_want = ratio > 0.5f && ratio < 5.0f ? ratio / (480.0f / 272.0f) : 1.0f; }
+static int asp_on(const psp_gpu_state *st) {
+    const float a = g_asp_want;
+    g_asp_blank = 0;
+    g_ax = a > 1.003f ? 1.0f / a : 1.0f;
+    g_ay = a < 0.997f ? a : 1.0f;
+    return (g_ax != 1.0f || g_ay != 1.0f) && !st->clear && st->fb_stride == 512 && (st->fb_addr & 0x0F000000u) == 0x04000000u;
+}
+static int asp_px(int v, int mid, float k, int up) {
+    const float r = (float)mid + ((float)v - (float)mid) * k;
+    return (int)(up ? ceilf(r - 0.01f) : floorf(r + 0.01f));
+}
+static void asp_scissor(psp_gpu_state *st) {
+    if (st->sx0 > 0 || st->sx1 < 479) { st->sx0 = asp_px(st->sx0, 240, g_ax, 0); st->sx1 = asp_px(st->sx1 + 1, 240, g_ax, 1) - 1; }
+    if (st->sy0 > 0 || st->sy1 < 271) { st->sy0 = asp_px(st->sy0, 136, g_ay, 0); st->sy1 = asp_px(st->sy1 + 1, 136, g_ay, 1) - 1; }
+}
+/* the draw stays as it is: it fills the screen and is not a picture of its own */
+static int asp_full(const psp_gpu_state *st, float x0, float y0, float x1, float y1) {
+    if (x0 > 1.0f || y0 > 1.0f || x1 < 479.0f || y1 < 271.0f) return 0;
+    if (!st->blend && st->tex && (st->tex_addr & 0x0F000000u) != 0x04000000u && x0 > -40.0f && y0 > -40.0f && x1 < 560.0f && y1 < 320.0f) { g_asp_blank = cover_state(st); return 0; }
+    n_asp_full++;
+    return 1;
+}
+static const psp_gpu_tl *asp_tl(const psp_gpu_state **st, const psp_gpu_tl *tl) {
+    static psp_gpu_state s2;
+    static psp_gpu_tl t2;
+    static float u2[4 * PSP_TL_NU];
+    if (!asp_on(*st) || !tl->u || !tl->i) return tl;
+    float p[192][2];
+    int flat, n;
+    if (tl->nidx <= 192 && (n = tl_corners(tl, p, &flat)) && flat) {
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (int i = 0; i < n; i++) {
+            if (p[i][0] < x0) x0 = p[i][0]; if (p[i][0] > x1) x1 = p[i][0];
+            if (p[i][1] < y0) y0 = p[i][1]; if (p[i][1] > y1) y1 = p[i][1];
+        }
+        if (asp_full(*st, x0, y0, x1, y1)) return tl;
+    }
+    memcpy(u2, tl->u, sizeof u2);
+    float *vs = u2 + 4 * PSP_TL_U_VSCALE, *vc = u2 + 4 * PSP_TL_U_VCENTRE;
+    vs[0] *= g_ax; vs[1] *= g_ay;
+    vc[0] = 240.0f + (vc[0] - 240.0f) * g_ax; vc[1] = 136.0f + (vc[1] - 136.0f) * g_ay;
+    t2 = *tl; t2.u = u2;
+    s2 = **st; asp_scissor(&s2);
+    *st = &s2;
+    n_asp++;
+    return &t2;
+}
+static int asp_cpu(const psp_gpu_state *st, const psp_gpu_vertex *v, int n, psp_gpu_state *st2, const psp_gpu_vertex **out) {
+    static psp_gpu_vertex buf[VB_VERTS];
+    if (!asp_on(st)) return 0;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        if (v[i].x < x0) x0 = v[i].x; if (v[i].x > x1) x1 = v[i].x;
+        if (v[i].y < y0) y0 = v[i].y; if (v[i].y > y1) y1 = v[i].y;
+    }
+    if ((st->through || v[0].rhw == v[n - 1].rhw) && asp_full(st, x0, y0, x1, y1)) return 0;
+    for (int i = 0; i < n; i++) {
+        buf[i] = v[i];
+        buf[i].x = 240.0f + (v[i].x - 240.0f) * g_ax;
+        buf[i].y = 136.0f + (v[i].y - 136.0f) * g_ay;
+    }
+    *st2 = *st; asp_scissor(st2);
+    *out = buf;
+    n_asp++;
+    return 1;
+}
+
+float gl_win_k = 1.0f;
+int gl_ge_render_rows(void) { return (int)(272.0f * g_rs + 0.5f); }
+
 static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *texp, float uvs[2]) {
+    int cover = g_cover;
+    g_cover = 0;
     if (!g_ok || (st->fb_addr & 0x0F000000u) != 0x04000000u || !st->fb_stride) return NULL;
     const uint32_t off = vram_off(st->fb_addr);
     uint32_t rows = (uint32_t)st->sy1 + 1;
@@ -2303,6 +2570,7 @@ static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *
     {
         const uint32_t t0 = t->off, t1 = rt_end(t);
         int flushed = 0;
+        if (cover && cover_reads(st, t0, t1)) cover = 0;
         for (int i = 0; i < MAX_RT; i++) {
             rt_entry *o = &g_rt[i];
             if (!o->used || o == t || !o->dirty || !overlaps(t0, t1, o->off, rt_end(o))) continue;
@@ -2318,6 +2586,7 @@ static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *
             o->check_frame = (uint64_t)-1;
             uint32_t a, b;
             if (!o->dirty || !xfer_rows(o, t, &a, &b) || a >= b) continue;
+            if (cover == 2 || (cover && bpp_of(o->fmt) != bpp_of(t->fmt))) { rows_clear(o, a, b); n_cover_skip++; continue; }
             for (uint32_t y = a; y < b; ) {
                 if (!row_dirty(o, y)) { y++; continue; }
                 uint32_t z = y;
@@ -2326,6 +2595,16 @@ static rt_entry *draw_target(const psp_gpu_state *st, depth_entry **dp, GLuint *
                 y = z;
             }
             rows_clear(o, a, b);
+        }
+        const int blank = g_asp_blank;
+        g_asp_blank = 0;
+        if (blank || (cover == 2 && (!t->dirty || t->dy1 <= (uint32_t)st->sy1 + 1))) {   /* nothing of the old picture is wanted: spare tile-based chips loading it */
+            glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(1, 1, 1, 1);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            n_cover_clear++;
         }
     }
 
@@ -2379,6 +2658,12 @@ void gl_ge_debug_fog(int off) { g_dbg_nofog = off; g_dbg_fog_said = 0; g_dbg_fog
 static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLuint tex, const draw_prog *p,
                        const float uvs[2]) {
     bind_target(t, d);
+    if (g_clear_all && d && !g_pass && p_glInvalidateFramebuffer && !g_keep_depth) {
+        static const GLenum depth = GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth);
+        n_depth_dropped++;
+    }
+    g_clear_all = 0;
     glViewport(0, 0, (GLsizei)t->sw, (GLsizei)t->sh);
     glEnable(GL_SCISSOR_TEST);
     if (g_rs != 1.0f) {
@@ -2399,6 +2684,7 @@ static void draw_state(const psp_gpu_state *st, rt_entry *t, depth_entry *d, GLu
     glUniform4f(p->env, (float)(st->env & 0xFF) / 255.0f, (float)((st->env >> 8) & 0xFF) / 255.0f,
                 (float)((st->env >> 16) & 0xFF) / 255.0f, 0.0f);
     glUniform4ui(p->tf, (GLuint)(st->tex != 0), (GLuint)st->tfunc, (GLuint)st->trgba, (GLuint)st->tdbl);
+    if (p->af >= 0) glUniform4f(p->af, ((float)st->aref + (st->afunc == 6 ? 0.5f : -0.5f)) / 255.0f, 0, 0, 0);
     glUniform4ui(p->at, (GLuint)(st->atest && !st->clear), (GLuint)st->afunc, st->aref, st->amask);
     if (st->fog && !st->clear && !st->through && g_dbg_fog_said < 24 && st->fog_color != g_dbg_fog_col) { g_dbg_fog_col = st->fog_color; g_dbg_fog_said++; fprintf(stderr, "gl: fog: colour %06X (b g r)\n", st->fog_color); }
     glUniform4ui(p->misc, (GLuint)st->clear, (GLuint)(st->fog && !st->clear && !g_dbg_nofog), (GLuint)boost, (GLuint)recol);
@@ -2478,12 +2764,12 @@ static void twin_flush(void) {
         for (int i = 0; i < n; i++) {
             tq_entry *q = &g_tq[i];
             if (q->kind == 0) {
-                draw_state(&q->st, t, q->d, q->tex[k], &g_dp, q->uvs);
+                draw_state(&q->st, t, q->d, q->tex[k], dp_pick(&q->st, q->tex[k]), q->uvs);
                 glBindVertexArray(g_vao);
                 glDrawArrays(GL_TRIANGLES, q->first, q->count);
             } else {
                 for (int j = 0; j < PSP_TL_NU * 4; j++) u2[j] = q->up[j] + f * (q->u[j] - q->up[j]);
-                tl_pick(q->li);
+                tl_pick(q->li, &q->st, q->tex[k]);
                 draw_state(&q->st, t, q->d, q->tex[k], &g_tlp, q->uvs);
                 glBindVertexArray(g_tlvao);
                 tl_send_u(u2);
@@ -2713,9 +2999,42 @@ static int text_respace(const psp_gpu_state *st, const psp_gpu_vertex *v, int nv
     return 1;
 }
 
+/* the game's depth clear over the whole picture, in one draw of flat pieces that leave no gap */
+static int clears_all(const psp_gpu_state *st, const psp_gpu_vertex *v, int nverts) {
+    if (!st->clear || !(st->clear_which & 4) || !st->zb_stride || !st->through || st->sx0 > 0 || st->sy0 > 0 || st->sx1 < 479 || st->sy1 < 271 || nverts % 6) return 0;
+    double area = 0;
+    for (int i = 0; i < nverts; i += 3) {
+        const psp_gpu_vertex *a = &v[i], *b = &v[i + 1], *c = &v[i + 2];
+        for (int k = 0; k < 3; k++) if (v[i + k].x < 0 || v[i + k].y < 0 || v[i + k].x > 512 || v[i + k].y > 512) return 0;
+        double t = ((double)b->x - a->x) * ((double)c->y - a->y) - ((double)c->x - a->x) * ((double)b->y - a->y);
+        area += (t < 0 ? -t : t) / 2;
+    }
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1, y1 = -1;
+    for (int i = 0; i < nverts; i++) { if (v[i].x < x0) x0 = v[i].x; if (v[i].x > x1) x1 = v[i].x; if (v[i].y < y0) y0 = v[i].y; if (v[i].y > y1) y1 = v[i].y; }
+    return x0 <= 0 && y0 <= 0 && x1 >= 480 && y1 >= 272 && area >= ((double)x1 - x0) * ((double)y1 - y0) - 0.5;
+}
+
+static void rows_apply(void) {
+    const int rows = g_rows_want;
+    g_rows_want = 0;
+    for (int i = 0; i < MAX_RT; i++) if (g_rt[i].used && g_rt[i].dirty) { g_rb_reason = 5; rt_readback(&g_rt[i]); }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    for (int i = 0; i < MAX_RT; i++) if (g_rt[i].used) rt_free(&g_rt[i]);
+    for (int i = 0; i < MAX_DEPTH; i++) {
+        depth_entry *d = &g_depth[i];
+        if (d->rb) glDeleteRenderbuffers(1, &d->rb);
+        for (int k = 0; k < IP_K; k++) if (d->rb2[k]) glDeleteRenderbuffers(1, &d->rb2[k]);
+        memset(d, 0, sizeof *d);
+    }
+    gl_ge_set_render_rows(rows);
+    fprintf(stderr, "gl: measuring at %d rows\n", rows);
+}
+
 static int gl_draw_inner(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in, int nverts) {
     tl_flush();
     if (nverts <= 0 || (uint32_t)nverts > VB_VERTS) return 1;
+    if (g_rows_want && !g_ip && clears_all(st_in, v_in, nverts)) rows_apply();
+    g_clear_all = clears_all(st_in, v_in, nverts);
     if ((st_in->through || st_in->clear) && !g_ip) { sh_late(st_in); bl_late(st_in); }
     bl_note(st_in);
     if (st_in->clear && (st_in->clear_which & 4)) sh_frame();
@@ -2730,9 +3049,15 @@ static int gl_draw_inner(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in,
         const psp_gpu_vertex *rv;
         if (text_respace(st, v, nverts, &rv)) v = rv;
     }
+    {
+        static psp_gpu_state st_asp;
+        const psp_gpu_vertex *av;
+        if (asp_cpu(st, v, nverts, &st_asp, &av)) { st = &st_asp; v = av; }
+    }
     depth_entry *d;
     GLuint tex;
     float uvs[2];
+    g_cover = cover_cpu(st, v, nverts);
     rt_entry *t = draw_target(st, &d, &tex, uvs);
     if (!t) return 1;
 
@@ -2792,7 +3117,7 @@ static int gl_draw_inner(const psp_gpu_state *st_in, const psp_gpu_vertex *v_in,
 uploaded:
 #endif
 
-    draw_state(st, t, d, tex, &g_dp, uvs);
+    draw_state(st, t, d, tex, dp_pick(st, tex), uvs);
     glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLES, first, nverts);
     if (g_ip && twin_ready(t)) {
@@ -2836,7 +3161,22 @@ static uint64_t n_tl_gl_draws, n_tl_merged;
 static volatile int g_gpu_vertex = 1;
 void gl_ge_set_gpu_vertex(int on) { g_gpu_vertex = on != 0; }
 
+static int tl_solid(const psp_gpu_state *st, GLuint tex, const GLint *li, const float *u, const uint8_t *v, uint32_t stride, const uint32_t *idx, int nidx);
+/* debug_skip=N leaves one kind of 3D draw out, to see what it costs: 1 solid, 2 see-through that writes depth,
+   3 see-through that does not, 4 added light, 5 lit models, 6 cut-outs without blending; 9 all 3D */
+static volatile int g_skip;
+void gl_ge_debug_skip(int n) { g_skip = n; fprintf(stderr, "gl: skip %d\n", n); }
+static int tl_skip(const psp_gpu_state *st, const GLint *li, int solid) {
+    if (g_skip == 10) return st->fb_stride <= 256;
+    if (g_skip == 9) return 1;
+    if (li[4 * PSP_TL_I_LAYOUT2 + 1] & 1) return g_skip == 5;
+    if (solid) return g_skip == 1;
+    if (!st->blend) return g_skip == 6;
+    if (st->bdst != 3) return g_skip == 4;
+    return g_skip == (st->zwrite ? 2 : 3);
+}
 static void tl_flush(void) {
+    g_clear_all = 0;
     if (!B.on) return;
     B.on = 0;
     const uint32_t vb = (B.vend + 3u) & ~3u, ib = (uint32_t)B.nidx * 4u;
@@ -2874,8 +3214,16 @@ tl_uploaded:;
     if ((g_lift || g_lift_pct) && !B.st.through && !B.st.clear && B.st.zwrite && B.st.ztest && (!B.st.blend || (B.st.bsrc == 2 && B.st.bdst == 3 && B.st.beq == 0)) &&
         !(li[4 * PSP_TL_I_LAYOUT2 + 1] & 1) && ((li[4 * PSP_TL_I_LAYOUT0 + 2] >> 2) & 7) != 0 && ((li[4 * PSP_TL_I_LAYOUT0 + 2] >> 7) & 3) == 2)
         li[4 * PSP_TL_I_LAYOUT2 + 1] |= (g_lift_pct ? g_lift_pct : g_lift == 2 ? 90 : 50) << 8;
-    tl_pick(li);
-    draw_state(&B.st, B.t, B.d, B.tex, &g_tlp, B.uvs);
+    const psp_gpu_state *ds = &B.st;
+    static psp_gpu_state solid_st;
+    if (!g_ip && !B.line && !g_bll_replay && tl_solid(&B.st, B.tex, li, B.u, g_tlb_v + B.base, B.stride, g_tlb_i, B.nidx)) {
+        solid_st = B.st;
+        solid_st.blend = 0; solid_st.atest = 0;
+        ds = &solid_st;
+    }
+    if (g_skip && !B.st.clear && tl_skip(&B.st, li, ds == &solid_st)) return;
+    tl_pick(li, ds, B.tex);
+    draw_state(ds, B.t, B.d, B.tex, &g_tlp, B.uvs);
     tl_send_u(B.u);
     {
         float cl[4];
@@ -2972,16 +3320,66 @@ static void tl_issue(const GLint *li, uint32_t ifirst, int nidx, int cull) {
 /* Which of the two programs draws this: the rounding one only for what it can round, things with directions
    (the splitter costs time on every triangle it is given, the whole map included). Each program has its own
    uniform locations and remembers what it was last sent. */
-static void tl_pick(const GLint *li) {
-    const int want = g_round && g_tlv[1].p.prog && li[4 * 1 + 3] >= 0;   /* anything with directions: the passes over one surface must all move alike */
+/* nothing on this picture asks for more than the lean programs do */
+static int tl_lean(const psp_gpu_state *st, GLuint tex) {
+    if (!g_lean || st->clear) return 0;
+    if (tex && tex < FX_TEX_N && st->tex) {
+        const uint32_t *m = g_fx_map[tex];
+        if ((g_fx_recol[tex] && st->blend) || g_fx_boost[tex] || m[0] || m[2]) return 0;
+    }
+    const int fog = st->fog && !st->through && !g_dbg_nofog, mod = g_lean > 1 && (!st->tex || (st->tfunc == 0 && st->trgba && !st->tdbl));
+    int cut = st->atest && st->afunc != 1;
+    const int step = (st->afunc == 6 || st->afunc == 7) && (st->amask & 0xFF) == 0xFF;
+    /* "nothing at alpha 0" on something laid over the picture by its alpha: such a pixel adds nothing anyway, so the
+       test goes, if the draw writes neither depth nor the picture's own alpha */
+    if (cut && ((st->afunc == 6 && st->aref == 0) || (st->afunc == 7 && st->aref <= 1)) && step && st->blend && st->beq == 0 && st->bsrc == 2 && (st->bdst == 3 || st->bdst == 10) &&
+        !(st->bdst == 10 && (st->fixb & 0xFFFFFF) != 0xFFFFFF) && (st->fb_fmt == 0 || st->mask_a == 0xFF) && !(st->ztest && st->zwrite)) { cut = 0; n_cut_free++; }
+    return mod && (!cut || step) ? 4 + cut + (fog ? 2 : 0) + (st->tex ? 0 : 4) : 2 + cut;
+}
+/* Much of the game's scenery is drawn "see-through" with an empty-pixel test although nothing in it is: every texture
+   pixel and every corner has alpha 255. Drawn as a solid surface the picture is the same, and phone GPUs that leave
+   out hidden pixels before shading them can do so, which blending and the test prevent. */
+static volatile int g_solid = 1;
+static uint64_t n_solid, n_solid_tex, n_solid_vtx, n_solid_no;
+void gl_ge_debug_solid(int on) { g_solid = on; fprintf(stderr, "gl: solid scenery %d\n", on); }
+static int tl_solid(const psp_gpu_state *st, GLuint tex, const GLint *li, const float *u, const uint8_t *v, uint32_t stride, const uint32_t *idx, int nidx) {
+    if (!g_solid || st->clear || st->through || !tl_lean(st, tex)) return 0;
+    if (!st->blend && !(st->atest && st->afunc != 1)) return 0;
+    if (st->blend && !(st->beq == 0 && st->bsrc == 2 && st->bdst == 3)) return 0;
+    if (st->atest && st->afunc != 1 && !(st->afunc == 6 && (st->aref & st->amask & 0xFF) < (st->amask & 0xFF)) && st->afunc != 7) return 0;
+    if (st->tex && st->trgba && !(tex && tex < FX_TEX_N && g_fx_solid[tex])) { n_solid_tex++; return 0; }
+    const int co = li[4 * PSP_TL_I_LAYOUT1 + 2], fc = (li[4 * PSP_TL_I_LAYOUT0 + 2] >> 2) & 7, lit = li[4 * PSP_TL_I_LAYOUT2 + 1] & 1;
+    if (lit && u[4 * PSP_TL_U_GLOBAL + 3] < 1.0f) { n_solid_no++; return 0; }
+    if (co < 0 || (lit && !(li[4 * PSP_TL_I_LIGHT + 1] & 1))) {
+        if (u[4 * PSP_TL_U_AMBIENT + 3] < 1.0f) { n_solid_no++; return 0; }
+    } else if (fc != 4) {
+        const uint32_t at = (uint32_t)co + (fc == 7 ? 3u : 1u), m = fc == 7 ? 0xFFu : fc == 6 ? 0xF0u : 0x80u;
+        uint32_t a = 0xFF;
+        for (int i = 0; i < nidx; i++) a &= v[at + idx[i] * stride];
+        if ((a & m) != m) { n_solid_vtx++; return 0; }
+    }
+    n_solid++;
+    return 1;
+}
+static const draw_prog *dp_pick(const psp_gpu_state *st, GLuint tex) {
+    const int k = tl_lean(st, tex);
+    const draw_prog *p = k && g_dpv[k].prog ? &g_dpv[k] : &g_dp;
+    n_lean2d[p == &g_dp ? 0 : k]++;
+    return p;
+}
+static void tl_pick(const GLint *li, const psp_gpu_state *st, GLuint tex) {
+    const int rnd = g_round && g_tlv[1].p.prog && li[4 * 1 + 3] >= 0;   /* anything with directions: the passes over one surface must all move alike */
     static int said = -1;
     if ((g_round != 0) != said) { said = g_round != 0; fprintf(stderr, "gl: rounding %s\n", said ? (g_tlv[1].p.prog ? "on" : "wanted, but unavailable") : "off"); }
-    if (want == g_round_on) return;
-    const int old = g_round_on;
+    int want = rnd ? 1 : g_sh_char ? 0 : tl_lean(st, tex);
+    if (!g_tlv[want].p.prog) want = 0;
+    n_lean[want]++;
+    if (want == g_prog_on) return;
+    const int old = g_prog_on;
     memcpy(g_tlv[old].sent_u, g_tl_sent_u, sizeof g_tl_sent_u); memcpy(g_tlv[old].sent_i, g_tl_sent_i, sizeof g_tl_sent_i);
     memcpy(g_tlv[old].cl_sent, g_tl_cl_sent, sizeof g_tl_cl_sent); memcpy(g_tlv[old].rf_sent, g_tl_rf_sent, sizeof g_tl_rf_sent);
     g_tlv[old].sent = g_tl_sent;
-    g_round_on = want;
+    g_prog_on = want; g_round_on = rnd;
     g_tlp = g_tlv[want].p;
     u_tl_u = g_tlv[want].u; u_tl_li = g_tlv[want].li; u_tl_cl = g_tlv[want].cl; u_tl_rf = g_tlv[want].rf;
     memcpy(u_tl_group, g_tlv[want].group, sizeof u_tl_group);
@@ -3172,6 +3570,7 @@ static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     GLuint tex;
     float uvs[2];
     g_tex_self = 0; g_tex_hair = 0; g_tex_line = 0; g_tex_stars = 0;
+    g_cover = cover_tl(st, tl);
     rt_entry *t = draw_target(st, &d, &tex, uvs);
     if (!t) return 1;
     B.on = 1; B.hair = g_tex_hair; B.line = g_tex_line;
@@ -3502,10 +3901,10 @@ static void blit_draw(float sx, float sy, int x, int y, int vw, int vh, int cw, 
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glColorMask(1, 1, 1, 1);
-    glViewport(0, 0, cw, ch);
+    glViewport(0, 0, WIN_PX(cw), WIN_PX(ch));
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    glViewport(x, ch - y - vh, vw, vh);
+    glViewport(WIN_PX(x), WIN_PX(ch - y - vh), WIN_PX(vw), WIN_PX(vh));
     if (g_fxaa && !g_fprog) {
         g_fprog = gl_program("fxaa", BVS_SRC, FXAA_SRC);
         if (g_fprog) { u_fscale = glGetUniformLocation(g_fprog, "S"); u_fpix = glGetUniformLocation(g_fprog, "P"); u_fgrade = glGetUniformLocation(g_fprog, "G"); }
@@ -3642,7 +4041,7 @@ int gl_ge_show_scaled(uint32_t addr, uint32_t stride, int fmt, const uint32_t *l
 #else
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, layer);
 #endif
-    glViewport(x, ch - y - vh, vw, vh);
+    glViewport(WIN_PX(x), WIN_PX(ch - y - vh), WIN_PX(vw), WIN_PX(vh));
     glEnable(GL_BLEND);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
@@ -3708,7 +4107,7 @@ int gl_draw_overlay(const uint32_t *px, int w, int h, int x, int y, int vw, int 
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glColorMask(1, 1, 1, 1);
-    glViewport(x, ch - y - vh, vw, vh);
+    glViewport(WIN_PX(x), WIN_PX(ch - y - vh), WIN_PX(vw), WIN_PX(vh));
     (void)cw;
     glUseProgram(g_bprog);
     glUniform4f(u_bscale, 1.0f, 1.0f, 0.0f, 0.0f);
@@ -3881,6 +4280,7 @@ static int gl_draw_tl(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     static psp_gpu_tl tt;
     static float tu[4 * PSP_TL_NU];
     tl = turn_tl(st, tl, &tt, tu);
+    tl = asp_tl(&st, tl);
     const int r = gl_draw_tl_inner(st, tl);
     if (!r) {   /* the player's ears were just drawn: the eyepatch goes over them (eyepatch.c) */
         static psp_gpu_state est;
@@ -3901,6 +4301,7 @@ static void prog_uniforms(draw_prog *p) {
     p->misc = glGetUniformLocation(p->prog, "misc");
     p->fogc = glGetUniformLocation(p->prog, "fogc");
     p->fxm = glGetUniformLocation(p->prog, "fxm");
+    p->af = glGetUniformLocation(p->prog, "af");
     glUseProgram(p->prog);
     glUniform1i(glGetUniformLocation(p->prog, "T"), 0);
 }
@@ -3961,6 +4362,26 @@ static void tl_init(void) {
     glUniform1i(glGetUniformLocation(g_tlp.prog, "VB"), 2);
     g_tlv[0].p = g_tlp; g_tlv[0].u = u_tl_u; g_tlv[0].li = u_tl_li; g_tlv[0].cl = u_tl_cl; g_tlv[0].rf = u_tl_rf;
     memcpy(g_tlv[0].group, u_tl_group, sizeof u_tl_group);
+    for (int i = 2; i < LEAN_N; i++) {
+        char name[40];
+        const char *src = LEAN_SRCS[i];
+        snprintf(name, sizeof name, "ge vertex work, light %d", i);
+#ifdef PSP2I_GLES
+        char *vs = gles32(TLVS_SRC), *fs = gles32(src);
+        const GLuint p = vs && fs ? gl_program(name, vs, fs) : 0;
+        free(vs); free(fs);
+#else
+        const GLuint p = gl_program(name, TLVS_SRC, src);
+#endif
+        if (!p) continue;
+        g_tlv[i].p.prog = p;
+        glUseProgram(p);
+        prog_uniforms(&g_tlv[i].p);
+        g_tlv[i].u = glGetUniformLocation(p, "U");
+        for (int k = 0; k < 4; k++) { char un[16]; snprintf(un, sizeof un, "U[%d]", TL_GROUPS[k][0]); g_tlv[i].group[k] = glGetUniformLocation(p, un); }
+        g_tlv[i].li = glGetUniformLocation(p, "LI"); g_tlv[i].cl = -1; g_tlv[i].rf = -1;
+        glUniform1i(glGetUniformLocation(p, "VB"), 2);
+    }
 #ifdef PSP2I_GLES
     if (p_glPatchParameteri) {
         /* the same vertex shader, its outputs under other names: the last stage before the fragment shader owns v_... */
@@ -4028,6 +4449,12 @@ int gl_ge_init(void) {
     if (!g_prog) return -1;
     g_dp.prog = g_prog;
     prog_uniforms(&g_dp);
+    for (int i = 2; i < LEAN_N; i++) {
+        char name[24];
+        snprintf(name, sizeof name, "ge, light %d", i);
+        g_dpv[i].prog = gl_program(name, VS_SRC, LEAN_SRCS[i]);
+        if (g_dpv[i].prog) { glUseProgram(g_dpv[i].prog); prog_uniforms(&g_dpv[i]); }
+    }
     g_xprog = gl_program("transfer", XVS_SRC, XFS_SRC);
     if (g_xprog) {
         u_xdst = glGetUniformLocation(g_xprog, "dst");
@@ -4154,6 +4581,15 @@ void gl_ge_report(FILE *out) {
         fprintf(out, "  gl on the GE thread %llu game accesses to VRAM handed to it\n", (unsigned long long)n_cpu_access_calls);
     fprintf(out, "  gl state calls      %llu made, %llu skipped as unchanged\n", (unsigned long long)n_gl_calls, (unsigned long long)n_gl_skipped);
     fprintf(out, "  gl transfers        %llu GPU-side target-to-target transfers\n", (unsigned long long)n_xfer);
+    if (n_asp) fprintf(out, "  gl aspect ratio     %llu draws made narrower or lower, %llu that fill the screen left\n", (unsigned long long)n_asp, (unsigned long long)n_asp_full);
+    fprintf(out, "  gl painted over     %llu copies left out, %llu targets started blank\n", (unsigned long long)n_cover_skip, (unsigned long long)n_cover_clear);
+    fprintf(out, "  gl solid scenery    %llu batches drawn solid; not: %llu see-through texture, %llu see-through corners, %llu light\n", (unsigned long long)n_solid, (unsigned long long)n_solid_tex, (unsigned long long)n_solid_vtx, (unsigned long long)n_solid_no);
+    fprintf(out, "  gl light programs   3D");
+    for (int i = 0; i < LEAN_N; i++) fprintf(out, " %llu", (unsigned long long)n_lean[i]);
+    fprintf(out, "; 2D");
+    for (int i = 0; i < LEAN_N; i++) fprintf(out, " %llu", (unsigned long long)n_lean2d[i]);
+    fprintf(out, "; %llu tests left out\n", (unsigned long long)n_cut_free);
+    fprintf(out, "  gl passes           %llu changes of target; the old depth dropped before a clear %llu times\n", (unsigned long long)n_passes, (unsigned long long)n_depth_dropped);
     fprintf(out, "  gl present          %llu frames from asynchronous copies, %llu from VRAM, %llu vblanks kept the last picture\n",
             (unsigned long long)n_present_async, (unsigned long long)n_present_vram, (unsigned long long)n_present_kept);
     fprintf(out, "  gl present direct   %llu vblanks drawn straight from the render target\n",

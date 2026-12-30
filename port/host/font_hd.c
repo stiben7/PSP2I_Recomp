@@ -547,78 +547,126 @@ typedef struct {
 static sheet_cache g_cc[MAX_CACHE];
 static uint32_t g_cc_ser, g_cc_age;
 
-/* windows with their top-left in [x0, x1-w] x [y0, y1-h]; with dirty, only those touching a dirty tile */
+/* Windows with their top-left in [x0, x1-w] x [y0, y1-h]; with dirty, only those touching a dirty tile.
+   The hash of any window comes from running hashes, rows first and then columns, with no loop over the window: the
+   row part is shared by every size of one width. A glyph's box is tight, so its first and last rows hold ink: windows
+   with an empty one are passed over. What is found is placed in the order of size, column, row. */
+typedef struct { int k; int16_t x, y; int gi; } sheet_hit;
+static int hit_order(const void *a, const void *b) {
+    const sheet_hit *p = (const sheet_hit *)a, *q = (const sheet_hit *)b;
+    return p->k != q->k ? (p->k < q->k ? -1 : 1) : p->x != q->x ? (p->x < q->x ? -1 : 1) : p->y < q->y ? -1 : p->y > q->y;
+}
+static uint64_t *g_sw;
+static size_t g_sw_cap;
+static sheet_hit *g_sh;
+static int g_sh_n, g_sh_cap;
+
 static int search_rect(const uint8_t *L, int tw, int th, uint64_t *R, uint8_t *done, sheet_cache *c, const uint32_t *lut,
                        int x0, int y0, int x1, int y1, const uint8_t *dirty, int ntx, int sl) {
-    const int HW = tw * S;
+    const int HW = tw * S, W = x1 - x0, H = y1 - y0;
     int hits = 0;
-    for (int k = 0; k < g_nsize; k++) {
-        const int w = g_size[k].w, h = g_size[k].h;
-        if (w > x1 - x0 || h > y1 - y0) continue;
-        uint64_t pw = 1, ph = 1;
-        for (int i = 1; i < w; i++) pw *= B1;
-        for (int i = 1; i < h; i++) ph *= B2;
-        for (int y = y0; y < y1; y++) {
-            const uint8_t *l = L + (size_t)y * tw;
-            uint64_t r = 0;
-            for (int x = x0; x < x0 + w; x++) r = r * B1 + l[x];
-            R[(size_t)y * tw + x0] = r;
-            for (int x = x0 + 1; x + w <= x1; x++) { r = (r - l[x - 1] * pw) * B1 + l[x + w - 1]; R[(size_t)y * tw + x] = r; }
+    if (W <= 0 || H <= 0) return 0;
+    const size_t need = (size_t)(W + 1) * H + (size_t)W * (H + 1);
+    if (need > g_sw_cap) {
+        uint64_t *n = (uint64_t *)realloc(g_sw, need * sizeof *n);
+        if (!n) return 0;
+        g_sw = n; g_sw_cap = need;
+    }
+    uint64_t *P = g_sw, *V = g_sw + (size_t)(W + 1) * H;   /* running hashes: along each row, then down each column */
+    for (int y = 0; y < H; y++) {
+        const uint8_t *l = L + (size_t)(y0 + y) * tw + x0;
+        uint64_t *p = P + (size_t)y * (W + 1), r = 0;
+        p[0] = 0;
+        for (int x = 0; x < W; x++) p[x + 1] = r = r * B1 + l[x];
+    }
+    g_sh_n = 0;
+    uint8_t wdone[256] = { 0 };
+    for (int k0 = 0; k0 < g_nsize; k0++) {
+        const int w = g_size[k0].w;
+        if (w > W || w <= 0 || w > 255 || wdone[w]) continue;
+        wdone[w] = 1;
+        const int nx = W - w + 1;
+        uint64_t pw = 1;
+        for (int i = 0; i < w; i++) pw *= B1;
+        memset(V, 0, (size_t)nx * sizeof *V);
+        for (int y = 0; y < H; y++) {
+            const uint64_t *p = P + (size_t)y * (W + 1), *v = V + (size_t)y * nx;
+            uint64_t *rr = R + (size_t)y * nx, *v1 = V + (size_t)(y + 1) * nx;
+            for (int x = 0; x < nx; x++) { rr[x] = p[x + w] - p[x] * pw; v1[x] = v[x] * B2 + rr[x]; }
         }
-        for (int x = x0; x + w <= x1; x++) {
-            uint64_t cc = 0;
-            for (int y = y0; y < y0 + h; y++) cc = cc * B2 + R[(size_t)y * tw + x];
-            for (int y = y0;; y++) {
-                int touch = !dirty;
-                for (int ty = y / CT; !touch && ty <= (y + h - 1) / CT; ty++)
-                    for (int tx = x / CT; !touch && tx <= (x + w - 1) / CT; tx++) touch = dirty[ty * ntx + tx];
-                const int gi = touch && cc ? find_glyph(cc, w, h) : -1;
-                if (gi >= 0 && !done[(size_t)y * tw + x]) {
-                    const glyph *g = &g_gl[gi];
-                    int ok = 1;   /* exact pixels, and nothing touching the box */
-                    for (int r = 0; r < h && ok; r++) ok = !memcmp(L + (size_t)(y + r) * tw + x, g->lv + (size_t)r * w, (size_t)w);
-                    /* nothing may touch a small glyph (a dot or a stroke is found inside other letters); a big
-                       one matched pixel for pixel is that letter even when its neighbour in the sheet touches
-                       it (the salon's "&" sits against a "c/o" sign and stayed low-res) */
-                    const int lone = w * h < 64;
-                    /* a one-stroke letter (I, i, l) is so thin that the faint edge of its neighbour touches it:
-                       there only a strong touch rules it out (the arch of an h beside its stem), or those letters
-                       stayed blown-up low-res, thick with a soft right edge */
-                    const int side = w <= 3 ? 6 : 1;
-                    for (int r = y - 1; r <= y + h && ok && lone; r++) {
-                        if (r < 0 || r >= th) continue;
-                        if (x > 0 && L[(size_t)r * tw + x - 1] >= side) ok = 0;
-                        if (x + w < tw && L[(size_t)r * tw + x + w] >= side) ok = 0;
+        for (int k = k0; k < g_nsize; k++) {
+            const int h = g_size[k].h;
+            if (g_size[k].w != w || h > H || h <= 0) continue;
+            uint64_t ph = 1;
+            for (int i = 0; i < h; i++) ph *= B2;
+            for (int y = 0; y + h <= H; y++) {
+                const uint64_t *r0 = R + (size_t)y * nx, *r1 = R + (size_t)(y + h - 1) * nx;
+                const uint64_t *v = V + (size_t)y * nx, *v1 = V + (size_t)(y + h) * nx;
+                for (int x = 0; x < nx; x++) {
+                    if (!r0[x] || !r1[x]) continue;
+                    const uint64_t cc = v1[x] - v[x] * ph;
+                    const int gi = cc ? find_glyph(cc, w, h) : -1;
+                    if (gi < 0) continue;
+                    const int gx = x0 + x, gy = y0 + y;
+                    int touch = !dirty;
+                    for (int ty = gy / CT; !touch && ty <= (gy + h - 1) / CT; ty++)
+                        for (int tx = gx / CT; !touch && tx <= (gx + w - 1) / CT; tx++) touch = dirty[ty * ntx + tx];
+                    if (!touch) continue;
+                    if (g_sh_n == g_sh_cap) {
+                        const int cap = g_sh_cap ? g_sh_cap * 2 : 1024;
+                        sheet_hit *n = (sheet_hit *)realloc(g_sh, (size_t)cap * sizeof *n);
+                        if (!n) continue;
+                        g_sh = n; g_sh_cap = cap;
                     }
-                    for (int q = x; q < x + w && ok && lone; q++) {
-                        if (y > 0 && L[(size_t)(y - 1) * tw + q]) ok = 0;
-                        if (y + h < th && L[(size_t)(y + h) * tw + q]) ok = 0;
-                    }
-                    if (ok) {
-                        done[(size_t)y * tw + x] = 1;
-                        hits++;
-                        if (sl >= 0 && g_sheet[sl].n < MAX_PLACED)
-                            g_sheet[sl].p[g_sheet[sl].n++] = (placed){ (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, (int16_t)gi };
-                        for (int r = 0; r < h; r++) memset(c->cov + (size_t)(y + r) * tw + x, 1, (size_t)w);
-                        for (int r = 0; r < h * S; r++) {
-                            const uint8_t *cov = g->hi + (size_t)r * w * S;
-                            uint32_t *d = c->out + (size_t)(y * S + r) * HW + (size_t)x * S;
-                            for (int q = 0; q < w * S; q++) {
-                                const int v = cov[q] * 15, lv = v / 255, f = v % 255;
-                                const uint32_t A = lut[lv], Bc = lut[lv < 15 ? lv + 1 : 15];
-                                if (!f) { d[q] = A; continue; }
-                                uint32_t o = 0;
-                                for (int sh = 0; sh < 32; sh += 8) {
-                                    const int ca = (int)((A >> sh) & 0xFF), cb = (int)((Bc >> sh) & 0xFF);
-                                    o |= (uint32_t)((ca * (255 - f) + cb * f + 127) / 255) << sh;
-                                }
-                                d[q] = o;
-                            }
-                        }
-                    }
+                    g_sh[g_sh_n++] = (sheet_hit){ k, (int16_t)gx, (int16_t)gy, gi };
                 }
-                if (y + h >= y1) break;
-                cc = (cc - R[(size_t)y * tw + x] * ph) * B2 + R[(size_t)(y + h) * tw + x];
+            }
+        }
+    }
+    qsort(g_sh, (size_t)g_sh_n, sizeof *g_sh, hit_order);
+    for (int i = 0; i < g_sh_n; i++) {
+        const int x = g_sh[i].x, y = g_sh[i].y, gi = g_sh[i].gi, w = g_gl[gi].w, h = g_gl[gi].h;
+        if (done[(size_t)y * tw + x]) continue;
+        const glyph *g = &g_gl[gi];
+        int ok = 1;   /* exact pixels, and nothing touching the box */
+        for (int r = 0; r < h && ok; r++) ok = !memcmp(L + (size_t)(y + r) * tw + x, g->lv + (size_t)r * w, (size_t)w);
+        /* nothing may touch a small glyph (a dot or a stroke is found inside other letters); a big
+           one matched pixel for pixel is that letter even when its neighbour in the sheet touches
+           it (the salon's "&" sits against a "c/o" sign and stayed low-res) */
+        const int lone = w * h < 64;
+        /* a one-stroke letter (I, i, l) is so thin that the faint edge of its neighbour touches it:
+           there only a strong touch rules it out (the arch of an h beside its stem), or those letters
+           stayed blown-up low-res, thick with a soft right edge */
+        const int side = w <= 3 ? 6 : 1;
+        for (int r = y - 1; r <= y + h && ok && lone; r++) {
+            if (r < 0 || r >= th) continue;
+            if (x > 0 && L[(size_t)r * tw + x - 1] >= side) ok = 0;
+            if (x + w < tw && L[(size_t)r * tw + x + w] >= side) ok = 0;
+        }
+        for (int q = x; q < x + w && ok && lone; q++) {
+            if (y > 0 && L[(size_t)(y - 1) * tw + q]) ok = 0;
+            if (y + h < th && L[(size_t)(y + h) * tw + q]) ok = 0;
+        }
+        if (ok) {
+            done[(size_t)y * tw + x] = 1;
+            hits++;
+            if (sl >= 0 && g_sheet[sl].n < MAX_PLACED)
+                g_sheet[sl].p[g_sheet[sl].n++] = (placed){ (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, (int16_t)gi };
+            for (int r = 0; r < h; r++) memset(c->cov + (size_t)(y + r) * tw + x, 1, (size_t)w);
+            for (int r = 0; r < h * S; r++) {
+                const uint8_t *cov = g->hi + (size_t)r * w * S;
+                uint32_t *d = c->out + (size_t)(y * S + r) * HW + (size_t)x * S;
+                for (int q = 0; q < w * S; q++) {
+                    const int v = cov[q] * 15, lv = v / 255, f = v % 255;
+                    const uint32_t A = lut[lv], Bc = lut[lv < 15 ? lv + 1 : 15];
+                    if (!f) { d[q] = A; continue; }
+                    uint32_t o = 0;
+                    for (int sh = 0; sh < 32; sh += 8) {
+                        const int ca = (int)((A >> sh) & 0xFF), cb = (int)((Bc >> sh) & 0xFF);
+                        o |= (uint32_t)((ca * (255 - f) + cb * f + 127) / 255) << sh;
+                    }
+                    d[q] = o;
+                }
             }
         }
     }
@@ -713,7 +761,13 @@ static uint32_t *sheet_update(uint32_t addr, int tw, int th, int psm, const uint
                     if (bx > rx1) rx1 = bx;
                     if (by > ry1) ry1 = by;
                 }
-            for (int ty = 0; ty < nty; ty++)
+            int nt = 0;
+            for (int i = 0; i < ntx * nty; i++) nt += dirty[i] != 0;
+            const int ux0 = rx0 - mw + 1 > 0 ? rx0 - mw + 1 : 0, uy0 = ry0 - mh + 1 > 0 ? ry0 - mh + 1 : 0;
+            const int ux1 = rx1 + mw - 1 < tw ? rx1 + mw - 1 : tw, uy1 = ry1 + mh - 1 < th ? ry1 + mh - 1 : th;
+            const int whole = (long)(ux1 - ux0) * (uy1 - uy0) <= (long)nt * (CT + 2 * mw) * (CT + 2 * mh);
+            if (whole) hits += search_rect(L, tw, th, R, done, c, lut, ux0, uy0, ux1, uy1, dirty, ntx, sl);
+            for (int ty = 0; ty < nty && !whole; ty++)
                 for (int tx = 0; tx < ntx; tx++) {
                     if (!dirty[ty * ntx + tx]) continue;
                     const int ax = tx * CT, ay = ty * CT;

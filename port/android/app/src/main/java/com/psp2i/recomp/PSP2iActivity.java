@@ -399,6 +399,7 @@ public class PSP2iActivity extends SDLActivity {
         if (saved != null && haveStorage(a) && new File(saved).isDirectory()) {
             installFont(a, saved);
             installDefaults(a, saved);
+            deleteTree(new File(saved, "psu_unpack"));   /* left behind when the app was closed in the middle of an import */
             sData = saved;
             return sData;
         }
@@ -637,7 +638,7 @@ public class PSP2iActivity extends SDLActivity {
     }
 
     private static String packError(int n) {
-        return n == 0 ? "That zip has no texture pack in it (no textures.ini). Choose the pack's .zip."
+        return n == 0 ? "That zip has no texture pack in it (no textures.ini). Choose the pack's .zip. A .7z has to be unpacked first."
                       : "The zip could not be unpacked. Check the free space in your data folder and try again.";
     }
 
@@ -682,14 +683,61 @@ public class PSP2iActivity extends SDLActivity {
         }
     }
 
-    /* ---- Settings > Audio > Import PSU/Enhanced sounds: the player picks the folder of their own PSU (PC) once ---- */
+    /* ---- Settings > Audio > Import PSU/Enhanced sounds: the player picks their own PSU (PC) once, its folder or a zip of it ---- */
     private static native String psuImport(String folder, String data);   /* sdl_main.c; what to tell the player */
+    private static native boolean psuWants(String name);     /* is it one of the files the import uses? */
+    private static native void psuUnpacking(int percent);    /* a zip is being unpacked for it; -1: done */
+
+    /* the real path of a picked file, null when it isn't one on this device */
+    private static String filePath(ContentResolver cr, Uri uri) {
+        try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(uri, "r")) {
+            if (fd == null) return null;
+            final String p = android.system.Os.readlink("/proc/self/fd/" + fd.getFd());
+            return p != null && p.startsWith("/") && new File(p).canRead() && new File(p).isFile() ? p : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void importPsuZip(PSP2iActivity a, String data) {
+        final Uri picked = pick(false);
+        if (picked == null) return;
+        final String zip = filePath(a.getContentResolver(), picked);
+        if (zip == null) {
+            gameToast("That zip cannot be read directly.\nCopy it to this device or an SD card first.");
+            return;
+        }
+        final File stage = new File(data, "psu_unpack");   /* beside psu_music, so that the music is moved and not copied again */
+        deleteTree(stage);
+        try {
+            if (!stage.mkdirs()) { gameToast("The zip could not be unpacked.\nCheck the free space in your data folder."); return; }
+            psuUnpacking(0);
+            gameToast("Unpacking PSU's music and sounds. Keep the game open.\nSettings, Audio shows how far it is.");
+            if (PsuZip.unpack(new File(zip), stage, PSP2iActivity::psuWants, PSP2iActivity::psuUnpacking) == 0) {
+                gameToast("No PSU music or sounds found in that zip.\nChoose a zip of the Phantasy Star Universe (PC) folder.");
+                return;
+            }
+            final String says = psuImport(stage.getPath(), data);
+            if (says != null) gameToast(says);
+        } catch (SaveZip.Bad e) {
+            gameToast("The zip could not be used, nothing was imported\nWhy: " + e.getMessage());
+        } catch (Exception e) {
+            android.util.Log.w("psp2i", "psu zip", e);
+            gameToast("The zip could not be unpacked.\nCheck the free space in your data folder and try again.");
+        } finally {
+            psuUnpacking(-1);
+            deleteTree(stage);
+        }
+    }
 
     public static void importPsu() {
         final PSP2iActivity a = sSelf;
         final String data = dataFolder();
         if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
         try {
+            final int from = askSource(a, "Import PSU/Enhanced sounds", "From your own copy of Phantasy Star Universe (PC). Pick a zip of its folder, or the folder itself.\n\nA zip is unpacked for you, and what isn't needed afterwards is removed.");
+            if (from == 0) return;
+            if (from == 1) { importPsuZip(a, data); return; }
             final Uri tree = pick(true);
             if (tree == null) return;
             final String path = treePath(tree);
@@ -742,12 +790,12 @@ public class PSP2iActivity extends SDLActivity {
     }
 
     /* 1 a zip, 2 a folder, 0 neither */
-    private static int askSaveSource(final PSP2iActivity a) {
+    private static int askSource(final PSP2iActivity a, final String title, final String message) {
         final CountDownLatch latch = new CountDownLatch(1);
         final int[] pick = { 0 };
         a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
-            .setTitle("Import saves")
-            .setMessage("From PPSSPP or a PSP. Pick a zip with the save in it, or the SAVEDATA folder itself (PPSSPP keeps it in PSP/SAVEDATA).\n\nYour saves now are backed up first.")
+            .setTitle(title)
+            .setMessage(message)
             .setPositiveButton("Zip file", (d, w) -> pick[0] = 1)
             .setNeutralButton("Folder", (d, w) -> pick[0] = 2)
             .setNegativeButton("Cancel", null)
@@ -788,7 +836,7 @@ public class PSP2iActivity extends SDLActivity {
         if (to.length() != from.length()) throw new java.io.IOException(to.getPath());
     }
 
-    private static void deleteTree(File f) {   /* only ever the import's own folder in the app's cache */
+    private static void deleteTree(File f) {   /* only ever an import's own folder: in the app's cache, or psu_unpack */
         final File[] list = f.listFiles();
         if (list != null) for (File c : list) deleteTree(c);
         f.delete();
@@ -799,7 +847,7 @@ public class PSP2iActivity extends SDLActivity {
         final String data = dataFolder();
         if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
         try {
-            final int from = askSaveSource(a);
+            final int from = askSource(a, "Import saves", "From PPSSPP or a PSP. Pick a zip with the save in it, or the SAVEDATA folder itself (PPSSPP keeps it in PSP/SAVEDATA).\n\nYour saves now are backed up first.");
             if (from == 0) return;
             final Uri picked = pick(from == 2);
             if (picked == null) return;

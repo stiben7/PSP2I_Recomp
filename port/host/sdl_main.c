@@ -597,7 +597,7 @@ static void draw_controls(int cw, int ch) {
         glGenVertexArrays(1, &g_ovao);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, cw, ch);
+    glViewport(0, 0, WIN_PX(cw), WIN_PX(ch));
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glColorMask(1, 1, 1, 1);
@@ -742,15 +742,109 @@ static bool SDLCALL lifecycle_watch(void *user, SDL_Event *e) {
 }
 #endif
 
-static struct { uint32_t addr, stride, fmt; int cw, ch, vw, vh; } g_pq;
+/* Pictures handed to the drawing thread, each with its own copy: a slow one does not make the next one be left out.
+   (One place only made a scene that took more than a refresh show every second frame: 26 a second made, 13 seen.)
+   Elsewhere the overlays are drawn into shared pictures first, so there one at a time stays. */
+#ifdef SDL_PLATFORM_ANDROID
+#define PQ_MAX 2
+#else
+#define PQ_MAX 1
+#endif
+typedef struct { uint32_t addr, stride, fmt; int cw, ch, vw, vh; } pq_t;
+static pq_t g_pqs[4], g_pq;   /* g_pq: the one being drawn */
+static unsigned g_pq_n;
+static uint64_t n_pq_full;
+volatile int g_pq_max = PQ_MAX;
 static uint64_t n_present_same;
-static volatile int g_pq_busy;
+static int g_pq_busy;   /* pictures waiting or being drawn; both threads, atomic */
+
+volatile int g_screen_scale = 1;   /* set_now debug_screen=0: always the full size */
+#ifdef SDL_PLATFORM_ANDROID
+#include <android/native_window.h>
+#include <android/choreographer.h>
+#include <android/looper.h>
+#include <pthread.h>
+/* A low resolution on a large screen: the window gets a picture of about the size that is drawn, and the display
+   hardware enlarges it. Otherwise the GPU fills every pixel of the screen once more, which on a small chip costs as
+   much as a good part of the scene. The settings menu and the keyboards get the full size: they are fine text. */
+static void screen_scale(int cw, int ch, int vh) {
+    typedef void *(*fn_get)(void); typedef void *(*fn_srf)(int); typedef unsigned (*fn_q)(void *, void *, int, int *);
+    static fn_get dpy; static fn_srf srf; static fn_q query;
+    static int init, asked_w, asked_h, wait, said;
+    if (!init) {
+        init = 1;
+        dpy = (fn_get)SDL_EGL_GetProcAddress("eglGetCurrentDisplay");
+        srf = (fn_srf)SDL_EGL_GetProcAddress("eglGetCurrentSurface");
+        query = (fn_q)SDL_EGL_GetProcAddress("eglQuerySurface");
+    }
+    if (!dpy || !srf || !query || cw <= 0 || ch <= 0 || vh <= 0) return;
+    int w = 0, h = 0;
+    void *d = dpy(), *s = srf(0x3059 /* EGL_DRAW */);
+    if (!d || !s || !query(d, s, 0x3057, &w) || !query(d, s, 0x3056, &h) || w <= 0 || h <= 0) return;
+    /* only a picture of the window's own shape counts: a turning screen passes through others */
+    const float kx = (float)w / (float)cw, ky = (float)h / (float)ch;
+    gl_win_k = kx - ky < 0.01f && ky - kx < 0.01f ? kx : 1.0f;
+    int rows = gl_ge_render_rows();
+    if (rows < 720) rows = 720;
+    float k = (float)rows / (float)vh;
+    if (k > 0.87f || !g_screen_scale || ui_is_open() || gkb_open()) k = 1.0f;
+    const int ww = k == 1.0f ? cw : (int)((float)cw * k + 0.5f), wh = k == 1.0f ? ch : (int)((float)ch * k + 0.5f);
+    if (w == ww && h == wh) { wait = 0; return; }
+    if (wait > 0 && ww == asked_w && wh == asked_h) { wait--; return; }
+    ANativeWindow *nw = (ANativeWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+    if (!nw) return;
+    const int r = ANativeWindow_setBuffersGeometry(nw, k == 1.0f ? 0 : ww, k == 1.0f ? 0 : wh, 0);
+    asked_w = ww; asked_h = wh; wait = 60;
+    if (said++ < 12) fprintf(stderr, "screen: window %dx%d, its picture %dx%d -> %dx%d (%d)\n", cw, ch, w, h, ww, wh, r);
+}
+#endif
+
+#ifdef SDL_PLATFORM_ANDROID
+volatile int g_swap_want = 1;
+/* The screen's refresh as it really is: the times of its refreshes, told to the game's clock (psp_sched_set_refresh).
+   A screen's stated rate is not exact enough: one that says 58.00 was measured at 57.7. */
+volatile int g_refresh_on = 1;
+static int64_t g_rf[64];
+static unsigned g_rf_n;
+static void on_refresh(long at, void *d) {
+    AChoreographer *c = d;
+    AChoreographer_postFrameCallback(c, on_refresh, c);
+    if (g_rf_n && (at <= g_rf[(g_rf_n - 1) % 64] || at - g_rf[(g_rf_n - 1) % 64] > 400000000)) g_rf_n = 0;
+    g_rf[g_rf_n++ % 64] = at;
+    if (!g_refresh_on) { psp_sched_set_refresh(0, 0); return; }
+    if (g_rf_n < 64) return;
+    /* the shortest step is one refresh; missed callbacks are whole numbers of it */
+    int64_t lo = INT64_MAX, sum = 0, cnt = 0;
+    for (unsigned i = g_rf_n - 63; i < g_rf_n; i++) { const int64_t s = g_rf[i % 64] - g_rf[(i - 1) % 64]; if (s < lo) lo = s; }
+    if (lo < 3000000) return;
+    for (unsigned i = g_rf_n - 63; i < g_rf_n; i++) { const int64_t s = g_rf[i % 64] - g_rf[(i - 1) % 64]; sum += s; cnt += (s + lo / 2) / lo; }
+    const int64_t p = sum / cnt;
+    static int64_t said;
+    if (p > said + said / 50 || p < said - said / 50) { said = p; fprintf(stderr, "screen: refreshes %.2f times a second\n", 1e9 / (double)p); }
+    psp_sched_set_refresh((uint64_t)p, (uint64_t)at);
+}
+static void *refresh_thread(void *d) {
+    (void)d;
+    ALooper *l = ALooper_prepare(0);
+    AChoreographer *c = l ? AChoreographer_getInstance() : NULL;
+    if (!c) return NULL;
+    AChoreographer_postFrameCallback(c, on_refresh, c);
+    for (;;) if (ALooper_pollOnce(-1, NULL, NULL, NULL) == ALOOPER_POLL_ERROR) return NULL;
+}
+#else
+static volatile int g_swap_want;
+#endif
 
 static void present_gl(void) {
     const uint32_t addr = g_pq.addr, stride = g_pq.stride, fmt = g_pq.fmt;
     const int cw = g_pq.cw, ch = g_pq.ch, vw = g_pq.vw, vh = g_pq.vh, vx = (cw - vw) / 2, vy = (ch - vh) / 2;
+#ifdef SDL_PLATFORM_ANDROID
+    screen_scale(cw, ch, vh);
+#endif
 
-    if (addr && gl_ge_present_movie(addr, vx, vy, vw, vh, cw, ch)) {
+    int mw = cw, mh = cw * SCREEN_H / SCREEN_W;   /* movies keep their own shape */
+    if (mh > ch) { mh = ch; mw = ch * SCREEN_W / SCREEN_H; }
+    if (addr && gl_ge_present_movie(addr, (cw - mw) / 2, (ch - mh) / 2, mw, mh, cw, ch)) {
     } else if (!(addr && gl_ge_present_direct(addr, stride, (int)fmt, SCREEN_W, SCREEN_H, vx, vy, vw, vh, cw, ch))) {
         const int p = addr ? gl_ge_present(addr, stride, (int)fmt, g_frame, SCREEN_W, SCREEN_H) : 0;
         if (p == 1) g_have_frame = 1;
@@ -768,20 +862,25 @@ static void present_gl(void) {
     ui_draw_toast(cw, ch);
     test_shot(cw, ch);
 #endif
+    {   /* on the thread that owns the context: 1 shows every picture in turn, 0 lets a newer one replace it unseen */
+        static int have;
+        const int want = g_swap_want;
+        if (want != have) { have = want; if (!SDL_GL_SetSwapInterval(want)) fprintf(stderr, "gl: swap interval %d: %s\n", want, SDL_GetError()); else fprintf(stderr, "gl: swap interval %d\n", want); }
+    }
     SDL_GL_SwapWindow(g_win);
 }
 
 static void present_job(void *p) {
-    (void)p;
+    g_pq = *(const pq_t *)p;
     present_gl();
 #ifdef SDL_PLATFORM_ANDROID
     perf_hint_frame(PERF_ROLE_RENDER);
 #endif
-    g_pq_busy = 0;
+    __atomic_fetch_sub(&g_pq_busy, 1, __ATOMIC_RELEASE);
 }
 
 static void present(void) {
-    if (g_pq_busy) return;
+    if (__atomic_load_n(&g_pq_busy, __ATOMIC_ACQUIRE) >= g_pq_max) { n_pq_full++; return; }
     uint32_t addr, stride, fmt;
     psp_display_get(&addr, &stride, &fmt);
 #ifdef SDL_PLATFORM_ANDROID
@@ -802,14 +901,22 @@ static void present(void) {
     layout(cw, ch);
     int vw = cw, vh = cw * SCREEN_H / SCREEN_W;
     if (vh > ch) { vh = ch; vw = ch * SCREEN_W / SCREEN_H; }
+    {   /* Graphics > Aspect ratio */
+        const float a = ui_aspect((float)cw / (float)ch);
+        if (a > 0.0f) {
+            vw = cw; vh = (int)((float)cw / a + 0.5f);
+            if (vh > ch) { vh = ch; vw = (int)((float)ch * a + 0.5f); if (vw > cw) vw = cw; }
+        }
+    }
     g_vx = (cw - vw) / 2; g_vy = (ch - vh) / 2; g_vw = vw; g_vh = vh;
     fps_overlay_make();
     menu_make();
-    g_pq.addr = addr; g_pq.stride = stride; g_pq.fmt = fmt;
-    g_pq.cw = cw; g_pq.ch = ch; g_pq.vw = vw; g_pq.vh = vh;
-    if (!g_ge_mt) { present_gl(); return; }
-    g_pq_busy = 1;
-    psp_ge_call(present_job, NULL, 0);
+    const pq_t q = { addr, stride, fmt, cw, ch, vw, vh };
+    if (!g_ge_mt) { g_pq = q; present_gl(); return; }
+    pq_t *slot = &g_pqs[g_pq_n++ % 4];
+    *slot = q;
+    __atomic_fetch_add(&g_pq_busy, 1, __ATOMIC_ACQ_REL);
+    psp_ge_call(present_job, slot, 0);
 }
 
 static void menu_apply(int fx);
@@ -827,6 +934,7 @@ static void diag_note(uint64_t present_ns) {
             secs, secs > 0 ? (double)(flips - g_diag_flips0) / secs : 0.0,
             secs > 0 ? 100.0 * (double)g_diag_present_ns / 1e9 / secs : 0.0,
             (double)g_diag_present_ns / 1e6 / 600.0);
+    if (n_pq_full) fprintf(stderr, "  pictures left out   %llu, the ones before were not done\n", (unsigned long long)n_pq_full);
     if (n_present_same) fprintf(stderr, "  pictures left up    %llu vblanks with nothing new from the game\n", (unsigned long long)n_present_same);
     gl_ge_report(stderr);
     hitch_report(stderr);
@@ -1067,6 +1175,8 @@ static void on_vblank(void) {
         snprintf(cp, sizeof cp, "%s/test_buttons", g_base);   /* holds the button type, + 4: Circle and Cross swapped */
         FILE *bf = n % 15 == 0 ? fopen(cp, "r") : NULL;
         if (bf) { int t = 0; if (fscanf(bf, "%d", &t) != 1) t = 0; fclose(bf); remove(cp); btn_set_type(t & 3); g_swap_oc = g_menu.swap_oc = t >> 2 & 1; btn_set_swap(g_swap_oc); gl_ge_reload_pack(); }
+        snprintf(cp, sizeof cp, "%s/set_now", g_base);        /* settings lines, applied at once */
+        if (n % 15 == 0 && stat(cp, &cst) == 0) { extern void ui_set_now(const char *path); ui_set_now(cp); remove(cp); }
         snprintf(cp, sizeof cp, "%s/test_watch", g_base);     /* logs every texture drawn from now on */
         if (n % 15 == 0 && remove(cp) == 0) { extern volatile int texpack_watch; extern int texpack_watch_gen; texpack_watch_gen++; texpack_watch = 1 << 20; fprintf(stderr, "texwatch: start\n"); }
         snprintf(cp, sizeof cp, "%s/test_join", g_base);   /* holds 0 join, 1 host or 2 password: that window opens */
@@ -1141,6 +1251,10 @@ static int read_ini(int *fps) {
     char path[1100], line[1100];
     snprintf(path, sizeof path, "%s/psp2i.ini", g_base);
     FILE *f = fopen(path, "r");
+#ifdef SDL_PLATFORM_ANDROID
+    /* a new player starts with the sub palette on the direction keys; settings from before that choice existed keep the camera */
+    ui_ini_line(f ? "dpad_in_play=camera" : "dpad_in_play=palette");
+#endif
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
@@ -1148,12 +1262,13 @@ static int read_ini(int *fps) {
         if (ui_ini_line(line)) continue;
 #else
         if (!strncmp(line, "psu_music=", 10)) { psu_music_enable(!strncmp(line + 10, "on", 2)); continue; }
+        if (!strncmp(line, "aspect_ratio=", 13)) { ui_ini_line(line); continue; }
         if (!strncmp(line, "psu_effects=", 12)) { psu_sfx_enable(!strncmp(line + 12, "on", 2)); continue; }
 #endif
         if (multi_ini_line(line)) continue;
         if (!strncmp(line, "fps=", 4)) *fps = atoi(line + 4) >= 60 ? 60 : 30;
         else if (!strncmp(line, "render_scale=", 13))
-            g_rscale = !strncmp(line + 13, "1440", 4) ? RS_1440P : !strncmp(line + 13, "1080", 4) ? RS_1080P : !strncmp(line + 13, "720", 3) ? RS_720P : RS_NATIVE;
+            g_rscale = menu_render_scale_parse(line + 13);
         else if (!strncmp(line, "touch=", 6)) g_touch_on = strncmp(line + 6, "off", 3) != 0;
         else if (!strncmp(line, "fps_counter=", 12)) g_fps_on = strncmp(line + 12, "off", 3) != 0;
         else if (!strncmp(line, "ge_thread=", 10)) g_ge_thread_ini = strncmp(line + 10, "off", 3) != 0;
@@ -1300,6 +1415,17 @@ JNIEXPORT void JNICALL Java_com_psp2i_recomp_PSP2iActivity_gameToast(JNIEnv *env
     const char *t = (*env)->GetStringUTFChars(env, text, NULL);
     if (t) { ui_toast(t, 7000); (*env)->ReleaseStringUTFChars(env, text, t); }
 }
+JNIEXPORT jboolean JNICALL Java_com_psp2i_recomp_PSP2iActivity_psuWants(JNIEnv *env, jclass c, jstring name) {
+    (void)c;
+    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
+    const int yes = n && psu_import_wants(n);
+    if (n) (*env)->ReleaseStringUTFChars(env, name, n);
+    return yes ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL Java_com_psp2i_recomp_PSP2iActivity_psuUnpacking(JNIEnv *env, jclass c, jint percent) {
+    (void)env; (void)c;
+    psu_import_unpacking(percent);
+}
 JNIEXPORT jstring JNICALL Java_com_psp2i_recomp_PSP2iActivity_psuImport(JNIEnv *env, jclass c, jstring folder, jstring data) {
     char msg[240] = "";
     (void)c;
@@ -1403,7 +1529,8 @@ static void write_ini(void) {
     fprintf(out, "psu_music=%s\npsu_effects=%s\n", psu_music_enabled() ? "on" : "off", psu_sfx_enabled() ? "on" : "off");
 #endif
     multi_ini_write(out);
-    fprintf(out, "render_scale=%s\n", g_menu.render_scale == RS_1440P ? "1440p" : g_menu.render_scale == RS_1080P ? "1080p" : g_menu.render_scale == RS_720P ? "720p" : "native");
+    if (g_menu.render_scale == RS_NATIVE) fprintf(out, "render_scale=native\n");
+    else fprintf(out, "render_scale=%dp\n", menu_render_scale_rows(g_menu.render_scale));
     fclose(out);
     remove(path);
     if (rename(tmp, path) != 0) fprintf(stderr, "menu: cannot replace %s\n", path);
@@ -1772,6 +1899,9 @@ int main(int argc, char **argv) {
     audio_apply();
     camera_init(menu_rs_speed(&g_menu));
     psp_sched_set_vblank_hook(on_vblank);
+#ifdef SDL_PLATFORM_ANDROID
+    { pthread_t t; if (!pthread_create(&t, NULL, refresh_thread, NULL)) pthread_detach(t); }
+#endif
 
     static const char boot_path[] = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
     const uint32_t argp = psp_sysmem_alloc(0x100, 1);
