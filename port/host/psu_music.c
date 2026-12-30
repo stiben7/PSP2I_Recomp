@@ -55,6 +55,8 @@ static FILE *open_named(int file) {
     return NULL;
 }
 
+const char *psu_music_file(int i) { return i >= 0 && i < (int)(sizeof FILES / sizeof FILES[0]) ? FILES[i] : NULL; }
+
 int psu_music_set_dir(const char *dir) {
     int n = 0;
     snprintf(g_dir, sizeof g_dir, "%s", dir ? dir : "");

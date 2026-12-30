@@ -12,6 +12,7 @@
 #include "atrac_at3.h"
 #include "psu_music.h"
 #include "psu_song.h"
+#include "psu_import.h"
 #include "psu_sfx.h"
 #ifdef SDL_PLATFORM_ANDROID
 #include "h264_mediacodec.h"
@@ -468,8 +469,35 @@ static int text_key(const SDL_KeyboardEvent *k) {
     return c >= ' ' && c < 127 ? gkb_type((int)c) : 0;
 }
 
+#ifndef SDL_PLATFORM_ANDROID
+/* the player drops their PSU folder on the window: its music and sounds are copied while the game goes on */
+static SDL_AtomicInt g_psu_done;   /* PSU_ bits: what to switch on and save, on the game's thread */
+static int psu_drop_thread(void *arg) {
+    char msg[240] = "";
+    SDL_SetAtomicInt(&g_psu_done, psu_import((const char *)arg, g_base, msg, sizeof msg));
+    ui_toast(msg, 7000);
+    SDL_free(arg);
+    return 0;
+}
+static void psu_dropped(const char *path) {
+    SDL_PathInfo pi;
+    if (!path || !SDL_GetPathInfo(path, &pi) || pi.type != SDL_PATHTYPE_DIRECTORY || psu_import_progress() >= 0) return;
+    char *p = SDL_strdup(path);
+    SDL_Thread *t = p ? SDL_CreateThread(psu_drop_thread, "psu import", p) : NULL;
+    if (t) { SDL_DetachThread(t); ui_toast("Copying PSU's music and sounds. Keep the game open.", 7000); }
+    else SDL_free(p);
+}
+#endif
+
+static void write_ini(void);
 static void pump_events(void) {
     SDL_Event e;
+#ifndef SDL_PLATFORM_ANDROID
+    const int psu = SDL_SetAtomicInt(&g_psu_done, 0);
+    if (psu & PSU_MUSIC) psu_music_enable(1);
+    if (psu & PSU_EFFECTS) psu_sfx_enable(1);
+    if (psu) write_ini();
+#endif
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_EVENT_QUIT: psp_request_exit(); break;
@@ -478,6 +506,7 @@ static void pump_events(void) {
             if (!e.key.repeat && (e.key.key == SDLK_AC_BACK || e.key.key == SDLK_F1)) g_menu_latched |= MI_TOGGLE;
             break;
 #ifndef SDL_PLATFORM_ANDROID
+        case SDL_EVENT_DROP_FILE: psu_dropped(e.drop.data); break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (multi_prompt_open() && e.button.button == SDL_BUTTON_LEFT) {
                 const float d = SDL_GetWindowPixelDensity(g_win);
@@ -1235,8 +1264,8 @@ static int import_thread(void *arg) {
     JNIEnv *env;
     jclass c = activity_class(&env);
     if (!c) return 0;
-    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack, 3 the guide for saves without keys */
-    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 3 ? "saveGuide" : what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
+    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack, 3 the guide for saves without keys, 4 PSU's music and sounds */
+    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 4 ? "importPsu" : what == 3 ? "saveGuide" : what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
     if (m) (*env)->CallStaticVoidMethod(env, c, m);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, c);
@@ -1270,6 +1299,17 @@ JNIEXPORT void JNICALL Java_com_psp2i_recomp_PSP2iActivity_gameToast(JNIEnv *env
     (void)c;
     const char *t = (*env)->GetStringUTFChars(env, text, NULL);
     if (t) { ui_toast(t, 7000); (*env)->ReleaseStringUTFChars(env, text, t); }
+}
+JNIEXPORT jstring JNICALL Java_com_psp2i_recomp_PSP2iActivity_psuImport(JNIEnv *env, jclass c, jstring folder, jstring data) {
+    char msg[240] = "";
+    (void)c;
+    const char *from = (*env)->GetStringUTFChars(env, folder, NULL), *to = (*env)->GetStringUTFChars(env, data, NULL);
+    if (from && to) {
+        ui_psu_on(psu_import(from, to, msg, sizeof msg));
+    }
+    if (from) (*env)->ReleaseStringUTFChars(env, folder, from);
+    if (to) (*env)->ReleaseStringUTFChars(env, data, to);
+    return (*env)->NewStringUTF(env, msg);
 }
 void android_import(int what) {   /* the Java side ignores a second press while its picker is up */
     SDL_Thread *t = SDL_CreateThread(import_thread, "import", (void *)(intptr_t)what);
@@ -1342,6 +1382,8 @@ static void write_ini(void) {
             if (multi_ini_owns(line)) ours = 1;
 #ifdef SDL_PLATFORM_ANDROID
             if (ui_ini_owns(line)) ours = 1;
+#else
+            if (!strncmp(line, "psu_music=", 10) || !strncmp(line, "psu_effects=", 12)) ours = 1;
 #endif
             if (ours || !line[0]) continue;
             fputs(line, out);
@@ -1357,6 +1399,8 @@ static void write_ini(void) {
             menu_touch_color_name(g_menu.touch_color), g_menu.touch_alpha * 10);
 #ifdef SDL_PLATFORM_ANDROID
     ui_ini_write(out);
+#else
+    fprintf(out, "psu_music=%s\npsu_effects=%s\n", psu_music_enabled() ? "on" : "off", psu_sfx_enabled() ? "on" : "off");
 #endif
     multi_ini_write(out);
     fprintf(out, "render_scale=%s\n", g_menu.render_scale == RS_1440P ? "1440p" : g_menu.render_scale == RS_1080P ? "1080p" : g_menu.render_scale == RS_720P ? "720p" : "native");

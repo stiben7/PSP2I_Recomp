@@ -682,6 +682,29 @@ public class PSP2iActivity extends SDLActivity {
         }
     }
 
+    /* ---- Settings > Audio > Import PSU/Enhanced sounds: the player picks the folder of their own PSU (PC) once ---- */
+    private static native String psuImport(String folder, String data);   /* sdl_main.c; what to tell the player */
+
+    public static void importPsu() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
+        try {
+            final Uri tree = pick(true);
+            if (tree == null) return;
+            final String path = treePath(tree);
+            if (path == null || !new File(path).isDirectory()) {
+                gameToast("That folder cannot be read directly.\nCopy PSU's folder to this device or an SD card first.");
+                return;
+            }
+            gameToast("Copying PSU's music and sounds. Keep the game open.\nSettings, Audio shows how far it is.");
+            final String says = psuImport(path, data);
+            if (says != null) gameToast(says);
+        } finally {
+            sImporting.set(false);
+        }
+    }
+
     /* ---- Settings > Saves ---- */
     private static final java.util.concurrent.atomic.AtomicBoolean sImporting = new java.util.concurrent.atomic.AtomicBoolean();
 

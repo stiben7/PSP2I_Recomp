@@ -11,6 +11,7 @@
 #include "hitch.h"
 #include "compose.h"
 #include "psu_music.h"
+#include "psu_import.h"
 #include "psu_sfx.h"
 #include "ui_android.h"
 #include "texpack.h"
@@ -337,7 +338,7 @@ enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_RE
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
        I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON,
-       I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX };
+       I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -411,8 +412,9 @@ static const item TAB3[] = {
     { I_VOL_MASTER, K_SLIDER, "Master volume", NULL, 0, 100, 10 },
     { I_VOL_MUSIC, K_SLIDER, "Music", NULL, 0, 100, 10 },
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
-    { I_PSU_MUSIC, K_CHOICE, "PSU music", "Clearer music, from your own PSU files in the psu_music folder", 0, 0, 0 },
-    { I_PSU_SFX, K_CHOICE, "PSU sound effects", "Clearer weapon, enemy, step and menu sounds from PSU", 0, 0, 0 },
+    { I_PSU_MUSIC, K_CHOICE, "PSU music", "Clearer music, from your own copy of Phantasy Star Universe. Import it first", 0, 0, 0 },
+    { I_PSU_SFX, K_CHOICE, "PSU sound effects", "Clearer weapon, enemy, step and menu sounds from your copy of PSU. Import it first", 0, 0, 0 },
+    { I_PSU_IMPORT, K_ACTION, "Import PSU/Enhanced sounds", "Choose your PSU (PC) folder once. The game takes the music and effects it needs, about 800 MB", 0, 0, 0 },
 };
 static const item TAB_MULTI[] = {
     { I_MP_ADDR, K_INFO, "Your local address", "Friends on the same Wi-Fi type this to join you", 0, 0, 0 },
@@ -452,6 +454,7 @@ static int choice_count(int id) {
     case I_TEXF: return 3;
     case I_ETEX: return 4;
     case I_FPS: return 2;
+    case I_BTYPE: return BTYPE_N;
     case I_OSD: return 3;
     case I_TOUCH: case I_COG: case I_KBB: return 3;
     case I_TOUCH_COLOR: return TOUCH_COLORS;
@@ -669,6 +672,17 @@ static void value_text(const item *it, char *b, size_t n) {
     }
 }
 
+static const char *action_text(int id) {
+    static char busy[8];
+    if (id == I_PSU_IMPORT) {
+        const int at = psu_import_progress();
+        if (at < 0) return psu_music_count() && psu_sfx_count() ? "AGAIN" : "CHOOSE";
+        snprintf(busy, sizeof busy, "%d%%", at);
+        return busy;
+    }
+    return id == I_SAVE_IMPORT ? "IMPORT" : id == I_SAVE_HELP ? "SHOW" : id == I_SAVE_KEYS || id == I_TEX_INSTALL ? "CHOOSE" : "RESET";
+}
+
 static void step_item(const item *it, int dir) {
     if (it->kind == K_INFO) return;
     if (it->kind == K_ACTION) {
@@ -676,9 +690,9 @@ static void step_item(const item *it, int dir) {
             C.osd_x = 0.012f; C.osd_y = 0.02f; C.cog_x = 0.955f; C.cog_y = 0.09f; C.kbb_x = 0.364f; C.kbb_y = 0.083f;
             g_fx |= MFX_TOUCH;
         }
-        if (it->id == I_SAVE_IMPORT || it->id == I_SAVE_KEYS || it->id == I_SAVE_HELP || it->id == I_TEX_INSTALL) {   /* the system picker, on a thread of its own (sdl_main.c) */
+        if (it->id == I_SAVE_IMPORT || it->id == I_SAVE_KEYS || it->id == I_SAVE_HELP || it->id == I_TEX_INSTALL || it->id == I_PSU_IMPORT) {   /* the system picker, on a thread of its own (sdl_main.c) */
             extern void android_import(int what);
-            android_import(it->id == I_SAVE_HELP ? 3 : it->id == I_TEX_INSTALL ? 2 : it->id == I_SAVE_KEYS);
+            android_import(it->id == I_PSU_IMPORT ? 4 : it->id == I_SAVE_HELP ? 3 : it->id == I_TEX_INSTALL ? 2 : it->id == I_SAVE_KEYS);
         }
         return;
     }
@@ -871,8 +885,18 @@ static void draw_distance(void) {
 
 static void touch_tick(void);
 
+static volatile int g_psu_on;
+void ui_psu_on(int what) { g_psu_on = what; }
+
 uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
     g_npads = npads;
+    if (g_psu_on) {
+        const int what = g_psu_on;
+        g_psu_on = 0;
+        if (what & PSU_MUSIC) { C.psu_music = 1; psu_music_enable(1); }
+        if (what & PSU_EFFECTS) { C.psu_effects = 1; psu_sfx_enable(1); }
+        g_fx |= MFX_TOUCH;
+    }
     draw_distance();
     osd_update();
     touch_tick();
@@ -1995,7 +2019,7 @@ static void draw_bar(float a) {
         value_text(it, v, sizeof v);
         rect(vb, 10 * u, it->kind == K_ACTION ? TH->action_bg : TH->chip);
         if (it->kind == K_INFO) text_fit(vb.x + vb.w / 2, vb.y + vb.h / 2 - 16 * u, 28 * u, v, WHITE, 1, 0.05f, 0, vb.w - 24 * u);
-        else if (it->kind == K_ACTION) text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_HELP ? "SHOW" : it->id == I_SAVE_KEYS || it->id == I_TEX_INSTALL ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
+        else if (it->kind == K_ACTION) text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, action_text(it->id), WHITE, 1, 0.08f, 3 * u);
         else {
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", RED, 0, 0.1f, 0);
             text(vb.x + vb.w - 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xBA", RED, 2, 0.1f, 0);
@@ -2079,7 +2103,7 @@ static void draw_panel(float slide) {
             text_fit(vb.x + vb.w - 20 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, v, WHITE, 2, 0.05f, 0.5f * u, vb.w - 20 * u);
         } else if (it->kind == K_ACTION) {
             rect(vb, 10 * u, TH->action_bg);
-            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, it->id == I_SAVE_IMPORT ? "IMPORT" : it->id == I_SAVE_HELP ? "SHOW" : it->id == I_SAVE_KEYS || it->id == I_TEX_INSTALL ? "CHOOSE" : "RESET", WHITE, 1, 0.08f, 3 * u);
+            text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 15 * u, 26 * u, action_text(it->id), WHITE, 1, 0.08f, 3 * u);
         } else {
             rect(vb, 10 * u, TH->chip);
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", focus ? RED : DIM, 0, 0.1f, 0);

@@ -307,6 +307,16 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **Right-stick turntable**: the right stick turns your character in the salon, the dressing room and on the character select screen. At terminals, storage crates and other menus it moves nothing.
 * **HD UI** (one switch): menus, HUD sheets and icons redrawn as clean vector art, classic black PlayStation button prompts and analog nub, and sharp text.
 
+### PSU music and sound effects (optional)
+
+If you have your own copy of **Phantasy Star Universe (PC)**, the game can play PSU's clearer recordings of the same music and sound effects. Nothing from PSU is included here, and nothing in your PSU folder is changed. It takes about 800 MB.
+
+* **Android**: copy your PSU folder (or only its `DATA` folder) to the device or an SD card, then open Settings, Audio, **Import PSU/Enhanced sounds** and choose that folder. I haven't tested this button on a device yet.
+* **macOS and Linux**: drop your PSU folder on the game window.
+* **Windows**: drop your PSU folder on the game's program file, before starting it. I haven't tested this one yet.
+
+The game finds the files it knows, copies or converts what it needs, checks it, and turns **PSU music** and **PSU sound effects** on. What your copy doesn't have stays the game's own, and so do the sounds PSU never had. You can switch both off in Settings, Audio (on a computer: `psu_music` and `psu_effects` in `psp2i.ini`).
+
 ### Fonts
 
 * The game's text can use any TrueType font placed at `fonts/ui.ttf` in the game folder (I use **Michroma**, SIL Open Font License). Letters the font lacks fall back to the system Roboto, and Japanese to Noto Sans CJK.
@@ -520,7 +530,7 @@ Thanks to the **Phantasy Star Portable 2 Infinity community** for research and d
 * **Rozalin**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration), the base HD texture pack. **M4he**: [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack).
 * **[rolandhazoto](https://gitlab.com/rolandhazoto/Plus1)**: InfinityPlus1, whose Multi Mode connection for more than Windows I use for local multiplayer.
 * **[Peanuts Native](https://github.com/stiben7/peanuts-native)** (MIT): the update check in the Android launcher comes from it.
-* **kirigaia**: the replacement-music patch that gave me the idea of recognising a track by its first frames, and how to read PSU's music files.
+* **[kirigaia](https://github.com/Kiri235)**: the replacement-music patch that gave me the idea of recognising a track by its first frames, and how to read PSU's music files.
 * **SeedVR2** (ByteDance Seed) for the upscales, and the **Michroma** font (SIL Open Font License).
 * **SEGA** for Phantasy Star Portable 2 Infinity and its art.
 

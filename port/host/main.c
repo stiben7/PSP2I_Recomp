@@ -24,6 +24,7 @@
 #include "atrac_at3.h"
 #include "psu_music.h"
 #include "psu_song.h"
+#include "psu_import.h"
 #include "psu_sfx.h"
 #include "h264_openh264.h"
 #include "framerate.h"
@@ -3022,6 +3023,9 @@ int main(int argc, char **argv) {
         SetConsoleTitleA(WINDOW_TITLE " - console");
     }
 #endif
+    /* the player's PSU folder dropped on the program, or --import-psu FOLDER: its music and sounds are copied before the game starts */
+    const char *psu_from = argc == 3 && !strcmp(argv[1], "--import-psu") ? argv[2] : argc == 2 && dir_exists(argv[1]) ? argv[1] : NULL;
+    if (psu_from) argc = 1;
 #ifndef PSP2I_PROD
     const int no_args = argc == 1;
 #endif
@@ -3261,6 +3265,16 @@ int main(int argc, char **argv) {
     {
         char mp[1100];
         snprintf(mp, sizeof mp, "%s\\psu_music", dir);
+        if (psu_from) {
+            char msg[240] = "";
+            const int got = psu_import(psu_from, dir, msg, sizeof msg);
+            if (got & PSU_MUSIC) psu_music_enable(1);
+            if (got & PSU_EFFECTS) psu_sfx_enable(1);
+            fprintf(stderr, "%s\n", msg);
+#ifdef _WIN32
+            if (!g_headless) MessageBoxA(NULL, msg, "PSU music and sounds", MB_OK | MB_ICONINFORMATION);
+#endif
+        }
         psu_music_set_dir(mp);
         snprintf(mp, sizeof mp, "%s\\psu_sounds.bin", dir);
         psu_sfx_open(mp);

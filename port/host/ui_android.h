@@ -33,6 +33,7 @@ int  ui_touch(int kind, int64_t id, float x, float y);
 /* A short message over the game that fades by itself; "\n" starts its second, smaller line. Any thread.
    A new one replaces the old. The time counts from the first picture it is in. */
 void ui_toast(const char *text, int ms);
+void ui_psu_on(int what);                      /* after an import (PSU_ bits of psu_import.h); any thread */
 void ui_draw_toast(int cw, int ch);           /* desktop: only the toast (ui_draw has it on Android) */
 void ui_draw_prompt(int cw, int ch);          /* desktop: only Multi Mode's host/join window */
 void ui_test_panel(menu_state *m, int cw, int ch, int tab);

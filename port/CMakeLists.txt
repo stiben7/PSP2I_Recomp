@@ -29,7 +29,7 @@ add_executable(psp2i
     host/atrac_at3.c
     host/psu_music.c
     host/psu_song.c
-    host/psu_sfx.c
+    host/psu_sfx.c host/psu_import.c host/psu_archive.c
     host/h264_openh264.c
     host/duck_win.c
     host/framerate.c

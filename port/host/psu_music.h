@@ -7,6 +7,7 @@ typedef struct psu_music psu_music;
 
 /* The folder with PSU's files, under their own names; "" or NULL for none. Returns how many of the known tracks are in it. */
 int  psu_music_set_dir(const char *dir);
+const char *psu_music_file(int i);   /* the name of known file i, NULL after the last */
 int  psu_music_count(void);   /* how many of them were found */
 void psu_music_enable(int on);
 int  psu_music_enabled(void);

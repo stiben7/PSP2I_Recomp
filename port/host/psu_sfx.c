@@ -21,6 +21,7 @@ static size_t g_size;
 static psp_sas_alt *g_alt;
 static uint64_t *g_hash;
 static int g_n;
+static volatile int g_taken;   /* loaded or loading: the sounds in use are never swapped */
 static volatile int g_on, g_ready;
 static uint32_t g_from_psu, g_own;
 
@@ -28,10 +29,24 @@ int psu_sfx_count(void) { return g_ready ? g_n : 0; }
 void psu_sfx_enable(int on) { g_on = on != 0; }
 int psu_sfx_enabled(void) { return g_on; }
 
+/* To learn which sound is which: with a file called log_sounds next to psu_sounds.bin, each different sound is
+   written to the log the first time it plays, by its hash (nothing of the sound itself). */
+static int g_log;
+static void log_new(uint64_t h, int hit, uint32_t bytes) {
+    static uint64_t seen[4096];
+    static int n;
+    uint32_t i = (uint32_t)(h ^ h >> 32) & 4095;
+    if (n >= 3000) return;
+    for (; seen[i]; i = (i + 1) & 4095) if (seen[i] == h) return;
+    seen[i] = h; n++;
+    fprintf(stderr, "sound: %016llx %s %u\n", (unsigned long long)h, hit ? "PSU" : "own", bytes);
+}
+
 static const psp_sas_alt *find(uint32_t addr, uint32_t size) {
     if (!g_on || !g_ready || !addr || size < 16 || size > 0x200000u) return NULL;
     uint64_t h = 0xCBF29CE484222325ull;
-    for (uint32_t p = 0; p + 16 <= size; p += 16) {     /* to the end mark: the size the game gives can be larger */
+    uint32_t p = 0;
+    for (; p + 16 <= size; p += 16) {     /* to the end mark: the size the game gives can be larger */
         const uint8_t flag = psp_read8(addr + p + 1);
         if (flag == 7) break;
         for (uint32_t i = 0; i < 16; i++) h = (h ^ psp_read8(addr + p + i)) * 0x100000001B3ull;
@@ -41,6 +56,7 @@ static const psp_sas_alt *find(uint32_t addr, uint32_t size) {
     while (lo < hi) { const int m = (lo + hi) / 2; if (g_hash[m] < h) lo = m + 1; else hi = m; }
     const int hit = lo < g_n && g_hash[lo] == h;
     if (hit) g_from_psu++; else g_own++;
+    if (g_log) log_new(h, hit, p);
     if ((g_from_psu + g_own) % 500 == 20) fprintf(stderr, "audio: effects so far: %u from PSU, %u the game's own\n", g_from_psu, g_own);
     return hit ? &g_alt[lo] : NULL;
 }
@@ -82,21 +98,30 @@ bad:
     if (f) { fprintf(stderr, "audio: %s cannot be used\n", path); fclose(f); }
     free(g_file); free(g_alt); free(g_hash); free(path);
     g_file = NULL; g_alt = NULL; g_hash = NULL;
+    g_taken = 0;
     return NULL;
 }
 
 int psu_sfx_open(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = g_taken ? NULL : fopen(path, "rb");
     if (!f) return 0;
     fclose(f);
     char *p = strdup(path);
     if (!p) return 0;
+    g_taken = 1;
+    char *cut = strrchr(p, '/');
+#ifdef _WIN32
+    if (!cut || strrchr(p, '\\') > cut) cut = strrchr(p, '\\');
+#endif
+    char lp[1200];
+    snprintf(lp, sizeof lp, "%.*slog_sounds", cut ? (int)(cut + 1 - p) : 0, p);
+    if ((f = fopen(lp, "rb"))) { fclose(f); g_log = 1; }
     psp_sas_set_alt(find);
 #ifdef _WIN32
     load(p);
 #else
     pthread_t t;
-    if (pthread_create(&t, NULL, load, p)) { free(p); return 0; }
+    if (pthread_create(&t, NULL, load, p)) { free(p); g_taken = 0; return 0; }
     pthread_detach(t);
 #endif
     return 1;
