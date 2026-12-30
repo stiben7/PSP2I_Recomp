@@ -11,6 +11,7 @@ int texpack_reload(void);
 /* Mods' own packs, folders with a textures.ini, over the main one; the last wins. Used by the next open or reload. */
 void texpack_set_mods(const char *const *dirs, int n);
 int texpack_loaded(void);
+uint32_t texpack_hash_current(void);
 /* The pack entry for the texture the GE is about to use, or -1. Cheap enough to call on every
    texture (re)decode. */
 int texpack_find_current(void);

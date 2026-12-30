@@ -1,5 +1,6 @@
 
 
+#include "buttons.h"
 #include "framerate.h"
 
 #include <psprecomp/cpu.h>
@@ -454,6 +455,7 @@ static volatile int g_hold60 = 1;
 static int g_hold60_said;
 void framerate_debug_hold(const char *v) { g_hold60 = atoi(v) != 0; g_hold60_said = 0; fprintf(stderr, "framerate: at 60 a late frame %s\n", g_hold60 ? "holds the display tick" : "waits for the next tick, as before"); }
 static void hook_frame(void (*original)(void)) {
+    btn_text_tick();
     if (g_pending) {
         g_pending = 0;
         psp_sched_set_vblank_rate(rate_for(g_target));

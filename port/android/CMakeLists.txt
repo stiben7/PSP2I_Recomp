@@ -42,9 +42,18 @@ add_library(main SHARED
     ${PORT}/host/gl_ge.c
     ${PORT}/host/gl_load.c
     ${PORT}/host/atrac_at3.c
+    ${PORT}/host/psu_music.c
+    ${PORT}/host/psu_song.c
+    ${PORT}/host/psu_sfx.c
     ${PORT}/host/camera.c
     ${PORT}/host/framerate.c
     ${PORT}/host/menu.c
+    ${PORT}/host/multi.c
+    ${PORT}/host/adhoc_link.c
+    ${PORT}/host/join_prompt.c
+    ${PORT}/host/game_kb.c ${PORT}/host/buttons.c ${PORT}/host/menu_sounds.c
+    ${PORT}/host/savekeys.c
+    ${PORT}/net/crypto.c
     ${PORT}/host/ui_android.c
     ${PORT}/host/perf_android.c
     ${PORT}/host/texpack.c
@@ -68,7 +77,7 @@ add_library(main SHARED
     ${PORT}/host/target_lock.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})
-target_include_directories(main PRIVATE ${PORT}/host ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split
+target_include_directories(main PRIVATE ${PORT}/host ${PORT}/net ${PORT}/gen ${CMAKE_BINARY_DIR}/gen_split
                            ${PSPRECOMP_DIR}/tools/allegrexrecomp)
 target_compile_definitions(main PRIVATE PSP2I_GLES)
 option(PSP2I_PAREC "Photon Art input recorder (diagnostic, slower)" OFF)
@@ -81,3 +90,9 @@ endif()
 # calls inside the library go straight to the function instead of through its import table
 target_link_options(main PRIVATE -Wl,-Bsymbolic)
 target_link_libraries(main PRIVATE psprecomp SDL3::SDL3 android log m dl mediandk)
+
+# the save-data keys, when this copy of the source has them: saves from PPSSPP and a PSP then open without a keys file
+if(EXISTS ${PORT}/host/savekeys_builtin.c)
+    target_sources(main PRIVATE ${PORT}/host/savekeys_builtin.c)
+    target_compile_definitions(main PRIVATE PSP2I_BUILTIN_KEYS=1)
+endif()

@@ -19,6 +19,7 @@ add_executable(psp2i
     host/gl_load.c
     host/gl_ge.c
     host/texpack.c
+    host/buttons.c
     host/texfetch.c
     host/hitch.c
     host/bglog.c
@@ -26,6 +27,9 @@ add_executable(psp2i
     host/input_sdl.c
     host/audio_sdl.c
     host/atrac_at3.c
+    host/psu_music.c
+    host/psu_song.c
+    host/psu_sfx.c
     host/h264_openh264.c
     host/duck_win.c
     host/framerate.c
@@ -232,14 +236,14 @@ if(PSP2I_PROD)
 endif()
 
 if(TARGET psp2i_bz2 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/mpeg_probe.c)
-    add_executable(mpeg_probe tools/mpeg_probe.c host/h264_openh264.c host/atrac_at3.c)
+    add_executable(mpeg_probe tools/mpeg_probe.c host/h264_openh264.c host/atrac_at3.c host/psu_music.c)
     target_include_directories(mpeg_probe PRIVATE host ${PSP2I_H264_INC} ${PSPRECOMP_DIR}/tools/allegrexrecomp)
     target_compile_definitions(mpeg_probe PRIVATE PSP2I_OPENH264)
     target_link_libraries(mpeg_probe PRIVATE psprecomp psp2i_bz2 winhttp bcrypt)
 endif()
 
 if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/atrac_probe.c)
-    add_executable(atrac_probe tools/atrac_probe.c host/atrac_at3.c)
+    add_executable(atrac_probe tools/atrac_probe.c host/atrac_at3.c host/psu_music.c)
     target_include_directories(atrac_probe PRIVATE host ${PSPRECOMP_DIR}/tools/allegrexrecomp)
     target_link_libraries(atrac_probe PRIVATE psprecomp)
 endif()

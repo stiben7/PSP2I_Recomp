@@ -1,6 +1,7 @@
 
 
 #include "atrac_at3.h"
+#include "psu_music.h"
 
 #include <psprecomp/hle.h>
 
@@ -34,6 +35,8 @@ typedef struct {
     void *ctx;
     int channels, block_align, fails;
     float l[2048], r[2048];
+    int calls;          /* frames handed in since the track was opened */
+    psu_music *psu;     /* the same track from PSU, when the player has it */
 } dec;
 
 static float g_gain = 1.0f;
@@ -41,6 +44,8 @@ static volatile float g_duck_target = 1.0f;
 static float g_duck = 1.0f;
 void atrac_at3_set_gain(float g) { g_gain = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g; }
 void atrac_at3_set_duck(float g) { g_duck_target = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g; }
+
+float atrac_at3_level(void) { return g_gain * g_duck_target; }
 
 static int16_t to16(float v, float gain) {
     int x = (int)(v * gain * 32767.0f);
@@ -65,19 +70,27 @@ static void *dec_open(int at3plus, int channels, int block_align, int sample_rat
 static int dec_decode(void *p, const uint8_t *frame, int size, int16_t *out, int max) {
     dec *d = (dec *)p;
     int n = 0;
+    const int call = d->calls++;
+    if (!d->psu && call < 8) d->psu = psu_music_match(frame, size, call);
+    else if (d->psu && call > 64 && psu_music_is_start(d->psu, frame, size)) psu_music_restart(d->psu);   /* the game went back to the top */
     const int rc = A.decode(d->ctx, d->l, d->r, &n, frame, size);
     if (rc < 0) return ++d->fails > 64 ? -1 : 0;
     d->fails = 0;
     if (n > 2048) n = 2048;
     if (n > max) n = max;
-    const float *r = d->channels == 2 ? d->r : d->l;
+    const float *r = d->channels == 2 ? d->r : d->l, *l = d->l;
+    float pl[2048], pr[2048];
+    if (d->psu && n > 0) {   /* kept in step while it is switched off, so the switch works in the middle of a track */
+        psu_music_render(d->psu, pl, pr, n);
+        if (psu_music_enabled()) { l = pl; r = pr; }
+    }
     const float target = g_duck_target, down = 1.0f / (0.15f * 44100.0f), up = 1.0f / (0.5f * 44100.0f);
     float duck = g_duck;
     for (int i = 0; i < n; i++) {
         if (duck > target) { duck -= down; if (duck < target) duck = target; }
         else if (duck < target) { duck += up; if (duck > target) duck = target; }
         const float g = g_gain * duck;
-        out[i * 2] = to16(d->l[i], g);
+        out[i * 2] = to16(l[i], g);
         out[i * 2 + 1] = to16(r[i], g);
     }
     g_duck = duck;
@@ -90,6 +103,7 @@ static void dec_close(void *p) {
     dec *d = (dec *)p;
     if (!d) return;
     if (d->ctx) A.close(d->ctx);
+    psu_music_close(d->psu);
     free(d);
 }
 
@@ -136,4 +150,5 @@ int atrac_at3_init(const char *exedir) {
 int atrac_at3_init(const char *exedir) { (void)exedir; return -1; }
 void atrac_at3_set_gain(float g) { (void)g; }
 void atrac_at3_set_duck(float g) { (void)g; }
+float atrac_at3_level(void) { return 1.0f; }
 #endif

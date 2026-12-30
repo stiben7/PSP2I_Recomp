@@ -4,6 +4,7 @@
 #include "gl_load.h"
 #include "gl_ge.h"
 #include "texpack.h"
+#include "buttons.h"
 #include "texfetch.h"
 #include "hitch.h"
 #include "eyepatch.h"
@@ -1707,6 +1708,7 @@ static void pack_reload_now(void) {
     fprintf(stderr, "texpack: reloaded (%d keys, %d images)\n", n, texpack_count());
 }
 
+void (*gl_ge_on_sheet)(const uint32_t *px);   /* the text keyboard looks for the emoticons (ui_sheet_seen) */
 static tex_entry *tex_get_inner(const psp_gpu_state *st);
 static tex_entry *eyepatch_tex(const psp_gpu_state *st) {   /* the eyepatch's own picture (eyepatch.c): not in the game's memory */
     static tex_entry e;
@@ -1796,6 +1798,8 @@ static tex_entry *tex_get_inner(const psp_gpu_state *st) {
     const uint64_t rb0 = n_readbacks, dt0 = ring_now();
     psp_gpu_decode_texture(px);
     if (dump) texpack_dump_current(px, (int)st->tex_w, (int)st->tex_h);
+    if (btn_active() && !from_vram && btn_sheet_size((int)st->tex_w, (int)st->tex_h)) btn_patch_sheet(texpack_hash_current(), (uint8_t *)px, (int)st->tex_w, (int)st->tex_h, 0);
+    if (gl_ge_on_sheet && st->tex_w == 256 && st->tex_h == 512) gl_ge_on_sheet(px);
     if ((st->tex_addr & 0x0F000000u) == 0x04000000u) {
         /* a texture decoded from VRAM on the CPU: if it overlaps a render target, every change
            of that target costs a full GPU sync. Log the first few to find such textures. */

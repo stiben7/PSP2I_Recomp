@@ -28,6 +28,9 @@ import org.libsdl.app.SDLActivity;
 public class PSP2iActivity extends SDLActivity {
     private static final int REQ_ISO = 0x5101, REQ_FOLDER = 0x5102, REQ_STORAGE = 0x5103, REQ_ALL_FILES = 0x5104;
     private static PSP2iActivity sSelf;
+
+    /* for the launcher: the game is open, also in the background */
+    static boolean running() { final PSP2iActivity a = sSelf; return a != null && !a.isFinishing() && !a.isDestroyed(); }
     private static CountDownLatch sLatch;
     private static Uri sPicked;
 
@@ -682,6 +685,11 @@ public class PSP2iActivity extends SDLActivity {
     /* ---- Settings > Saves ---- */
     private static final java.util.concurrent.atomic.AtomicBoolean sImporting = new java.util.concurrent.atomic.AtomicBoolean();
 
+    /* in the game (sdl_main.c): why a keys file can't be used (null: it can), whether a PARAM.SFO is an encrypted save's, and the game's own toast */
+    private static native String keysProblem(byte[] file);
+    private static native boolean sfoEncrypted(byte[] sfo);
+    private static native void gameToast(String text);
+
     private static void toast(final String msg) {
         final PSP2iActivity a = sSelf;
         if (a != null) a.runOnUiThread(() -> android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_LONG).show());
@@ -710,33 +718,144 @@ public class PSP2iActivity extends SDLActivity {
         return out;
     }
 
+    /* 1 a zip, 2 a folder, 0 neither */
+    private static int askSaveSource(final PSP2iActivity a) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final int[] pick = { 0 };
+        a.runOnUiThread(() -> new AlertDialog.Builder(a, R.style.PSP2iDialog)
+            .setTitle("Import saves")
+            .setMessage("From PPSSPP or a PSP. Pick a zip with the save in it, or the SAVEDATA folder itself (PPSSPP keeps it in PSP/SAVEDATA).\n\nYour saves now are backed up first.")
+            .setPositiveButton("Zip file", (d, w) -> pick[0] = 1)
+            .setNeutralButton("Folder", (d, w) -> pick[0] = 2)
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener(d -> latch.countDown())
+            .show());
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            return 0;
+        }
+        return pick[0];
+    }
+
+    private static void copyUri(ContentResolver cr, Uri from, File to, long most) throws java.io.IOException {
+        try (InputStream in = cr.openInputStream(from); OutputStream o = new FileOutputStream(to)) {
+            if (in == null) throw new java.io.IOException("open");
+            final byte[] b = new byte[1 << 16];
+            long all = 0;
+            for (int n; (n = in.read(b)) > 0; ) {
+                if ((all += n) > most) throw new SaveZip.Bad("it is over 512 MB. Zip only the SAVEDATA folder");
+                o.write(b, 0, n);
+            }
+        }
+    }
+
+    /* a file or folder over another; throws if anything could not be copied */
+    private static void copyOver(File from, File to) throws java.io.IOException {
+        if (from.isDirectory()) {
+            final File[] list = from.listFiles();
+            if (list == null || (!to.isDirectory() && !to.mkdirs())) throw new java.io.IOException(to.getPath());
+            for (File f : list) copyOver(f, new File(to, f.getName()));
+            return;
+        }
+        try (InputStream in = new FileInputStream(from); OutputStream o = new FileOutputStream(to)) {
+            final byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+        }
+        if (to.length() != from.length()) throw new java.io.IOException(to.getPath());
+    }
+
+    private static void deleteTree(File f) {   /* only ever the import's own folder in the app's cache */
+        final File[] list = f.listFiles();
+        if (list != null) for (File c : list) deleteTree(c);
+        f.delete();
+    }
+
     public static void importSaves() {
         final PSP2iActivity a = sSelf;
         final String data = dataFolder();
         if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
         try {
-            final Uri tree = pick(true);
-            if (tree == null) return;
+            final int from = askSaveSource(a);
+            if (from == 0) return;
+            final Uri picked = pick(from == 2);
+            if (picked == null) return;
             final ContentResolver cr = a.getContentResolver();
-            final java.util.List<String[]> saves = findSaves(cr, tree);
-            if (saves.isEmpty()) { toast("No PSP2i saves (NPJH50332...) there. Pick PPSSPP's or the PSP's SAVEDATA folder."); return; }
+            /* unpacked or copied aside first: a bad zip or a failed copy never touches the saves in use */
+            final File stage = new File(a.getCacheDir(), "save_import");
+            deleteTree(stage);
+            final java.util.List<String> saves = new java.util.ArrayList<>();
             final File dst = new File(data, "GameData/ms/PSP/SAVEDATA");
             String backup = null;
-            final File[] now = dst.listFiles();
-            if (now != null && now.length > 0) {
-                backup = "save_backups/import_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date());
-                final File b = new File(data, backup + "/SAVEDATA");
-                if (!b.mkdirs()) { toast("Could not back up your saves first, so nothing was imported."); return; }
-                copyMissing(dst, b);
+            try {
+                final File got = new File(stage, "saves");
+                if (!got.mkdirs()) { gameToast("Nothing was imported\nWhy: there is no room for a copy"); return; }
+                if (from == 1) {
+                    final File zip = new File(stage, "picked.zip");
+                    copyUri(cr, picked, zip, 512L << 20);
+                    saves.addAll(SaveZip.unpack(zip, got));
+                } else {
+                    for (String[] sv : findSaves(cr, picked)) {
+                        if (SaveZip.isInstall(sv[1])) continue;
+                        final File out = new File(got, sv[1]);
+                        if (!out.mkdirs() || !copyTree(cr, picked, sv[0], out)) throw new java.io.IOException("copy");
+                        saves.add(sv[1]);
+                    }
+                }
+                if (saves.isEmpty()) {
+                    gameToast("No Phantasy Star Portable 2 Infinity save found\nPick " + (from == 1 ? "a zip that has" : "the SAVEDATA folder with") + " NPJH50332 in it");
+                    return;
+                }
+                final File[] now = dst.listFiles();
+                if (now != null && now.length > 0) {
+                    backup = "save_backups/import_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date());
+                    try {
+                        final File b = new File(data, backup + "/SAVEDATA");
+                        if (!b.mkdirs()) throw new java.io.IOException("mkdirs");
+                        for (File f : now) if (!SaveZip.isInstall(f.getName())) copyOver(f, new File(b, f.getName()));
+                    } catch (java.io.IOException e) {
+                        gameToast("Nothing was imported\nWhy: your current saves could not be backed up first");
+                        return;
+                    }
+                }
+                for (String n : saves) copyOver(new File(got, n), new File(dst, n));
+            } catch (SaveZip.Bad e) {
+                gameToast("The zip could not be used, nothing was imported\nWhy: " + e.getMessage());
+                return;
+            } catch (Exception e) {
+                android.util.Log.w("psp2i", "save import", e);
+                gameToast(backup == null ? "Nothing was imported\nWhy: the files could not be read or copied"
+                                         : "The import did not finish\nYour old saves are in " + backup);
+                return;
+            } finally {
+                deleteTree(stage);
             }
-            int n = 0;
-            for (String[] sv : saves) {
-                final File out = new File(dst, sv[1]);
-                if ((out.isDirectory() || out.mkdirs()) && copyTree(cr, tree, sv[0], out)) n++;
+            final String done = "Imported " + saves.size() + " save folder" + (saves.size() == 1 ? "" : "s") + ": go back to the title, then Continue\n"
+                              + "Don't save before that" + (backup != null ? ". Your old saves are in " + backup : "");
+            boolean locked = false;
+            for (String n : saves) {
+                final byte[] sfo = readSmall(new File(dst, n + "/PARAM.SFO"));
+                locked |= sfo != null && sfoEncrypted(sfo);
             }
-            final boolean keys = new File(data, "keys/psp_keys.txt").exists();
-            toast("Imported " + n + " save folder" + (n == 1 ? "" : "s") + (backup != null ? ". Your old saves are in " + backup : "")
-                  + (keys ? "." : ". To read them, also add your keys file (Saves > Keys file)."));
+            final File kf = new File(data, "keys/psp_keys.txt");
+            final byte[] kb = readSmall(kf);
+            final String bad = !locked ? null : !kf.exists() ? "there is no keys file. See Saves > No keys file?" : keysProblem(kb == null ? new byte[0] : kb);
+            gameToast(bad == null ? done : "Save imported, but it is locked" + (kf.exists() ? ": your keys file was rejected" : "") + "\nWhy: " + bad);
+        } finally {
+            sImporting.set(false);
+        }
+    }
+
+    public static void saveGuide() {
+        final PSP2iActivity a = sSelf;
+        if (a == null || !sImporting.compareAndSet(false, true)) return;
+        try {
+            tell(a, "PPSSPP save, no keys file", "PPSSPP can write your save unlocked:\n\n"
+                 + "1. Back up PPSSPP's PSP/SAVEDATA folder and close PPSSPP.\n"
+                 + "2. Open PSP/SYSTEM/ppsspp.ini in a text editor. Under [SystemParam], change EncryptSave to False.\n"
+                 + "3. In PPSSPP, load your character and save inside the game. A save state doesn't count.\n"
+                 + "4. Back here, choose Import saves and pick PPSSPP's SAVEDATA folder.\n\n"
+                 + "Not zipped: the import needs the folder itself.");
         } finally {
             sImporting.set(false);
         }
@@ -760,7 +879,8 @@ public class PSP2iActivity extends SDLActivity {
                 toast("Could not read that file.");
                 return;
             }
-            if (buf.size() == 0 || buf.size() > 65536) { toast("That doesn't look like a keys file (psp_keys.txt)."); return; }
+            final String bad = keysProblem(buf.toByteArray());
+            if (bad != null) { gameToast("Keys file rejected" + (out.exists() ? ", the old one is kept" : "") + "\nWhy: " + bad); return; }
             if (out.exists()) out.renameTo(new File(dir, "psp_keys.txt.bak"));
             try (OutputStream o = new FileOutputStream(out)) {
                 buf.writeTo(o);
@@ -768,9 +888,22 @@ public class PSP2iActivity extends SDLActivity {
                 toast("Could not save the keys file.");
                 return;
             }
-            toast("Keys file saved. Restart the game to use it.");
+            gameToast("Keys file accepted\nRestart the game to use it");
         } finally {
             sImporting.set(false);
+        }
+    }
+
+    /* a small file whole; null if it can't be read or is over 64 KB */
+    private static byte[] readSmall(File f) {
+        if (!f.isFile() || f.length() > 65536) return null;
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            final java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            final byte[] t = new byte[8192];
+            for (int n; (n = in.read(t)) > 0; ) b.write(t, 0, n);
+            return b.toByteArray();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -798,7 +931,7 @@ public class PSP2iActivity extends SDLActivity {
                 String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
                 File out = new File(dst, name);
                 if (Document.MIME_TYPE_DIR.equals(mime)) {
-                    if (out.isDirectory() || out.mkdirs()) any |= copyTree(cr, tree, id, out);
+                    if (out.isDirectory() || out.mkdirs()) copyTree(cr, tree, id, out);
                     continue;
                 }
                 try (InputStream in = cr.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id));
@@ -810,7 +943,7 @@ public class PSP2iActivity extends SDLActivity {
                 }
             }
         } catch (Exception e) {
-            return any;
+            return false;   /* a save with a file missing is no save */
         }
         return any;
     }

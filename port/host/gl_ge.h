@@ -90,4 +90,5 @@ typedef struct {
 } gl_hitch_counts;
 void gl_ge_hitch_counts(gl_hitch_counts *c);
 void gl_ge_hitch_names(uint64_t since, char *out, size_t cap);
+extern void (*gl_ge_on_sheet)(const uint32_t *px);   /* gets every 256x512 texture decoded from the game (ui_sheet_seen) */
 #endif

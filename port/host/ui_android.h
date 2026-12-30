@@ -30,6 +30,16 @@ int  ui_touch_full(void);   /* on-screen buttons: 1 = full layout */
 /* Touch, in window pixels. kind: 0 down, 1 move, 2 up. 1 = the UI took this finger. */
 int  ui_touch(int kind, int64_t id, float x, float y);
 
+/* A short message over the game that fades by itself; "\n" starts its second, smaller line. Any thread.
+   A new one replaces the old. The time counts from the first picture it is in. */
+void ui_toast(const char *text, int ms);
+void ui_draw_toast(int cw, int ch);           /* desktop: only the toast (ui_draw has it on Android) */
+void ui_draw_prompt(int cw, int ch);          /* desktop: only Multi Mode's host/join window */
+void ui_test_panel(menu_state *m, int cw, int ch, int tab);
+int  ui_has_font(void);                        /* render thread: 0 = no system font was found */
 void ui_draw(int cw, int ch);                  /* render thread, after the game picture */
 
+/* gl_ge.c shows this every 256x512 texture it decodes: the text keyboard looks for the emoticons */
+void ui_sheet_seen(const uint32_t *px);
+void ui_set_in_play(int yes);                  /* once a vblank: the chat button shows only in play */
 #endif

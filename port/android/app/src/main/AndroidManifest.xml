@@ -9,6 +9,8 @@
 
     <!-- the game's own network code (ad hoc, HTTP) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- the launcher's update: Android still asks the player before anything is installed -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- the data folder PSP2i/ in the shared storage (PSP2iActivity.dataFolder): the
          player's settings, saves and log where a file manager can open them -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -33,11 +35,22 @@
             android:preferMinimalPostProcessing="true"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
+        </activity>
+        <!-- the start screen: poster, menu, update notice; it starts the game above -->
+        <activity
+            android:name="com.psp2i.recomp.LauncherActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.psp2i.recomp.launcher"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver android:name="com.psp2i.recomp.InstallReceiver" android:exported="false" />
     </application>
 </manifest>

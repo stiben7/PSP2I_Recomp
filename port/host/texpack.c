@@ -9,6 +9,7 @@
    Packs made with other PPSSPP versions differ slightly in the middle word, so a few variants are
    tried; the report says which ones matched. */
 #include "texpack.h"
+#include "buttons.h"
 
 #define XXH_INLINE_ALL
 #include "third_party/xxhash.h"
@@ -36,7 +37,7 @@ typedef struct {
 extern int psp_gpu_tex_raw(psp_tex_raw *o);
 
 #define TP_SLOTS 65536   /* power of two, well above the entry count */
-static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 0: the main (HD) pack; 1: the optional HD UI; 2: Textures High (ChatGPT); 3: SeedVR2; -1: a mod */
+static struct { uint64_t key; int path, layer; } g_slot[TP_SLOTS];   /* layer 0: the main (HD) pack; 1: the optional HD UI; 2: Textures High (ChatGPT); 3: SeedVR2; 4: PSU's own pictures; -1: a mod */
 static volatile int g_hdui = 1;
 /* Textures: 0 Very Low (the PSP's: no 3D image from any pack), 1 Low (SeedVR2 where there is one, the main pack for the rest),
    2 Medium (the main pack where it has the texture, SeedVR2 for the rest), 3 High (ChatGPT, hdui/enemies/high, over Medium).
@@ -44,9 +45,10 @@ static volatile int g_hdui = 1;
    before that Low was the main pack alone and Medium put SeedVR2 over it). The SeedVR2 folder is still named hdui/enemies/medium:
    installed packs keep working. The main pack's 2D folders stay at every level: they go with HD UI. */
 static int g_texq = 1;
-/* which entry wins when two layers list one key; lower wins: mods, High, then the main pack and SeedVR2 in the level's order, HD UI */
+/* which entry wins when two layers list one key; lower wins: mods, High, PSU's own pictures (Medium and up), then the main pack
+   and SeedVR2 in the level's order, HD UI */
 static int layer_rank(int layer) {
-    return layer == -1 ? -2 : layer == 2 ? -1 : layer == 3 ? (g_texq == 1 ? -1 : 1) : layer == 1 ? 2 : layer;
+    return layer == -1 ? -4 : layer == 2 ? -3 : layer == 4 ? -2 : layer == 3 ? (g_texq == 1 ? -1 : 1) : layer == 1 ? 2 : layer;
 }
 static int is_2d(const char *v) {
     static const char *const P[] = { "UI/", "ExtraPack/ui/", "ExtraPack/portraits/", "Images/" };
@@ -119,6 +121,12 @@ static int key_find(uint64_t k) {
     for (uint32_t s = slot_of(k); g_slot[s].path; s = (s + 1) & (TP_SLOTS - 1))
         if (g_slot[s].key == k) return g_slot[s].layer == 1 && !g_hdui ? -1 : g_slot[s].path - 1;
     return -1;
+}
+
+/* one of the entry's keys is for a texture with this data hash */
+static int entry_has_data(int entry, uint32_t hash) {
+    for (uint32_t i = 0; i < TP_SLOTS; i++) if (g_slot[i].path == entry + 1 && (uint32_t)g_slot[i].key == hash) return 1;
+    return 0;
 }
 
 static char *trim(char *s) {
@@ -253,12 +261,12 @@ float texpack_boost(uint32_t data_hash) {
     return 0.0f;
 }
 
-/* SeedVR2 (folder "medium") from Low up, ChatGPT (folder "high") at High; layer_rank places each against the main pack */
+/* SeedVR2 (folder "medium") from Low up, PSU's pictures (folder "psu") from Medium up, ChatGPT (folder "high") at High; layer_rank places each against the main pack */
 static void open_enemies(const char *dir) {
-    static const char *const Q[2] = { "medium", "high" };
-    static const char *const WHAT[2] = { "SeedVR2", "ChatGPT" };
-    static const int LAYER[2] = { 3, 2 }, FROM[2] = { 1, 3 };
-    for (int i = 0; i < 2; i++) {
+    static const char *const Q[3] = { "medium", "psu", "high" };
+    static const char *const WHAT[3] = { "SeedVR2", "PSU", "ChatGPT" };
+    static const int LAYER[3] = { 3, 4, 2 }, FROM[3] = { 1, 2, 3 };
+    for (int i = 0; i < 3; i++) {
         if (g_texq < FROM[i]) continue;
         char p[1300], prefix[64];
         snprintf(p, sizeof p, "%s/hdui/enemies/%s/textures.ini", dir, Q[i]);
@@ -266,7 +274,7 @@ static void open_enemies(const char *dir) {
         const int before = g_nkey;
         if (parse_ini(p, prefix, LAYER[i]) >= 0)
             fprintf(stderr, "texpack: %s textures (folder %s): %d new keys%s\n", WHAT[i], Q[i], g_nkey - before,
-                    i ? "" : g_texq == 1 ? ", over the main pack (Textures Low)" : ", under the main pack");
+                    i == 2 ? "" : i == 1 ? ", over the main pack" : g_texq == 1 ? ", over the main pack (Textures Low)" : ", under the main pack");
     }
 }
 
@@ -299,7 +307,16 @@ int texpack_open(const char *dir) {
 
 /* Reads textures.ini (and hdui/textures.ini) again, for testing new images without restarting.
    Path indices stay the same; newly listed images are appended. Call on the thread that looks textures up. */
+uint8_t *texpack_load_extra(const char *rel, int *w, int *h) {   /* a file of the HD UI pack that no texture key names */
+    if (!g_dir[0] || !g_hdui) return NULL;
+    char p[2400];
+    int n = 0;
+    snprintf(p, sizeof p, "%s/%s", g_dir, rel);
+    return stbi_load(p, w, h, &n, 4);
+}
+
 int texpack_reload(void) {
+    btn_pack_changed();
     memset(g_slot, 0, sizeof g_slot);
     g_keygen++;
     g_nrows = 0;
@@ -310,7 +327,7 @@ int texpack_reload(void) {
     return texpack_open(d);
 }
 
-void texpack_set_hdui(int on) { g_hdui = on; }
+void texpack_set_hdui(int on) { g_hdui = on; btn_pack_changed(); }
 int texpack_hdui(void) { return g_hdui; }
 
 int texpack_loaded(void) { return g_nkey > 0; }
@@ -334,6 +351,11 @@ static uint32_t data_hash(const psp_tex_raw *t) {
 int texpack_find_key(uint64_t k) { return g_nkey ? key_find(k) : -1; }
 uint32_t texpack_hash_data(const void *p, size_t n) { return g_xxh32_data ? XXH32(p, n, 0xBACD7814u) : (uint32_t)XXH64(p, n, 0xBACD7814u); }
 
+/* the data hash of the texture the game has set, with or without a pack (the button signs) */
+uint32_t texpack_hash_current(void) {
+    psp_tex_raw t;
+    return psp_gpu_tex_raw(&t) && t.w && t.h && t.psm < 8 ? data_hash(&t) : 0;
+}
 uint32_t texpack_last_data = 0;   /* data hash of the last texture looked up (screens are told apart by it) */
 /* Any-palette fallback: CLUT8 pictures in the pack are keyed to the palette they were dumped with. The game
    recolours character sheets (skin tone, dyes), so the same data comes back with another palette and the
@@ -477,6 +499,12 @@ uint8_t *texpack_load(int entry, int *w, int *h) {
     int n = 0;
     uint8_t *px = stbi_load(p, w, h, &n, 4);
     if (!px) fprintf(stderr, "texpack: cannot load %s (%s)\n", p, stbi_failure_reason());
+    if (px && btn_active()) {   /* the chosen button signs */
+        uint32_t sh[16];
+        const int ns = btn_sheets(sh, 16);
+        const size_t l = strlen(g_path[entry]);
+        for (int i = 0; i < ns; i++) if (entry_has_data(entry, sh[i])) btn_patch_sheet(sh[i], px, *w, *h, l >= 15 && !strcmp(g_path[entry] + l - 15, "hud_sheet_L.png"));
+    }
     return px;
 }
 

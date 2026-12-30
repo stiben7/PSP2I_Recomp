@@ -162,7 +162,9 @@ flowchart LR
 
     subgraph O["2 · Online"]
         direction TB
-        O1["Online play<br/>(dedicated server)"]:::todo
+        O0["Local multiplayer, all<br/>systems together"]:::next
+        O1["Online lobby server<br/>(12 players)"]:::todo
+        O0 --> O1
     end
 
     subgraph P["3 · PC"]
@@ -186,7 +188,7 @@ flowchart LR
     G --> O --> P --> M
 ```
 
-Green is done, blue is what I'm doing now, grey is planned. Online play will build on [AWKatz's dedicated server](https://github.com/AWKatz/PSP2I_Recomp_Online).
+Green is done, blue is what I'm doing now, grey is planned. Local multiplayer and the online lobby build on [InfinityPlus1](https://gitlab.com/rolandhazoto/Plus1) by rolandhazoto.
 
 ### Graphics
 
@@ -360,7 +362,7 @@ For a normal build, use the setup script ([How to get it](#how-to-get-it)): it c
 ### Other fixes
 
 * Black screen on first start (the file pickers left an abandoned surface).
-* PPSSPP saves load when you provide your own `keys/psp_keys.txt` (no keys are included in this repository).
+* PPSSPP and PSP saves load without a keys file: on Android, Settings → Saves → Import saves, then pick a zip with the save in it or the `SAVEDATA` folder. The save-data keys are the ones in PPSSPP's public source (credit: the PPSSPP project). New saves are written unencrypted, which PPSSPP also reads. To write encrypted saves for a real PSP, put your own `keys/psp_keys.txt` in the data folder. To build without the keys, delete `port/host/savekeys_builtin.c`. The Windows build still needs the keys file.
 * Freeze after loading a save (the file thread's queue was being served from the wrong thread).
 * Game message dialogs (`sceUtilityMsgDialog`) are shown.
 
@@ -516,7 +518,8 @@ Thanks to the **Phantasy Star Portable 2 Infinity community** for research and d
 
 * **[zmbkilla](https://github.com/zmbkilla)**: the PSP2i recompilation and psprecomp, which this fork is built on.
 * **Rozalin**: [PSP2i Texture Restoration](https://psp2i.wiki/w/PSP2i_Texture_Restoration), the base HD texture pack. **M4he**: [PSP2i Texture Extension Pack](https://psp2i.wiki/w/PSP2i_Texture_Extension_Pack).
-* **[AWKatz](https://github.com/AWKatz/PSP2I_Recomp_Online)**: the dedicated server I plan to build online play on.
+* **[rolandhazoto](https://gitlab.com/rolandhazoto/Plus1)**: InfinityPlus1, whose Multi Mode connection for more than Windows I use for local multiplayer.
+* **[Peanuts Native](https://github.com/stiben7/peanuts-native)** (MIT): the update check in the Android launcher comes from it.
 * **SeedVR2** (ByteDance Seed) for the upscales, and the **Michroma** font (SIL Open Font License).
 * **SEGA** for Phantasy Star Portable 2 Infinity and its art.
 
@@ -531,6 +534,7 @@ The build contains or downloads the following. Each licence text is copied into 
 | Component | Licence | How it is used |
 |---|---|---|
 | [psprecomp](https://github.com/zmbkilla/psprecomp) | MIT | The recompiler and runtime, compiled in. Its [THIRD_PARTY.txt](https://github.com/zmbkilla/psprecomp/blob/main/THIRD_PARTY.txt) carries uOFW's MIT notice (the save-data cipher) and pspsdk's BSD notice (the savedata encryption steps, from Jim Paris and psp123's samples). |
+| [InfinityPlus1](https://gitlab.com/rolandhazoto/Plus1) | MIT | Multi Mode's direct connection on Android, macOS and Linux (`port/host/adhoc_link*`, `port/net`), compiled in. Its notice is in `port/net/LICENSE-InfinityPlus1.txt`. |
 | [SDL3](https://github.com/libsdl-org/SDL) | zlib | `SDL3.dll`: controllers and sound. |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n5.1.4) release n5.1.4, `libavcodec/atrac*` | LGPL 2.1 or later | `psp2i_atrac.dll`, loaded at run time. Built from FFmpeg's own files (the build refuses any file without FFmpeg's LGPL notice) and this project's small compat layer, which is also LGPL 2.1 or later; it is built from its own repository, `psp2i_atrac` (next to `port/`). The DLL's complete source ships next to it as `licenses/psp2i_atrac-source.zip` (builds on its own); you may replace the DLL with your own build. |
 | [OpenH264](https://github.com/cisco/openh264) 2.6.0 | BSD-2-Clause (headers); Cisco's binary licence (DLL) | Movies. Only the headers are used at build time; the game downloads Cisco's DLL from Cisco on first start (`openh264=off` in `psp2i_display.ini` turns this off). |

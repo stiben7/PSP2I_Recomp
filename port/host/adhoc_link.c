@@ -1,26 +1,38 @@
-
-
+/* The direct link of Multi Mode (host or join over TCP). By zmbkilla, with InfinityPlus1's
+ * changes (https://gitlab.com/rolandhazoto/Plus1: retrying a join, POSIX systems), MIT License. */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   /* pthread_timedjoin_np (adhoc_link_posix.h) */
+#endif
 #include "adhoc_link.h"
 #include "plugins.h"
 
+#ifdef _WIN32   /* Winsock, Windows threads and BCrypt; Linux: POSIX sockets and threads (adhoc_link_posix.h) */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#define PSP2I_ADHOC_LINK_IMPL
+#include "adhoc_link_posix.h"
+#include "crypto.h"   /* net/crypto.c: SHA-256 for the room password's proof */
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "bcrypt.lib")
+#endif
 
 enum { K_HELLO = 1, K_PEERS = 2, K_MSG = 3, K_AUTH = 4, K_PROOF = 5, K_OK = 6, K_PLUGINS = 7, K_PLUG = 8 };
 #define NICK 32
 #define NONCE 16
 #define PROOF 32
 #define AUTH_TRIES 5
+#undef PASS_MAX   /* Android's limits.h has one of its own */
 #define PASS_MAX 32
 #define MAX_CONN 15
 #define FRAME_MAX (64 * 1024)
@@ -30,6 +42,10 @@ static const uint8_t BCAST[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static CRITICAL_SECTION g_lock;
 static volatile LONG g_state = PSP_ADHOC_LINK_IDLE;
+/* Bumped by every end(): an ask thread from an earlier begin() that is still running (waiting for
+   the prompt, connecting, waiting for the host) sees it changed and leaves without touching the
+   link, so a player who backs out can start again at once with a new address or port. */
+static volatile LONG g_gen;
 static int g_is_host;
 static uint8_t g_mac[6];
 static char g_nick[NICK] = "PLAYER";
@@ -72,6 +88,7 @@ static int g_nhp, g_chp;
 static volatile LONG g_pl_want, g_pl_ok, g_pl_cancel, g_pl_asking;
 static volatile LONG g_pl_restricted;
 
+#ifdef _WIN32
 static int proof_of(const uint8_t nonce[NONCE], const char *pass, uint8_t out[PROOF]) {
     BCRYPT_ALG_HANDLE alg = NULL;
     BCRYPT_HASH_HANDLE h = NULL;
@@ -87,6 +104,17 @@ static int proof_of(const uint8_t nonce[NONCE], const char *pass, uint8_t out[PR
 }
 
 static void new_nonce(uint8_t n[NONCE]) { BCryptGenRandom(NULL, n, NONCE, BCRYPT_USE_SYSTEM_PREFERRED_RNG); }
+#else   /* the same proof: SHA-256 of the nonce, then the password */
+static int proof_of(const uint8_t nonce[NONCE], const char *pass, uint8_t out[PROOF]) {
+    po_sha256 h;
+    po_sha256_init(&h);
+    po_sha256_add(&h, nonce, NONCE);
+    po_sha256_add(&h, pass, strlen(pass));
+    po_sha256_done(&h, out);
+    return 0;
+}
+static void new_nonce(uint8_t n[NONCE]) { posix_random(n, NONCE); }
+#endif
 
 typedef struct msg { struct msg *next; uint8_t from[6]; uint32_t len; uint8_t data[]; } msg;
 static msg *g_qhead, *g_qtail;
@@ -346,7 +374,11 @@ static DWORD WINAPI net_thread(LPVOID arg) {
         for (int i = 0; i <= MAX_CONN; i++) if (g_conn[i].s != INVALID_SOCKET) FD_SET(g_conn[i].s, &rd);
         LeaveCriticalSection(&g_lock);
         struct timeval tv = { 0, 100000 };
+#ifdef _WIN32
         if (rd.fd_count == 0) { Sleep(100); continue; }
+#else
+        if (fdset_empty(&rd)) { Sleep(100); continue; }
+#endif
         if (select(0, &rd, NULL, NULL, &tv) <= 0) continue;
         EnterCriticalSection(&g_lock);
         if (g_listen != INVALID_SOCKET && FD_ISSET(g_listen, &rd)) {
@@ -401,35 +433,95 @@ static int start_host(void) {
     return 0;
 }
 
-static int start_join(const char *host) {
+/* Multi Mode join waits (docs/multimode-direct.md "When a join can't connect"). A host that is
+   there answers a connection in well under a second, even across the world; Windows repeats a
+   lost connection request after 3 s and gives up only after ~21 s. 8 s covers one lost packet
+   without leaving the player on "Awaiting party leader." for Windows' whole wait. Once connected,
+   the host's game answers HELLO at once from its network thread: 10 s is generous. */
+#define JOIN_CONNECT_MS 8000
+#define JOIN_ANSWER_MS  10000
+
+/* Why the last join failed, for the in-game prompt (upper case: the prompt's font). */
+static char g_join_err[64];
+static void join_error(const char *why) {
+    EnterCriticalSection(&g_lock);
+    snprintf(g_join_err, sizeof g_join_err, "%s", why ? why : "");
+    LeaveCriticalSection(&g_lock);
+}
+
+void adhoc_link_last_error(char *out, size_t cap) {
+    EnterCriticalSection(&g_lock);
+    snprintf(out, cap, "%s", g_join_err);
+    LeaveCriticalSection(&g_lock);
+}
+
+static int connect_timed(SOCKET s, const struct sockaddr *a, int alen, DWORD ms) {
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+    int ok = connect(s, a, alen) == 0;
+    if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+        fd_set w, e;
+        FD_ZERO(&w);
+        FD_ZERO(&e);
+        FD_SET(s, &w);
+        FD_SET(s, &e);
+        struct timeval tv = { (long)(ms / 1000), (long)(ms % 1000) * 1000 };
+        if (select(0, NULL, &w, &e, &tv) > 0 && FD_ISSET(s, &w)) {
+            int err = 0, n = sizeof err;
+            ok = getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &n) == 0 && err == 0;
+        }
+    }
+    nb = 0;
+    ioctlsocket(s, FIONBIO, &nb);
+    return ok;
+}
+
+static SOCKET connect_to(const char *host, int port_no) {
     char port[16];
-    snprintf(port, sizeof port, "%d", g_port);
+    snprintf(port, sizeof port, "%d", port_no);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) { lg("cannot find %s", host); return -1; }
+    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+        lg("cannot find %s", host);
+        join_error("ADDRESS NOT FOUND: CHECK IT");
+        return INVALID_SOCKET;
+    }
     SOCKET s = INVALID_SOCKET;
+    const ULONGLONG until = GetTickCount64() + JOIN_CONNECT_MS;
     for (struct addrinfo *r = res; r && s == INVALID_SOCKET; r = r->ai_next) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= until) break;
         s = socket(r->ai_family, r->ai_socktype, r->ai_protocol);
         if (s == INVALID_SOCKET) continue;
-        if (connect(s, r->ai_addr, (int)r->ai_addrlen) != 0) { closesocket(s); s = INVALID_SOCKET; }
+        if (!connect_timed(s, r->ai_addr, (int)r->ai_addrlen, (DWORD)(until - now))) { closesocket(s); s = INVALID_SOCKET; }
     }
     freeaddrinfo(res);
-    if (s == INVALID_SOCKET) { lg("cannot connect to %s port %d", host, g_port); return -1; }
+    if (s == INVALID_SOCKET) {
+        lg("cannot connect to %s port %d (no answer within %d s)", host, port_no, JOIN_CONNECT_MS / 1000);
+        join_error("NOBODY ANSWERED AT THAT ADDRESS AND PORT");
+    }
+    return s;
+}
+
+/* Under g_lock. */
+static void start_join(SOCKET s, const char *host) {
     tune(s);
     g_is_host = 0;
     memset(&g_conn[0], 0, sizeof g_conn[0]);
     g_conn[0].s = s;
     send_frame(s, K_HELLO, g_mac, 6, (const uint8_t *)g_nick, NICK);
     lg("connected to %s port %d, waiting for the host", host, g_port);
-    return 0;
 }
 
 static void tune(SOCKET s) {
     const BOOL one = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
     setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&one, sizeof one);
+#ifndef _WIN32
+    posix_nosigpipe(s);
+#endif
 }
 
 static void start_thread(void) {
@@ -438,12 +530,14 @@ static void start_thread(void) {
 }
 
 static void l_end(void);
+static void teardown(void);
 
 enum { ID_HOST = 101, ID_JOIN, ID_ADDR, ID_PORT, ID_OK, ID_CANCEL, ID_PROMPT };
 static HWND g_dlg;
 static int g_dlg_result;
 static int g_role;
 
+#ifdef _WIN32
 static void my_addresses(char *out, size_t cap) {
     char name[256];
     out[0] = 0;
@@ -461,6 +555,7 @@ static void my_addresses(char *out, size_t cap) {
     }
     freeaddrinfo(res);
 }
+#endif
 
 static int g_ans_host, g_ans_port;
 static char g_ans_addr[256];
@@ -475,13 +570,20 @@ static char g_ans_addr[256];
 #define PAD_CROSS    0x4000u
 #define PAD_SQUARE   0x8000u
 static volatile LONG g_pad_now;
+#ifdef _WIN32
 static uint32_t g_pad_prev;
 static int g_caret;
+#endif
 
 int adhoc_link_pad(uint32_t buttons) {
     InterlockedExchange(&g_pad_now, (LONG)buttons);
+#ifdef _WIN32
     return g_dlg != NULL && IsWindowVisible(g_dlg);
+#else
+    return 0;   /* no address window on Linux: the in-game prompt only */
+#endif
 }
+#ifdef _WIN32
 
 static void pad_step(HWND h) {
     static const char CHARS[] = "0123456789.:abcdef";
@@ -556,6 +658,7 @@ static HWND add(HWND p, const char *cls, const char *text, DWORD style, int x, i
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     return c;
 }
+#endif
 
 static int g_use_prompt;
 static volatile LONG g_prompt_want, g_prompt_answer;
@@ -640,19 +743,31 @@ void adhoc_link_password_answer(int ok, const char *password) {
     LeaveCriticalSection(&g_lock);
 }
 
+/* Sets the state only if no end() came since this ask thread's begin(). */
+static void set_state_for(LONG gen, LONG st) {
+    EnterCriticalSection(&g_lock);
+    if (gen == g_gen) InterlockedExchange(&g_state, st);
+    LeaveCriticalSection(&g_lock);
+}
+
 static DWORD WINAPI ask_thread(LPVOID arg) {
-    (void)arg;
+    const LONG gen = (LONG)(INT_PTR)arg;
     int host = 0, auto_typed = 0;
     char typed[256] = "";
     int tport = g_port;
     const char *auto_pick = getenv("PSP2I_ADHOC");
     const int auto_ok = auto_pick && (!strcmp(auto_pick, "host") || !strncmp(auto_pick, "join:", 5));
+    /* A join through the in-game prompt that can't connect asks again, with why on the prompt:
+       the player tries again, changes the address, or cancels and backs out. */
+    const int retry = g_role == PSP_ADHOC_ROLE_JOIN && g_use_prompt && !auto_ok;
+ask_again:
     if ((g_role == PSP_ADHOC_ROLE_JOIN || g_role == PSP_ADHOC_ROLE_HOST) && g_use_prompt && !auto_ok) {
         InterlockedExchange(&g_prompt_answer, 0);
         InterlockedExchange(&g_prompt_want, 1);
         lg(g_role == PSP_ADHOC_ROLE_HOST ? "asking for the port (in the game window)"
                                          : "asking for the host's address and port (in the game window)");
-        while (g_prompt_answer == 0) Sleep(20);
+        while (g_prompt_answer == 0 && gen == g_gen) Sleep(20);
+        if (gen != g_gen) { lg("the earlier address prompt is dropped (the session ended)"); return 0; }
         g_dlg_result = g_prompt_answer == 1 ? 1 : -1;
         if (g_dlg_result == 1) {
             host = g_role == PSP_ADHOC_ROLE_HOST;
@@ -662,6 +777,7 @@ static DWORD WINAPI ask_thread(LPVOID arg) {
         auto_typed = 1;
         goto answered;
     }
+#ifdef _WIN32
     static int registered;
     if (!registered) {
         WNDCLASSA wc;
@@ -738,28 +854,79 @@ static DWORD WINAPI ask_thread(LPVOID arg) {
         TranslateMessage(&m);
         DispatchMessageA(&m);
     }
+#else   /* no address window: the game's own choice to host, or PSP2I_ADHOC; else the in-game prompt above */
+    g_dlg_result = 0;
+    if (g_role == PSP_ADHOC_ROLE_HOST) {
+        host = 1;
+        auto_typed = 1;
+        lg("hosting (the game's choice)");
+        g_dlg_result = 1;
+    }
+    if (g_dlg_result == 0 && auto_ok) {
+        host = !strcmp(auto_pick, "host");
+        if (!host) snprintf(typed, sizeof typed, "%s", auto_pick + 5);
+        auto_typed = 1;
+        lg("PSP2I_ADHOC=%s: %s without asking", auto_pick, host ? "hosting" : "joining");
+        g_dlg_result = 1;
+    }
+    if (g_dlg_result == 0) { lg("no address window on this system (the in-game prompt is off)"); g_dlg_result = -1; }
+#endif
 answered:
     if (g_dlg_result == 1 && !host && !auto_typed) {
         host = g_ans_host;
         snprintf(typed, sizeof typed, "%s", g_ans_addr);
         tport = g_ans_port;
     }
-    if (g_dlg_result != 1) { lg("cancelled"); InterlockedExchange(&g_state, PSP_ADHOC_LINK_FAILED); return 0; }
-    if (tport > 0 && tport < 65536) g_port = tport;
+    if (gen != g_gen) return 0;
+    if (g_dlg_result != 1) { lg("cancelled"); join_error(""); set_state_for(gen, PSP_ADHOC_LINK_FAILED); return 0; }
+    const int jport = tport > 0 && tport < 65536 ? tport : g_port;
+    /* Connecting can take many seconds (an address nobody answers at): done without the lock, so
+       an end() from the game is never held up by it. */
+    SOCKET js = host || !typed[0] ? INVALID_SOCKET : connect_to(typed, jport);
     EnterCriticalSection(&g_lock);
-    int rc;
+    if (gen != g_gen) {
+        LeaveCriticalSection(&g_lock);
+        if (js != INVALID_SOCKET) closesocket(js);
+        lg("the earlier connection attempt is dropped (the session ended)");
+        return 0;
+    }
+    g_port = jport;
+    int rc = -1;
     if (host) rc = start_host();
     else {
         snprintf(g_addr, sizeof g_addr, "%s", typed);
-        rc = g_addr[0] ? start_join(g_addr) : -1;
+        if (js != INVALID_SOCKET) { start_join(js, g_addr); rc = 0; }
+        else if (retry) {
+            LeaveCriticalSection(&g_lock);
+            if (g_save) g_save(g_addr, g_port);
+            lg("the join could not connect: asking for the address again");
+            goto ask_again;
+        }
+    }
+    if (rc != 0) InterlockedExchange(&g_state, PSP_ADHOC_LINK_FAILED);
+    else {
+        start_thread();
+        if (host) InterlockedExchange(&g_state, PSP_ADHOC_LINK_UP);
     }
     LeaveCriticalSection(&g_lock);
     if (g_save) g_save(g_addr, g_port);
-    if (rc != 0) { InterlockedExchange(&g_state, PSP_ADHOC_LINK_FAILED); return 0; }
-    start_thread();
-    if (host) { InterlockedExchange(&g_state, PSP_ADHOC_LINK_UP); return 0; }
-    for (int i = 0; i < 600 && g_state == PSP_ADHOC_LINK_ASKING; i++) Sleep(100);
-    if (g_state == PSP_ADHOC_LINK_ASKING) {
+    if (rc != 0 || host) return 0;
+    for (int i = 0; i < JOIN_ANSWER_MS / 100 && g_state == PSP_ADHOC_LINK_ASKING && gen == g_gen; i++) Sleep(100);
+    EnterCriticalSection(&g_lock);
+    const int timed_out = gen == g_gen && g_state == PSP_ADHOC_LINK_ASKING;
+    const int closed = gen == g_gen && g_state == PSP_ADHOC_LINK_FAILED;   /* the other end hung up at once */
+    LeaveCriticalSection(&g_lock);
+    if ((timed_out || closed) && retry) {
+        lg(closed ? "the connection closed before the host answered: asking for the address again"
+                  : "the host did not answer within 10 s: asking for the address again");
+        teardown();
+        join_error("CONNECTED, BUT NO GAME ANSWERED THERE");
+        set_state_for(gen, PSP_ADHOC_LINK_ASKING);
+        if (gen == g_gen && g_state == PSP_ADHOC_LINK_ASKING) goto ask_again;
+        return 0;
+    }
+    if (!timed_out) join_error("");
+    if (timed_out) {
         lg("the host did not answer");
         l_end();
         InterlockedExchange(&g_state, PSP_ADHOC_LINK_FAILED);
@@ -770,6 +937,7 @@ answered:
 static void l_begin(int role) {
     if (g_state == PSP_ADHOC_LINK_ASKING) return;
     l_end();
+    g_join_err[0] = '\0';   /* a new Multi Mode entry starts without the last error */
     g_role = role;
     g_room_pass[0] = '\0';
     InterlockedExchange(&g_pw_want, 0);
@@ -783,15 +951,18 @@ static void l_begin(int role) {
     InterlockedExchange(&g_pl_ok, 0);
     InterlockedExchange(&g_pl_cancel, 0);
     InterlockedExchange(&g_pl_asking, 0);
+    InterlockedExchange(&g_prompt_want, 0);
+    InterlockedExchange(&g_prompt_answer, 0);
     InterlockedExchange(&g_state, PSP_ADHOC_LINK_ASKING);
-    HANDLE t = CreateThread(NULL, 0, ask_thread, NULL, 0, NULL);
+    HANDLE t = CreateThread(NULL, 0, ask_thread, (LPVOID)(INT_PTR)g_gen, 0, NULL);
     if (t) CloseHandle(t);
     else InterlockedExchange(&g_state, PSP_ADHOC_LINK_FAILED);
 }
 
 static int l_state(void) { return (int)g_state; }
 
-static void l_end(void) {
+/* Stops the network thread and closes every connection; the state and the session (g_gen) stay. */
+static void teardown(void) {
     if (g_thread) {
         g_stop = 1;
         WaitForSingleObject(g_thread, 2000);
@@ -807,6 +978,20 @@ static void l_end(void) {
     while (g_phead) { msg *n = g_phead->next; free(g_phead); g_phead = n; }
     g_ptail = NULL;
     g_npeers = 0;
+    g_is_host = 0;
+    LeaveCriticalSection(&g_lock);
+}
+
+static void l_end(void) {
+    EnterCriticalSection(&g_lock);
+    InterlockedIncrement(&g_gen);
+    InterlockedExchange(&g_prompt_want, 0);
+    LeaveCriticalSection(&g_lock);
+#ifdef _WIN32
+    if (g_dlg) PostMessageA(g_dlg, WM_CLOSE, 0, 0);
+#endif
+    teardown();
+    EnterCriticalSection(&g_lock);
     if (g_state != PSP_ADHOC_LINK_IDLE) lg("session ended");
     if (InterlockedExchange(&g_pl_restricted, 0)) plugins_restrict(NULL, -1);
     InterlockedExchange(&g_state, PSP_ADHOC_LINK_IDLE);
@@ -878,6 +1063,21 @@ int adhoc_link_players(int *ids, int max, int *self) {
     return n;
 }
 
+int adhoc_link_has(const uint8_t mac[6]) {
+    int has = 0;
+    if (g_state != PSP_ADHOC_LINK_UP) return 0;
+    EnterCriticalSection(&g_lock);
+    for (int i = 0; i < g_npeers && !has; i++) has = !memcmp(g_peers[i].mac, mac, 6);
+    LeaveCriticalSection(&g_lock);
+    return has;
+}
+
+int adhoc_link_status(int *others) {
+    const int up = g_state == PSP_ADHOC_LINK_UP;
+    if (others) *others = up ? adhoc_link_players(NULL, 0, NULL) : 0;
+    return !up ? 0 : g_is_host ? 2 : 1;
+}
+
 int adhoc_link_plugin_send(int to, const char *plugin, const void *data, uint32_t len) {
     if (g_state != PSP_ADHOC_LINK_UP || !plugin || len > FRAME_MAX - 64 - PLUGIN_NAME_LEN || (len && !data)) return -1;
     uint8_t hdr[12 + PLUGIN_NAME_LEN];
@@ -925,18 +1125,42 @@ void adhoc_link_plugin_done(void *data) { free(data); }
 
 const void *adhoc_link_plugin_bytes(void *data) { return ((msg *)data)->data + PLUGIN_NAME_LEN; }
 
+/* The one place the Multi Mode address and port live (adhoc_address=, adhoc_port=): the prompt
+   starts from them, and a settings page can change them. Saved through the save callback; used
+   the next time Multi Mode starts. */
+void adhoc_link_set_address(const char *addr, int port) {
+    EnterCriticalSection(&g_lock);
+    if (addr) snprintf(g_addr, sizeof g_addr, "%s", addr);
+    if (port > 0 && port < 65536) g_port = port;
+    LeaveCriticalSection(&g_lock);
+    if (g_save) g_save(g_addr, g_port);
+}
+
+void adhoc_link_get_address(char *addr, size_t cap, int *port) {
+    EnterCriticalSection(&g_lock);
+    if (addr && cap) snprintf(addr, cap, "%s", g_addr);
+    if (port) *port = g_port;
+    LeaveCriticalSection(&g_lock);
+}
+
 static const psp_adhoc_link LINK = { l_begin, l_state, l_end, l_self, l_peers, l_send, l_recv };
 
 const psp_adhoc_link *adhoc_link_init(HWND owner, const char *addr, int port, const char *nick,
                                       void (*save)(const char *addr, int port), void (*log)(const char *fmt, ...)) {
     static int ready;
     if (!ready) {
+#ifdef _WIN32
         WSADATA w;
         if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return NULL;
+#endif
         InitializeCriticalSection(&g_lock);
         for (int i = 0; i <= MAX_CONN; i++) g_conn[i].s = INVALID_SOCKET;
         uint8_t r[2] = { 0, 0 };
+#ifdef _WIN32
         BCryptGenRandom(NULL, r, 2, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+#else
+        posix_random(r, 2);
+#endif
         const uint8_t mac[6] = { 0x02, 0x50, 0x32, 0x69, r[0], r[1] };
         memcpy(g_mac, mac, 6);
         ready = 1;

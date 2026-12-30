@@ -21,11 +21,6 @@ static int shown(const join_prompt *p, int row) {
     }
 }
 
-static int first_field(const join_prompt *p) {
-    for (int r = JP_ADDR; r <= JP_PASS; r++) if (shown(p, r)) return r;
-    return JP_OK;
-}
-
 void jp_open(join_prompt *p, int host, const char *addr, int port) {
     memset(p, 0, sizeof *p);
     p->mode = host ? JP_HOST : JP_JOIN;
@@ -55,9 +50,21 @@ int jp_port(const join_prompt *p) {
     return v > 0 && v < 65536 ? v : 0;
 }
 
+/* Up/down: field to field, and between the fields and the button row; the two buttons sit side by
+ * side, so left/right moves between them (side()), never up/down. */
 static void move(join_prompt *p, int step) {
-    do p->sel = (p->sel + step + JP_ROWS) % JP_ROWS; while (!shown(p, p->sel));
+    if (p->sel >= JP_OK) {   /* the button row: up to the last field, down to the first */
+        int r = step < 0 ? JP_PASS : JP_ADDR;
+        while (!shown(p, r)) r += step < 0 ? -1 : 1;
+        p->sel = r;
+        return;
+    }
+    int r = p->sel;
+    do r += step; while (r >= JP_ADDR && r <= JP_PASS && !shown(p, r));
+    p->sel = r < JP_ADDR || r > JP_PASS ? JP_OK : r;
 }
+
+static void side(join_prompt *p) { if (p->sel >= JP_OK) p->sel = p->sel == JP_OK ? JP_CANCEL : JP_OK; }
 
 static int answer(join_prompt *p) {
     if (shown(p, JP_PORT) && !jp_port(p)) { p->sel = JP_PORT; return 0; }
@@ -115,7 +122,7 @@ int jp_update(join_prompt *p, uint32_t held, uint32_t latched, uint32_t psp) {
 
     if (press & MI_UP)   move(p, -1);
     if (press & MI_DOWN) move(p, 1);
-    if ((press & (MI_LEFT | MI_RIGHT)) && p->sel >= JP_OK) p->sel = p->sel == JP_OK ? JP_CANCEL : JP_OK;
+    if (press & (MI_LEFT | MI_RIGHT)) side(p);
     if (press & MI_BACK) return cancel(p);
     if (press & MI_CONFIRM) {
         if (is_field(p->sel)) { p->osk = 1; p->osk_shift = 0; }
@@ -131,9 +138,21 @@ int jp_key(join_prompt *p, int ch) {
     if (ch == 27) { if (p->osk) { p->osk = 0; return 0; } return cancel(p); }
     if (ch == '\t' || ch == 4) { move(p, 1); return 0; }
     if (ch == 3) { move(p, -1); return 0; }
+    if (ch == 5 || ch == 6) { side(p); return 0; }   /* the PC keyboard's left/right */
     if (ch == '\b') { backspace(p); return 0; }
     if (ch > ' ' && ch < 127) type(p, (char)ch);
     return 0;
+}
+
+int jp_shown(const join_prompt *p, int row) { return shown(p, row); }
+char jp_osk_char(int shift, int row, int col) { return OSK[shift != 0][row][col]; }
+
+int jp_tap(join_prompt *p, int row) {
+    if (!p->open || !shown(p, row)) return 0;
+    p->sel = row;
+    if (is_field(row)) { p->osk = 1; p->osk_shift = 0; return 0; }
+    p->osk = 0;
+    return row == JP_OK ? answer(p) : cancel(p);
 }
 
 static void fill(menu_image *img, int x, int y, int w, int h, uint32_t argb) {
@@ -156,13 +175,23 @@ static void frame(menu_image *img, int x, int y, int w, int h, uint32_t argb) {
 #define GREY   0x909090u
 #define RED    0xFF6060u
 
-void jp_draw(const join_prompt *p, menu_image *img) {
-    if (!p->open) return;
+static int prompt_note(const join_prompt *p) { return p->mode == JP_PASSWORD || (p->mode == JP_JOIN && p->error[0]); }
+
+/* the frame around the text included */
+void jp_box(const join_prompt *p, int w, int h, int *x, int *y, int *bw, int *bh) {
     int nf = 0;
     for (int f = JP_ADDR; f <= JP_PASS; f++) nf += shown(p, f);
-    const int extra = p->mode == JP_PASSWORD ? 12 : 0;
-    const int bw = 6 * 50, bh = 64 + 14 * nf + extra + (p->osk ? 40 : 0);
-    const int x = (img->w - bw) / 2, y = (img->h - bh) / 2;
+    *bw = 6 * 50 + 2;
+    *bh = 64 + 14 * nf + (prompt_note(p) || p->mode == JP_HOST ? 12 : 0) + (p->osk ? 40 : 0) + 2;
+    *x = (w - *bw) / 2;
+    *y = (h - *bh) / 2;
+}
+
+void jp_draw(const join_prompt *p, menu_image *img, const char *mine) {
+    if (!p->open) return;
+    int x, y, bw, bh;
+    jp_box(p, img->w, img->h, &x, &y, &bw, &bh);
+    x++; y++; bw -= 2; bh -= 2;
     fill(img, x - 1, y - 1, bw + 2, bh + 2, 0xFF6080A0u);
     fill(img, x, y, bw, bh, 0xF0101820u);
     menu_text(img, x + 8, y + 7, p->mode == JP_HOST ? "HOST A SESSION" : p->mode == JP_JOIN ? "JOIN A SESSION"
@@ -172,6 +201,16 @@ void jp_draw(const join_prompt *p, menu_image *img) {
     if (p->mode == JP_PASSWORD) {
         menu_text(img, x + 8, ry, p->wrong ? "WRONG PASSWORD: TRY AGAIN" : "THIS ROOM NEEDS A PASSWORD",
                   p->wrong ? RED : GREY);
+        ry += 12;
+    }
+    if (p->mode == JP_JOIN && p->error[0]) {
+        menu_text(img, x + 8, ry, p->error, RED);
+        ry += 12;
+    }
+    if (p->mode == JP_HOST) {
+        char line[64];
+        snprintf(line, sizeof line, "YOUR ADDRESS: %.34s", mine && mine[0] ? mine : "NO NETWORK FOUND");
+        if (mine) menu_text(img, x + 8, ry, line, GREY);
         ry += 12;
     }
     for (int f = JP_ADDR; f <= JP_PASS; f++) {

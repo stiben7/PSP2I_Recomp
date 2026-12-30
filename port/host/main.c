@@ -18,8 +18,13 @@
 
 #include "recomp_funcs.h"
 #include "input_sdl.h"
+#include "buttons.h"
+#include "texpack.h"
 #include "audio_sdl.h"
 #include "atrac_at3.h"
+#include "psu_music.h"
+#include "psu_song.h"
+#include "psu_sfx.h"
 #include "h264_openh264.h"
 #include "framerate.h"
 #include "menu.h"
@@ -360,7 +365,7 @@ static void draw_overlay_into(menu_image *im) {
 #endif
     plugins_compose(&img);
     menu_draw(&g_menu, &img, framerate_game_fps(), g_menu_key_name);
-    jp_draw(&g_jp, &img);
+    jp_draw(&g_jp, &img, NULL);
     cp_draw(&g_cp, &img);
     if (!g_cp.open && !g_jp.open && !g_menu.open) {
         const char *h;
@@ -526,6 +531,8 @@ static void game_msg(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_CHAR) r = jp_key(&g_jp, (int)wp);
         else if (msg == WM_KEYDOWN && wp == VK_UP) r = jp_key(&g_jp, 3);
         else if (msg == WM_KEYDOWN && wp == VK_DOWN) r = jp_key(&g_jp, 4);
+        else if (msg == WM_KEYDOWN && wp == VK_LEFT) r = jp_key(&g_jp, 5);
+        else if (msg == WM_KEYDOWN && wp == VK_RIGHT) r = jp_key(&g_jp, 6);
         if (r) jp_answered(r);
         return;
     }
@@ -1296,6 +1303,8 @@ static int display_load(void) {
         }
         else if (!strncmp(line, "master_volume=", 14)) g_vol_saved[VOL_MASTER] = vol_parse(line + 14);
         else if (!strncmp(line, "music_volume=", 13))  g_vol_saved[VOL_MUSIC] = vol_parse(line + 13);
+        else if (!strncmp(line, "psu_music=", 10))     psu_music_enable(!strncmp(line + 10, "on", 2));
+        else if (!strncmp(line, "psu_effects=", 12))   psu_sfx_enable(!strncmp(line + 12, "on", 2));
         else if (!strncmp(line, "sfx_volume=", 11))    g_vol_saved[VOL_SFX] = vol_parse(line + 11);
         else if (!strncmp(line, "attenuation=", 12))
             g_att_saved = !strncmp(line + 12, "on", 2) || atoi(line + 12) < 0 ? ATT_ON : ATT_OFF;
@@ -1378,6 +1387,8 @@ static void display_save(int res) {
     fprintf(f, "; volumes 0..100 (%%)\n");
     fprintf(f, "master_volume=%d\nmusic_volume=%d\nsfx_volume=%d\n",
             g_vol_saved[VOL_MASTER] * 10, g_vol_saved[VOL_MUSIC] * 10, g_vol_saved[VOL_SFX] * 10);
+    fprintf(f, "; psu_music: on = clearer recordings of the same music, from PSU (PC) files you put in the psu_music folder; off = the game's own\npsu_music=%s\n", psu_music_enabled() ? "on" : "off");
+    fprintf(f, "; psu_effects: on = clearer recordings of the same sound effects, from psu_sounds.bin; off = the game's own\npsu_effects=%s\n", psu_sfx_enabled() ? "on" : "off");
     fprintf(f, "; attenuation: on = the game gets quieter while another program plays sound (the game's own sound never counts);\n"
                "; how far each kind drops, in dB (0 = not at all, down to -60): sound effects, spoken voice, music\n");
     fprintf(f, "attenuation=%s\n", g_att_saved == ATT_OFF ? "off" : "on");
@@ -1475,7 +1486,7 @@ static void menu_step(void) {
             if (host && plugins_option("adhoc.auto_host")) {
                 adhoc_link_prompt_answer(1, asked, port > 0 ? port : g_adhoc_port, NULL);
                 fprintf(stderr, "adhoc: hosting on port %d without the prompt (a plugin's adhoc.auto_host)\n", port > 0 ? port : g_adhoc_port);
-            } else { jp_open(&g_jp, host, asked, port); ctrl_commit(); }
+            } else { jp_open(&g_jp, host, asked, port); if (!host) adhoc_link_last_error(g_jp.error, sizeof g_jp.error); ctrl_commit(); }
         }
         int wrong = 0;
         if (!g_jp.open && adhoc_link_password_wanted(&wrong)) { jp_open_password(&g_jp, wrong); ctrl_commit(); }
@@ -1568,6 +1579,8 @@ static void menu_step(void) {
     if (fx & MFX_SWAP_OC) {
         g_swap_oc = g_menu.swap_oc;
         input_sdl_set_swap_circle_cross(g_swap_oc);
+        btn_set_swap(g_swap_oc);
+        { extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); }
         if (!g_headless) display_save(g_res_saved);
         fprintf(stderr, "menu: Circle/Cross %s (saved)\n", g_swap_oc ? "swapped" : "normal");
     }
@@ -1703,66 +1716,7 @@ static void update_camera_stick(uint64_t vb) {
     camera_set_stick(rx, ry);
 }
 
-static void remove_party_mac(uint32_t count_at, uint32_t list_at, const uint8_t mac[6]) {
-    uint32_t n = psp_read32(count_at);
-    if (n > 4) n = 4;
-    for (uint32_t i = 1; i < n; i++) {
-        int same = 1;
-        for (int b = 0; b < 6; b++) same &= psp_read8(list_at + i * 8 + (uint32_t)b) == mac[b];
-        if (!same) continue;
-        for (uint32_t k = i; k + 1 < n; k++)
-            for (int b = 0; b < 8; b++) psp_write8(list_at + k * 8 + (uint32_t)b, psp_read8(list_at + (k + 1) * 8 + (uint32_t)b));
-        psp_write32(count_at, n - 1);
-        return;
-    }
-}
-
-static void add_party_mac(uint32_t count_at, uint32_t list_at, const uint8_t mac[6]) {
-    const uint32_t n = psp_read32(count_at);
-    for (uint32_t i = 0; i < n && i < 4; i++) {
-        int same = 1;
-        for (int b = 0; b < 6; b++) same &= psp_read8(list_at + i * 8 + (uint32_t)b) == mac[b];
-        if (same) return;
-    }
-    if (n >= 4) return;
-    for (int b = 0; b < 8; b++) psp_write8(list_at + n * 8 + (uint32_t)b, b < 6 ? mac[b] : 0);
-    psp_write32(count_at, n + 1);
-}
-
-#define PARTY_COUNT   0x08EDAF30u
-#define PARTY_COUNT2  0x08EDAF38u
-#define PARTY_ENTRIES 0x08EDAF3Cu
-#define PARTY_ENTRY   180u
-
-static void party_entry_add(const uint8_t mac[6], const uint8_t *join, uint32_t joinlen) {
-    uint32_t n = psp_read32(PARTY_COUNT);
-    if (joinlen != PARTY_ENTRY || n >= 4) return;
-    for (uint32_t i = 1; i < n; i++) {
-        int same = 1;
-        for (int b = 0; b < 6; b++) same &= psp_read8(PARTY_ENTRIES + i * PARTY_ENTRY + 2 + (uint32_t)b) == mac[b];
-        if (same) return;
-    }
-    for (uint32_t b = 0; b < PARTY_ENTRY; b++) psp_write8(PARTY_ENTRIES + n * PARTY_ENTRY + b, join[b]);
-    psp_write32(PARTY_COUNT, n + 1);
-    psp_write32(PARTY_COUNT2, n + 1);
-}
-
-static void party_entry_remove(const uint8_t mac[6]) {
-    uint32_t n = psp_read32(PARTY_COUNT);
-    if (n > 4) n = 4;
-    for (uint32_t i = 1; i < n; i++) {
-        int same = 1;
-        for (int b = 0; b < 6; b++) same &= psp_read8(PARTY_ENTRIES + i * PARTY_ENTRY + 2 + (uint32_t)b) == mac[b];
-        if (!same) continue;
-        for (uint32_t k = i; k + 1 < n; k++)
-            for (uint32_t b = 0; b < PARTY_ENTRY; b++)
-                psp_write8(PARTY_ENTRIES + k * PARTY_ENTRY + b, psp_read8(PARTY_ENTRIES + (k + 1) * PARTY_ENTRY + b));
-        for (uint32_t b = 0; b < PARTY_ENTRY; b++) psp_write8(PARTY_ENTRIES + (n - 1) * PARTY_ENTRY + b, 0);
-        psp_write32(PARTY_COUNT, n - 1);
-        psp_write32(PARTY_COUNT2, n - 1);
-        return;
-    }
-}
+#include "party_slots.h"
 
 #define FN_IS_INFRA_MODE  0x08957690u
 #define FN_SCRIPT_RETURN  0x08D341ACu
@@ -1774,12 +1728,11 @@ static void hook_is_infra_mode(void (*original)(void)) {
     ret();
 }
 
-static void adhoc_late_member(const uint8_t mac[6], int joined, const uint8_t *join, uint32_t joinlen) {
-    if (joined) {
-        add_party_mac(0x08EDAD40u, 0x08EDAD44u, mac);
-        add_party_mac(0x08EE0FF4u, 0x08EE0FF8u, mac);
-        party_entry_add(mac, join, joinlen);
-        g_late_slot = (int)psp_read32(PARTY_COUNT) - 1;
+/* slot: where the player goes in the party (1 to 3); 0 = this player left */
+static void adhoc_late_member(const uint8_t mac[6], int slot, const uint8_t *join, uint32_t joinlen) {
+    if (slot > 0) {
+        party_slot_join((uint32_t)slot, join, joinlen);
+        g_late_slot = slot;
         g_late_notice_slot = g_late_slot;
         g_late_refresh[1] = psp_sched_vblank_count() + LATE_REFRESH_VB2;
 
@@ -1790,12 +1743,10 @@ static void adhoc_late_member(const uint8_t mac[6], int joined, const uint8_t *j
         }
 
     } else {
-        remove_party_mac(0x08EDAD40u, 0x08EDAD44u, mac);
-        remove_party_mac(0x08EE0FF4u, 0x08EE0FF8u, mac);
-        party_entry_remove(mac);
+        party_slot_leave();
     }
     gamelog_note("[adhoc] player %02X:%02X:%02X:%02X:%02X:%02X %s the party lists (now %u / %u, party %u)",
-                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], joined ? "added to" : "removed from",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], slot > 0 ? "added to" : "removed from",
                  psp_read32(0x08EDAD40u), psp_read32(0x08EE0FF4u), psp_read32(PARTY_COUNT));
 }
 
@@ -3272,6 +3223,15 @@ int main(int argc, char **argv) {
         gl_ge_set_render_rows(menu_render_scale_rows(g_rscale));
         if (g_rscale != RS_NATIVE) fprintf(stderr, "gl: render scale %s (%d rows)\n", menu_render_scale_name(g_rscale), menu_render_scale_rows(g_rscale));
     }
+    if (g_renderer == REN_GL) {   /* the HD texture pack from the game folder, with its UI layer on, as sdl_main.c does (OpenGL only) */
+        char d[1200];
+        snprintf(d, sizeof d, "%s/TEXTURES/NPJH50332", dir);
+        if (texpack_open(d) <= 0) {
+            snprintf(d, sizeof d, "%s/textures", dir);
+            if (texpack_open(d) <= 0) fprintf(stderr, "texpack: no HD texture pack found\n");
+        }
+        texpack_set_hdui(1);
+    }
     if (g_renderer == REN_GL && (gl_platform_init() != 0 || gl_ge_init() != 0)) {
         fprintf(stderr, "psp2i: OpenGL unavailable; falling back to Direct3D 11\n");
         g_renderer = REN_D3D11;
@@ -3297,6 +3257,14 @@ int main(int argc, char **argv) {
     audio_init(want_audio == 1 || (want_audio < 0 && !g_headless));
     audio_set_tap(plugins_audio_feed);
     atrac_at3_init(dir);
+    psu_song_init();
+    {
+        char mp[1100];
+        snprintf(mp, sizeof mp, "%s\\psu_music", dir);
+        psu_music_set_dir(mp);
+        snprintf(mp, sizeof mp, "%s\\psu_sounds.bin", dir);
+        psu_sfx_open(mp);
+    }
     {
         char kpath[1100], err[256];
         snprintf(kpath, sizeof kpath, "%s\\keys\\psp_keys.txt", dir);
@@ -3334,6 +3302,7 @@ int main(int argc, char **argv) {
     g_menu.att = g_att_saved;
     g_menu.swap_oc = g_swap_oc;
     input_sdl_set_swap_circle_cross(g_swap_oc);
+    btn_set_swap(g_swap_oc);
     audio_apply();
     {
         char fonts_dir[700], pgf_dir[700];

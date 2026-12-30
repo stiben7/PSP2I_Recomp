@@ -10,6 +10,9 @@
 #include <psprecomp/mem.h>
 
 #include "atrac_at3.h"
+#include "psu_music.h"
+#include "psu_song.h"
+#include "psu_sfx.h"
 #ifdef SDL_PLATFORM_ANDROID
 #include "h264_mediacodec.h"
 #endif
@@ -21,10 +24,11 @@
 #include "gl_ge.h"
 #include "gl_load.h"
 #include "menu.h"
-#ifdef SDL_PLATFORM_ANDROID
 #include "ui_android.h"
-#include "perf_android.h"
+#include "savekeys.h"
 #include "texpack.h"
+#ifdef SDL_PLATFORM_ANDROID
+#include "perf_android.h"
 #include "movie_hd.h"
 #include "font_hd.h"
 #include "textlog.h"
@@ -34,6 +38,13 @@
 #include "extra_pa.h"
 #include "eyepatch.h"
 #endif
+
+#include "multi.h"
+#include "menu_sounds.h"
+#include "game_kb.h"
+#include "buttons.h"
+void gl_ge_reload_pack(void);   /* gl_ge.c */
+int target_lock_in_play(void);   /* target_lock.c */
 
 #include <math.h>
 #include <stdio.h>
@@ -162,16 +173,19 @@ enum { C_STICK, C_UP, C_DOWN, C_LEFT, C_RIGHT, C_TRI, C_CIR, C_CRO, C_SQU, C_L, 
        C_L2, C_R2, C_L3, C_R3, C_RSTICK,   /* the full layout only */
        C_MENU, C_COUNT };
 static int g_lay_full = -1;
+/* the full on-screen pad is an Android setting */
+static int full_pad(void) {
 #ifdef SDL_PLATFORM_ANDROID
-int ui_touch_full(void);
+    return ui_touch_full();
 #else
-static int ui_touch_full(void) { return 0; }
+    return 0;
 #endif
+}
 static control g_ctl[C_COUNT];
 static int g_lay_w, g_lay_h;
 
 static void layout(int w, int h) {
-    const int full = ui_touch_full();
+    const int full = full_pad();
     if (w == g_lay_w && h == g_lay_h && full == g_lay_full) return;
     g_lay_w = w; g_lay_h = h; g_lay_full = full;
     const float u = (float)(h < w ? h : w);
@@ -217,6 +231,10 @@ static int g_touch_on = 1;
 static int g_fps_on = 1;
 static int g_ge_thread_ini = 1;
 static int g_swap_oc;
+/* Circle and Cross change places: what is pressed (pad or screen) -> what the game gets, and back */
+static uint32_t swap_bits(uint32_t b) {
+    return g_swap_oc && ((b & P_CIRCLE) != 0) != ((b & P_CROSS) != 0) ? b ^ (P_CIRCLE | P_CROSS) : b;
+}
 static fps_meter g_fm;
 static int g_touch_shown = 1;
 static uint32_t g_touch_bits;
@@ -324,7 +342,7 @@ static void touch_state(uint8_t *ax, uint8_t *ay) {
         }
         for (int c = C_UP; c < C_RSTICK; c++) if (g_ctl[c].rx > 0 && hit(&g_ctl[c], g_finger[i].x, g_finger[i].y)) { bits |= g_ctl[c].bit; xb |= g_ctl[c].xbit; }
     }
-    g_touch_bits = g_touch_on ? bits : 0;
+    g_touch_bits = g_touch_on ? swap_bits(bits) : 0;   /* the drawn buttons keep their places and signs */
     g_touch_x = g_touch_on ? xb : 0;
     g_knob_x = kx; g_knob_y = ky;       /* the cap is drawn where the thumb is */
     touch_curve(&kx, &ky, TOUCH_START);
@@ -360,19 +378,20 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
     g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = g_l3 = 0;
 #ifndef SDL_PLATFORM_ANDROID
     const bool *keys = SDL_GetKeyboardState(NULL);
-    if (SDL_GetKeyboardFocus() == g_win) {
+    if (SDL_GetKeyboardFocus() == g_win && !multi_prompt_open()) {   /* the prompt gets typed keys as events */
         static const struct { SDL_Scancode key; uint32_t bit; } keyboard[] = {
             {SDL_SCANCODE_UP, P_UP}, {SDL_SCANCODE_DOWN, P_DOWN},
             {SDL_SCANCODE_LEFT, P_LEFT}, {SDL_SCANCODE_RIGHT, P_RIGHT},
             {SDL_SCANCODE_X, P_CIRCLE}, {SDL_SCANCODE_Z, P_CROSS},
-            {SDL_SCANCODE_A, P_SQUARE}, {SDL_SCANCODE_S, P_TRIANGLE},
+            {SDL_SCANCODE_L, P_CIRCLE}, {SDL_SCANCODE_K, P_CROSS},     /* I J K L = the four buttons as they sit on the PSP */
+            {SDL_SCANCODE_J, P_SQUARE}, {SDL_SCANCODE_I, P_TRIANGLE},
             {SDL_SCANCODE_Q, P_L}, {SDL_SCANCODE_E, P_R},
             {SDL_SCANCODE_RETURN, P_START}, {SDL_SCANCODE_RSHIFT, P_SELECT}
         };
         for (size_t k = 0; k < sizeof keyboard / sizeof keyboard[0]; ++k)
             if (keys[keyboard[k].key]) bits |= keyboard[k].bit;
-        *ax = 128 + 127 * (keys[SDL_SCANCODE_L] - keys[SDL_SCANCODE_J]);
-        *ay = 128 + 127 * (keys[SDL_SCANCODE_K] - keys[SDL_SCANCODE_I]);
+        *ax = 128 + 127 * (keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]);
+        *ay = 128 + 127 * (keys[SDL_SCANCODE_S] - keys[SDL_SCANCODE_W]);
     }
 #endif
     if (bits & P_L) g_l1 = 1;   /* keyboard L / R count as the shoulder buttons */
@@ -395,8 +414,7 @@ static uint32_t pad_state(uint8_t *ax, uint8_t *ay, uint8_t *rx, uint8_t *ry) {
         if (SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_LEFT_STICK)) g_l3 = 1;
     }
     if (bits || best > 6000 || rbest > 6000) g_touch_shown = 0;
-    if (g_swap_oc && ((bits & P_CIRCLE) != 0) != ((bits & P_CROSS) != 0)) bits ^= P_CIRCLE | P_CROSS;
-    return bits;
+    return swap_bits(bits);
 }
 
 static int g_pad_toggle_edge(void) {
@@ -406,14 +424,67 @@ static int g_pad_toggle_edge(void) {
     return edge;
 }
 
+/* A key pressed while Multi Mode's prompt is open: 1 = the prompt took it. */
+static int prompt_key(const SDL_KeyboardEvent *k) {
+    if (!multi_prompt_open()) return 0;
+    switch (k->key) {
+    case SDLK_RETURN: case SDLK_KP_ENTER: return k->repeat || multi_key('\r');
+    case SDLK_ESCAPE: case SDLK_AC_BACK:  return k->repeat || multi_key(27);
+    case SDLK_BACKSPACE: return multi_key('\b');
+    case SDLK_TAB:   return multi_key('\t');
+    case SDLK_UP:    return multi_key(3);
+    case SDLK_DOWN:  return multi_key(4);
+    case SDLK_LEFT:  return multi_key(5);
+    case SDLK_RIGHT: return multi_key(6);
+    default: break;
+    }
+    if (k->mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {   /* Ctrl/Cmd+V: an address from a chat */
+        if (k->key == SDLK_V && !k->repeat) {
+            char *t = SDL_GetClipboardText();
+            for (const char *c = t; c && *c; c++) if (*c > ' ' && *c < 127) multi_key(*c);
+            SDL_free(t);
+        }
+        return 1;
+    }
+    const SDL_Keycode c = SDL_GetKeyFromScancode(k->scancode, k->mod, false);
+    if (c > ' ' && c < 127) multi_key((int)c);
+    return 1;
+}
+
+/* The same for the game's own text entry while our keyboard is over it. */
+static int text_key(const SDL_KeyboardEvent *k) {
+    if (gkb_open() != 1) return 0;
+    switch (k->key) {
+    case SDLK_RETURN: case SDLK_KP_ENTER: return k->repeat || gkb_type('\r');
+    case SDLK_ESCAPE: case SDLK_AC_BACK:  return k->repeat || gkb_type(27);
+    case SDLK_BACKSPACE: return gkb_type('\b');
+    case SDLK_TAB:   return gkb_type('\t');
+    case SDLK_LEFT:  return gkb_type(5);
+    case SDLK_RIGHT: return gkb_type(6);
+    default: break;
+    }
+    if (k->mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) return 0;
+    const SDL_Keycode c = SDL_GetKeyFromScancode(k->scancode, k->mod, false);
+    return c >= ' ' && c < 127 ? gkb_type((int)c) : 0;
+}
+
 static void pump_events(void) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_EVENT_QUIT: psp_request_exit(); break;
         case SDL_EVENT_KEY_DOWN:
+            if (text_key(&e.key) || prompt_key(&e.key)) break;
             if (!e.key.repeat && (e.key.key == SDLK_AC_BACK || e.key.key == SDLK_F1)) g_menu_latched |= MI_TOGGLE;
             break;
+#ifndef SDL_PLATFORM_ANDROID
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (multi_prompt_open() && e.button.button == SDL_BUTTON_LEFT) {
+                const float d = SDL_GetWindowPixelDensity(g_win);
+                ui_touch(0, -1, e.button.x * d, e.button.y * d);
+            }
+            break;
+#endif
         case SDL_EVENT_FINGER_DOWN:   touch_event(&e.tfinger, 1, 0); break;
         case SDL_EVENT_FINGER_MOTION: touch_event(&e.tfinger, 0, 0); break;
         case SDL_EVENT_FINGER_UP:
@@ -516,7 +587,7 @@ static void draw_controls(int cw, int ch) {
 #ifdef SDL_PLATFORM_ANDROID
         if (i == C_MENU) continue;
 #endif
-        const float a = (c->bit && (g_touch_bits & c->bit)) ? pressed : base;
+        const float a = (c->bit && (swap_bits(g_touch_bits) & c->bit)) ? pressed : base;
         if (pc) draw_shape(cw, ch, c->shape, c->cx, c->cy, c->rx, c->ry, PRESET[pc][0], PRESET[pc][1], PRESET[pc][2], a);
         else    draw_shape(cw, ch, c->shape, c->cx, c->cy, c->rx, c->ry, c->r, c->g, c->b, a);
     }
@@ -537,7 +608,7 @@ int sdl_pad_view(pad_view *v, int max, float knob[4], float *alpha, int *preset)
     if (!g_touch_on || !g_touch_shown || max < n) return 0;
     for (int i = 0; i < n; i++) {
         const control *c = &g_ctl[i];
-        v[i] = (pad_view){ c->cx, c->cy, c->rx, c->ry, c->r, c->g, c->b, (c->bit && (g_touch_bits & c->bit)) || (c->xbit && (g_touch_x & c->xbit)) };
+        v[i] = (pad_view){ c->cx, c->cy, c->rx, c->ry, c->r, c->g, c->b, (c->bit && (swap_bits(g_touch_bits) & c->bit)) || (c->xbit && (g_touch_x & c->xbit)) };
     }
     knob[0] = g_knob_x; knob[1] = g_knob_y; knob[2] = g_knob2_x; knob[3] = g_knob2_y;
     *alpha = (float)g_menu.touch_alpha / 10.0f;
@@ -548,9 +619,11 @@ int sdl_pad_view(pad_view *v, int max, float knob[4], float *alpha, int *preset)
 
 static uint32_t g_menu_box[SCREEN_W * SCREEN_H];
 static int g_menu_bx, g_menu_by, g_menu_bw, g_menu_bh;
+static volatile int g_no_font;
 static void menu_make(void) {
     g_menu_bw = 0;
-    if (!g_menu.open || g_vw <= 0) return;
+    const int asking = multi_prompt_open() && g_no_font;   /* else drawn in the panel's style (ui_draw_prompt) */
+    if ((!g_menu.open && !asking) || g_vw <= 0) return;
     static uint32_t px[SCREEN_W * SCREEN_H];
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) px[i] = 0xFF000000u;
     menu_image img = { px, SCREEN_W, SCREEN_H };
@@ -560,7 +633,9 @@ static void menu_make(void) {
     menu_draw(&g_menu, &img, framerate_game_fps(), "F1");
 #endif
     int bx, by, bw, bh;
-    menu_box(&g_menu, SCREEN_W, SCREEN_H, &bx, &by, &bw, &bh);
+    if (asking) jp_box(multi_prompt(), SCREEN_W, SCREEN_H, &bx, &by, &bw, &bh);
+    else menu_box(&g_menu, SCREEN_W, SCREEN_H, &bx, &by, &bw, &bh);
+    if (asking) jp_draw(multi_prompt(), &img, multi_my_address());
     if (bx < 0) { bw += bx; bx = 0; }
     if (by < 0) { bh += by; by = 0; }
     if (bx + bw > SCREEN_W) bw = SCREEN_W - bx;
@@ -577,6 +652,9 @@ static void menu_show(int vx, int vy, int vw, int vh, int cw, int ch) {
 
 static uint32_t g_frame[SCREEN_W * SCREEN_H];
 static int g_have_frame;
+#ifndef SDL_PLATFORM_ANDROID
+static void test_shot(int cw, int ch);
+#endif
 
 static int grab_frame(uint32_t addr, uint32_t stride, uint32_t fmt) {
     const int bpp = fmt == 3 ? 4 : 2;
@@ -657,6 +735,9 @@ static void present_gl(void) {
     fps_overlay_draw(vx, vy, vw, cw, ch);
     draw_controls(cw, ch);
     menu_show(vx, vy, vw, vh, cw, ch);
+    if (multi_prompt_open() || gkb_has_ui()) { if (ui_has_font()) ui_draw_prompt(cw, ch); else g_no_font = 1; }
+    ui_draw_toast(cw, ch);
+    test_shot(cw, ch);
 #endif
     SDL_GL_SwapWindow(g_win);
 }
@@ -731,13 +812,90 @@ static void diag_note(uint64_t present_ns) {
     g_diag_t0 = now; g_diag_flips0 = flips; g_diag_present_ns = 0;
 }
 
+#ifndef SDL_PLATFORM_ANDROID
+/* Testing with no window focus (PSP2I_TEST=1): <data>/test_pad holds "hex-buttons vblanks [stick-x stick-y]" lines, played one after
+   another; test_keys is typed into Multi Mode's prompt; test_shot asks for a picture (test_shot.bmp). */
+static int path_exists(const char *p);
+static int g_test = -1;
+static volatile int g_test_shot;
+static uint32_t test_pad(uint8_t *ax, uint8_t *ay) {
+    static struct { uint32_t bits; int n, x, y; } q[256];
+    static int head, count;
+    static unsigned tick;
+    if (g_test < 0) { const char *e = getenv("PSP2I_TEST"); g_test = e && *e == '1'; }
+    if (!g_test) return 0;
+    char p[1100], line[256];
+    if (tick++ % 10 == 0) {
+        snprintf(p, sizeof p, "%s/test_pad", g_base);
+        FILE *f = head == count ? fopen(p, "r") : NULL;
+        if (f) {
+            head = count = 0;
+            while (count < 256 && fgets(line, sizeof line, f)) { q[count].x = q[count].y = 128; if (sscanf(line, "%x %d %d %d", &q[count].bits, &q[count].n, &q[count].x, &q[count].y) >= 2) count++; }
+            fclose(f);
+            remove(p);
+        }
+        snprintf(p, sizeof p, "%s/test_keys", g_base);
+        if ((f = fopen(p, "r"))) {
+            for (int c; (c = fgetc(f)) != EOF; ) multi_key(c == '\n' ? '\r' : c);
+            fclose(f);
+            remove(p);
+        }
+        snprintf(p, sizeof p, "%s/test_shot", g_base);
+        if (path_exists(p)) { remove(p); g_test_shot = 1; }
+    }
+    if (head == count) return 0;
+    const uint32_t b = q[head].bits;
+    if (q[head].x != 128 || q[head].y != 128) { *ax = (uint8_t)q[head].x; *ay = (uint8_t)q[head].y; }
+    if (--q[head].n <= 0) head++;
+    return b;
+}
+static void test_shot(int cw, int ch) {
+    if (!g_test_shot) return;
+    g_test_shot = 0;
+    char tp[1100];
+    snprintf(tp, sizeof tp, "%s/test_panel", g_base);   /* holds a page number: that settings page is in the picture */
+    FILE *tf = fopen(tp, "r");
+    int tab = 0;
+    if (tf) { if (fscanf(tf, "%d", &tab) == 1) ui_test_panel(&g_menu, cw, ch, tab); fclose(tf); }
+    SDL_Surface *s = SDL_CreateSurface(cw, ch, SDL_PIXELFORMAT_RGBA32);
+    if (!s) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glReadPixels(0, 0, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
+    SDL_FlipSurface(s, SDL_FLIP_VERTICAL);
+    char p[1100], t[1110];
+    snprintf(p, sizeof p, "%s/test_shot.bmp", g_base);
+    snprintf(t, sizeof t, "%s.new", p);
+    if (SDL_SaveBMP(s, t)) rename(t, p);
+    SDL_DestroySurface(s);
+}
+#endif
+
+/* Everywhere the same two buttons: the game's Circle chooses, its Cross goes back (the swap changes both places). */
+static int text_frame(uint32_t b, int l2, int r2, int covered) {
+    return gkb_frame(b, l2, r2, covered);
+}
+
+static int ask_frame(uint32_t b, uint8_t ax, uint8_t ay) {
+    return multi_frame(b, menu_inputs_from_psp(b, ax, ay));
+}
+
 static void on_vblank(void) {
     pump_events();
     uint8_t ax = 128, ay = 128, rx = 128, ry = 128, tx, ty;
     uint32_t pad = pad_state(&ax, &ay, &rx, &ry);
+#ifndef SDL_PLATFORM_ANDROID
+    pad |= test_pad(&ax, &ay);
+#endif
     const uint8_t pax = ax, pay = ay;
 #ifdef SDL_PLATFORM_ANDROID
     {
+        static int sounds_saved, sounds_wait;
+        if (!sounds_saved && ++sounds_wait % 300 == 0) {   /* the launcher's menu sounds, from this copy of the game */
+            char sd[1000];
+            const char *own = SDL_GetAndroidInternalStoragePath();
+            snprintf(sd, sizeof sd, "%s/menu_sounds", own ? own : "");
+            sounds_saved = !own || menu_sounds_save(sd);
+        }
         int npads = 0;
         for (int i = 0; i < MAX_PADS; i++) if (g_pad[i]) npads++;
         g_touch_shown = g_touch_on && ui_touch_controls_visible(npads);
@@ -802,7 +960,15 @@ static void on_vblank(void) {
                 if (stat(dp, &dst) == 0) { remove(dp); extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); }
             }
         }
-        const uint32_t game = ui_frame(pad | g_touch_bits, npads, toggle, &fx);
+        uint32_t to_ui = pad | g_touch_bits;
+        uint32_t kb = to_ui & ~(uint32_t)(P_L | P_R);   /* L1/R1 alone: L2, R2 and R3 press L and R as well */
+        if (g_l1 || (g_touch_bits & P_L)) kb |= P_L;
+        if (g_r1 || (g_touch_bits & P_R)) kb |= P_R;
+        if (text_frame(kb, g_l2, g_r2, ui_is_open())) { to_ui = 0; g_touch_bits = 0; g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = g_l3 = 0; }
+        const int asking = ask_frame(to_ui, multi_prompt_open() ? 128 : ax, multi_prompt_open() ? 128 : ay);
+        if (asking) { to_ui = 0; g_r1 = g_r2 = g_l1 = g_l2 = g_r3 = g_l3 = 0; ax = ay = rx = ry = 128; }
+        ui_set_in_play(target_lock_in_play());
+        const uint32_t game = ui_frame(to_ui, npads, toggle && !asking, &fx);
 #ifdef PSP2I_PAREC
         parec_frame(game, g_r1, g_r2);
 #endif
@@ -853,7 +1019,34 @@ static void on_vblank(void) {
 #endif
     touch_state(&tx, &ty);
     if (tx != 128 || ty != 128) { ax = tx; ay = ty; }
-    const uint32_t held = menu_inputs_from_psp(pad, pax, pay) | (g_pad_toggle ? MI_TOGGLE : 0);
+    const int typing = text_frame(pad | g_touch_bits, g_l2, g_r2, g_menu.open);
+    if (typing) { pad = 0; g_touch_bits = 0; }
+    if (gkb_has_ui()) {   /* a test of the Android keyboard: a file named test_call stands for a tap on its button */
+        ui_set_in_play(target_lock_in_play());
+        static unsigned n;
+        char cp[1100];
+        struct stat cst;
+        snprintf(cp, sizeof cp, "%s/test_call", g_base);
+        if (++n % 15 == 0 && stat(cp, &cst) == 0) { remove(cp); gkb_call(); }
+        snprintf(cp, sizeof cp, "%s/test_tap", g_base);    /* x y in thousandths of the window */
+        FILE *tf = n % 15 == 0 ? fopen(cp, "r") : NULL;
+        if (tf) {
+            int tx = 0, ty = 0, tw = 0, th = 0;
+            if (fscanf(tf, "%d %d", &tx, &ty) == 2) { SDL_GetWindowSizeInPixels(g_win, &tw, &th); ui_touch(0, 77, (float)(tx * tw) / 1000, (float)(ty * th) / 1000); ui_touch(2, 77, (float)(tx * tw) / 1000, (float)(ty * th) / 1000); }
+            fclose(tf); remove(cp);
+        }
+        snprintf(cp, sizeof cp, "%s/test_buttons", g_base);   /* holds the button type, + 4: Circle and Cross swapped */
+        FILE *bf = n % 15 == 0 ? fopen(cp, "r") : NULL;
+        if (bf) { int t = 0; if (fscanf(bf, "%d", &t) != 1) t = 0; fclose(bf); remove(cp); btn_set_type(t & 3); g_swap_oc = g_menu.swap_oc = t >> 2 & 1; btn_set_swap(g_swap_oc); gl_ge_reload_pack(); }
+        snprintf(cp, sizeof cp, "%s/test_watch", g_base);     /* logs every texture drawn from now on */
+        if (n % 15 == 0 && remove(cp) == 0) { extern volatile int texpack_watch; extern int texpack_watch_gen; texpack_watch_gen++; texpack_watch = 1 << 20; fprintf(stderr, "texwatch: start\n"); }
+        snprintf(cp, sizeof cp, "%s/test_join", g_base);   /* holds 0 join, 1 host or 2 password: that window opens */
+        FILE *jf = n % 15 == 0 ? fopen(cp, "r") : NULL;
+        if (jf) { int kind = 0; if (fscanf(jf, "%d", &kind) != 1) kind = 0; fclose(jf); remove(cp); multi_test_prompt(kind); }
+    }
+    const int asking = ask_frame(pad | g_touch_bits, typing ? 128 : pax, typing ? 128 : pay);
+    if (asking) { pad = 0; g_touch_bits = 0; g_menu_latched = 0; ax = ay = rx = ry = 128; }
+    const uint32_t held = asking ? 0 : menu_inputs_from_psp(pad, pax, pay) | (g_pad_toggle ? MI_TOGGLE : 0);
     const int fx = menu_update(&g_menu, held, g_menu_latched) | g_menu_fx;
     g_menu_latched = 0;
     g_menu_fx = 0;
@@ -924,7 +1117,11 @@ static int read_ini(int *fps) {
         line[strcspn(line, "\r\n")] = '\0';
 #ifdef SDL_PLATFORM_ANDROID
         if (ui_ini_line(line)) continue;
+#else
+        if (!strncmp(line, "psu_music=", 10)) { psu_music_enable(!strncmp(line + 10, "on", 2)); continue; }
+        if (!strncmp(line, "psu_effects=", 12)) { psu_sfx_enable(!strncmp(line + 12, "on", 2)); continue; }
 #endif
+        if (multi_ini_line(line)) continue;
         if (!strncmp(line, "fps=", 4)) *fps = atoi(line + 4) >= 60 ? 60 : 30;
         else if (!strncmp(line, "render_scale=", 13))
             g_rscale = !strncmp(line + 13, "1440", 4) ? RS_1440P : !strncmp(line + 13, "1080", 4) ? RS_1080P : !strncmp(line + 13, "720", 3) ? RS_720P : RS_NATIVE;
@@ -952,20 +1149,32 @@ static int path_exists(const char *p) { return SDL_GetPathInfo(p, NULL); }
 
 /* The game's system message box (sceUtilityMsgDialog), e.g. "no save data": shown natively.
    Runs on the game's thread, which waits for the answer as the PSP's dialog would. */
-static int g_save_keys;
+static int g_save_keys;        /* the keys file was read */
+static char g_save_keys_bad[160];   /* why the game cannot use the one there is ("" if it can) */
 
 static void ms_log_line(const char *line) { fprintf(stderr, "ms: %s\n", line); }
 
 static int msgdialog_show(const char *text_in, int yes_no, int default_no) {
-    char text[1400];
-    snprintf(text, sizeof text, "%s", text_in);
-    if (!g_save_keys && strstr(text_in, "no saved data")) {
-        char dir[1200];
-        snprintf(dir, sizeof dir, "%s/GameData/ms/PSP/SAVEDATA", g_base);
-        if (path_exists(dir))
-            snprintf(text, sizeof text, "%s\n\nSaves copied from PPSSPP or a PSP are encrypted. PSP2i can read them "
-                     "once your keys file is at:\n%s/keys/psp_keys.txt", text_in, g_base);
+    if (!yes_no && strstr(text_in, "no saved data")) {   /* a toast: nothing to answer, the game goes back to its menu */
+        char t[300];
+        if (!psp_savedata_unreadable()) snprintf(t, sizeof t, "There is no saved data");
+#ifdef PSP2I_BUILTIN_KEYS
+        else snprintf(t, sizeof t, "This save could not be opened\nWhy: %s. The save is not changed", g_save_keys ? "your keys file does not fit it" : "it is damaged");
+#else
+        else if (g_save_keys_bad[0]) snprintf(t, sizeof t, "This save is locked: your keys file was rejected\nWhy: %s", g_save_keys_bad);
+        else if (g_save_keys) snprintf(t, sizeof t, "This save is locked: your keys file does not fit it\nWhy: its keys are not the PSP's real ones. The save is not changed");
+        else snprintf(t, sizeof t, "This save is locked: there is no keys file\n"
+#ifdef SDL_PLATFORM_ANDROID
+                      "What to do: Settings > Saves > No keys file?"
+#else
+                      "Turn EncryptSave off in PPSSPP and save again, or add a psp_keys.txt to the keys folder"
+#endif
+                      );
+#endif
+        ui_toast(t, 7000);
+        return PSP_MSGDIALOG_YES;
     }
+    const char *text = text_in;
     const SDL_MessageBoxButtonData yn[] = {
         { default_no ? 0 : SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, PSP_MSGDIALOG_YES, "Yes" },
         { (default_no ? SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT : 0) | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, PSP_MSGDIALOG_NO, "No" },
@@ -1026,12 +1235,41 @@ static int import_thread(void *arg) {
     JNIEnv *env;
     jclass c = activity_class(&env);
     if (!c) return 0;
-    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack */
-    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
+    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack, 3 the guide for saves without keys */
+    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 3 ? "saveGuide" : what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
     if (m) (*env)->CallStaticVoidMethod(env, c, m);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, c);
     return 0;
+}
+/* PSP2iActivity's checks and messages for imports */
+JNIEXPORT jstring JNICALL Java_com_psp2i_recomp_PSP2iActivity_keysProblem(JNIEnv *env, jclass c, jbyteArray file) {
+    char why[160];
+    (void)c;
+    const jsize n = (*env)->GetArrayLength(env, file);
+    jbyte *b = (*env)->GetByteArrayElements(env, file, NULL);
+    if (!b) return NULL;
+    const int bad = savekeys_problem((const uint8_t *)b, (size_t)n, why, sizeof why);
+    (*env)->ReleaseByteArrayElements(env, file, b, JNI_ABORT);
+    return bad ? (*env)->NewStringUTF(env, why) : NULL;
+}
+JNIEXPORT jboolean JNICALL Java_com_psp2i_recomp_PSP2iActivity_sfoEncrypted(JNIEnv *env, jclass c, jbyteArray file) {
+    (void)c;
+    const jsize n = (*env)->GetArrayLength(env, file);
+    jbyte *b = (*env)->GetByteArrayElements(env, file, NULL);
+    if (!b) return JNI_FALSE;
+#ifdef PSP2I_BUILTIN_KEYS
+    const int e = 0;   /* the game opens these itself */
+#else
+    const int e = savekeys_sfo_encrypted((const uint8_t *)b, (size_t)n);
+#endif
+    (*env)->ReleaseByteArrayElements(env, file, b, JNI_ABORT);
+    return e ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL Java_com_psp2i_recomp_PSP2iActivity_gameToast(JNIEnv *env, jclass c, jstring text) {
+    (void)c;
+    const char *t = (*env)->GetStringUTFChars(env, text, NULL);
+    if (t) { ui_toast(t, 7000); (*env)->ReleaseStringUTFChars(env, text, t); }
 }
 void android_import(int what) {   /* the Java side ignores a second press while its picker is up */
     SDL_Thread *t = SDL_CreateThread(import_thread, "import", (void *)(intptr_t)what);
@@ -1101,6 +1339,7 @@ static void write_ini(void) {
         while (fgets(line, sizeof line, in)) {
             int ours = 0;
             for (size_t k = 0; k < sizeof OURS / sizeof OURS[0] && !ours; k++) ours = !strncmp(line, OURS[k], strlen(OURS[k]));
+            if (multi_ini_owns(line)) ours = 1;
 #ifdef SDL_PLATFORM_ANDROID
             if (ui_ini_owns(line)) ours = 1;
 #endif
@@ -1119,6 +1358,7 @@ static void write_ini(void) {
 #ifdef SDL_PLATFORM_ANDROID
     ui_ini_write(out);
 #endif
+    multi_ini_write(out);
     fprintf(out, "render_scale=%s\n", g_menu.render_scale == RS_1440P ? "1440p" : g_menu.render_scale == RS_1080P ? "1080p" : g_menu.render_scale == RS_720P ? "720p" : "native");
     fclose(out);
     remove(path);
@@ -1133,7 +1373,7 @@ static void menu_apply(int fx) {
     if (fx & MFX_RS_SPEED) { camera_set_speed(menu_rs_speed(&g_menu)); camera_set_speed_y(menu_rs_speed_y(&g_menu)); save = 1; }
     if (fx & MFX_RS_ON) save = 1;
     if (fx & MFX_AUDIO) { audio_apply(); save = 1; }
-    if (fx & MFX_SWAP_OC) { g_swap_oc = g_menu.swap_oc; save = 1; }
+    if (fx & MFX_SWAP_OC) { g_swap_oc = g_menu.swap_oc; btn_set_swap(g_swap_oc); gl_ge_reload_pack(); save = 1; }
     if (fx & MFX_TOUCH) save = 1;
     if (fx & MFX_RENDER_SCALE) {
         fprintf(stderr, "menu: render scale %s (saved; used from the next start)\n", menu_render_scale_name(g_menu.render_scale));
@@ -1352,6 +1592,13 @@ int main(int argc, char **argv) {
         gl_ge_set_movie_source(movie_hd_frame, movie_hd_release);
         psp_mpeg_set_csc_hook(movie_hd_csc);
     }
+#else
+    {   /* computers: the HD texture pack from the game folder, with its UI layer on */
+        char d[1200];
+        snprintf(d, sizeof d, "%s/TEXTURES/NPJH50332", g_base);
+        if (texpack_open(d) <= 0) { snprintf(d, sizeof d, "%s/textures", g_base); if (texpack_open(d) <= 0) fprintf(stderr, "texpack: no HD texture pack found\n"); }
+        texpack_set_hdui(1);
+    }
 #endif
     if (gl_load(gl_get) != 0 || gl_ge_init() != 0) { fail("OpenGL ES 3.0 setup failed; see logs/psp2i_log.txt."); return 1; }
 
@@ -1396,25 +1643,55 @@ int main(int argc, char **argv) {
     psp_io_set_root(root);
     psp_sysmem_set_heap(mi.load_hi, USER_PARTITION_TOP);
     psp_recomp_register();
+    multi_init(write_ini);
+    gkb_init();
+#ifdef SDL_PLATFORM_ANDROID
+    gkb_set_ui(1);   /* the computers get a keyboard of their own later; until then the game's stays there */
+    gl_ge_on_sheet = ui_sheet_seen;
+#else
+    if (getenv("PSP2I_KBD_TEST")) { gkb_set_ui(1); gl_ge_on_sheet = ui_sheet_seen; }
+#endif
     psp_msgdialog_set_handler(msgdialog_show);
     psp_io_set_ms_log(ms_log_line);
     psp_io_preload_dir("ms0:/PSP/GAME/NPJH50332");   /* the game opens every DLC file twice while the lobby loads */
     psp_audio_set_sink(audio_sink);
     atrac_at3_init(SDL_GetBasePath());
+    psu_song_init();
+    {
+        char mp[1100];
+        snprintf(mp, sizeof mp, "%s/psu_music", g_base);
+        psu_music_set_dir(mp);
+        snprintf(mp, sizeof mp, "%s/psu_sounds.bin", g_base);
+        psu_sfx_open(mp);
+    }
     {
         /* Same as the Windows build: the user's own keys/psp_keys.txt (sd1..sd6, kirk keys)
            lets saves be read and written encrypted, e.g. saves copied from PPSSPP or a PSP. */
         char kpath[1200], err[256];
         snprintf(kpath, sizeof kpath, "%s/keys/psp_keys.txt", g_base);
-        if (!path_exists(kpath)) {
-            fprintf(stderr, "savedata: no keys/psp_keys.txt -- encrypted saves (PPSSPP, PSP) cannot be read; "
-                            "saves are written unencrypted\n");
-        } else if (psp_chnnlsv_load_key_file(kpath, err, sizeof err) != 0) {
-            fprintf(stderr, "savedata: %s -- saves are written unencrypted\n", err);
-        } else {
+        const int have = path_exists(kpath);
+        if (have && psp_chnnlsv_load_key_file(kpath, err, sizeof err) == 0) {
             psp_savedata_set_crypto(psp_savedata_chnnlsv());
             g_save_keys = 1;
             fprintf(stderr, "savedata: keys loaded; saves are read and written encrypted\n");
+        } else {
+            if (have) fprintf(stderr, "savedata: %s\n", err);
+#ifdef PSP2I_BUILTIN_KEYS
+            savekeys_use_builtin();
+            psp_savedata_set_crypto(psp_savedata_chnnlsv());
+            psp_savedata_set_write_plain(1);
+            fprintf(stderr, "savedata: encrypted saves (PPSSPP, PSP) are read; saves are written unencrypted\n");
+#else
+            fprintf(stderr, "savedata: %s -- encrypted saves (PPSSPP, PSP) cannot be read; saves are written unencrypted\n",
+                    have ? "keys/psp_keys.txt cannot be used" : "no keys/psp_keys.txt");
+            if (have) {
+                if (!savekeys_problem_file(kpath, g_save_keys_bad, sizeof g_save_keys_bad))
+                    snprintf(g_save_keys_bad, sizeof g_save_keys_bad, "it could not be read");
+                char t[300];
+                snprintf(t, sizeof t, "Keys file rejected\nWhy: %s", g_save_keys_bad);
+                ui_toast(t, 7000);
+            }
+#endif
         }
     }
 #ifdef PSP2I_LIBAV
@@ -1445,6 +1722,7 @@ int main(int argc, char **argv) {
     g_menu.rs_on = g_rs_on;
     for (int k = 0; k < VOL_N; k++) g_menu.vol[k] = g_vol[k];
     g_menu.swap_oc = g_swap_oc;
+    btn_set_swap(g_swap_oc);
     g_menu.touch_color = g_touch_color;
     g_menu.touch_alpha = g_touch_alpha;
     audio_apply();

@@ -37,12 +37,41 @@ add_executable(psp2i
     ${PORT}/host/texpack.c
     ${PORT}/host/gl_load.c
     ${PORT}/host/atrac_at3.c
+    ${PORT}/host/psu_music.c
+    ${PORT}/host/psu_song.c
+    ${PORT}/host/psu_sfx.c
     ${PORT}/host/camera.c
     ${PORT}/host/framerate.c
     ${PORT}/host/menu.c
+    ${PORT}/host/hitch.c
+    ${PORT}/host/bglog.c
+    ${PORT}/host/texfetch.c
+    ${PORT}/host/compose.c
+    ${PORT}/host/cheats.c
+    ${PORT}/host/mods.c
+    ${PORT}/host/mods_builtin.c
+    ${PORT}/host/font_hd.c
+    ${PORT}/host/textlog.c
+    ${PORT}/host/dlc_text.c
+    ${PORT}/host/pa_colour.c
+    ${PORT}/host/extra_pa.c
+    ${PORT}/host/eyepatch.c
+    ${PORT}/host/race_mod.c
+    ${PORT}/host/target_lock.c
+   
+    ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c
+    ${PORT}/host/ui_android.c
+    ${PORT}/host/perf_desktop.c
+    ${PORT}/host/multi.c
+    ${PORT}/host/adhoc_link.c
+    ${PORT}/host/join_prompt.c
+    ${PORT}/host/game_kb.c ${PORT}/host/buttons.c
+    ${PORT}/host/savekeys.c
+    ${PORT}/net/crypto.c
     ${GEN_PARTS}
     ${PORT}/gen/recomp_imports.c)
-target_include_directories(psp2i PRIVATE ${PORT}/host ${PORT}/gen ${SPLIT_DIR})
+target_include_directories(psp2i PRIVATE ${PORT}/host ${PORT}/net ${PORT}/gen ${SPLIT_DIR})
+set_source_files_properties(${PORT}/host/cheats.c PROPERTIES INCLUDE_DIRECTORIES ${PORT}/../psprecomp/tools/allegrexrecomp)
 target_link_libraries(psp2i PRIVATE psprecomp SDL3::SDL3 Threads::Threads m ${CMAKE_DL_LIBS})
 set_target_properties(psp2i PROPERTIES BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
 if(SDL_DIR)
@@ -78,4 +107,10 @@ if(PSP2I_LIBAV)
     else()
         message(STATUS "PSP2i: no FFmpeg development files; movies play their sound over a black picture")
     endif()
+endif()
+
+# the save-data keys, when this copy of the source has them: saves from PPSSPP and a PSP then open without a keys file
+if(EXISTS ${PORT}/host/savekeys_builtin.c)
+    target_sources(psp2i PRIVATE ${PORT}/host/savekeys_builtin.c)
+    target_compile_definitions(psp2i PRIVATE PSP2I_BUILTIN_KEYS=1)
 endif()
