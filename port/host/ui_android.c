@@ -35,6 +35,7 @@
 #include "target_lock.h"
 #include "eyepatch.h"
 #include "race_mod.h"
+#include "name_mod.h"
 extern int g_r3_lock;   /* sdl_main.c: R3 sends L */
 #include <string.h>
 
@@ -212,6 +213,15 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "settings_button"))) C.cog = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "auto", 4) ? 1 : 2;
     else if ((v = val(l, "button_type"))) { const int cl = strstr(v, "colour") != NULL; C.btype = !strncmp(v, "xbox", 4) ? cl ? BTYPE_XBOX_COLOUR : BTYPE_XBOX : cl ? BTYPE_PS_COLOUR : BTYPE_PS; }
     else if ((v = val(l, "chat_button"))) C.kbb = !strncmp(v, "off", 3) ? 0 : !strncmp(v, "auto", 4) ? 1 : 2;
+    else if ((v = val(l, "text_colors"))) {   /* the player's own, newest first */
+        for (int i = 0; i < GKB_OWN; i++) {
+            char *e;
+            const long c = strtol(v, &e, 16);
+            if (e == v || c < 0 || c > 0xFFFFFF) break;
+            gkb_own_set(i, (int)c);
+            v = *e == ',' ? e + 1 : e;
+        }
+    }
     else if ((v = val(l, "chat_button_pos"))) sscanf(v, "%f,%f", &C.kbb_x, &C.kbb_y);
     else if ((v = val(l, "settings_button_size"))) C.cog_size = atoi(v);
     else if ((v = val(l, "settings_button_opacity"))) C.cog_alpha = atoi(v);
@@ -230,7 +240,7 @@ int ui_ini_line(const char *l) {
 
 static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
-                                     "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
+                                     "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "text_colors=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=" };
 int ui_ini_owns(const char *line) {
     if (cheats_ini_owns(line) || mods_ini_owns(line)) return 1;
@@ -270,6 +280,11 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "textures=%s\n", C.etex == 2 ? "high" : C.etex == 1 ? "medium" : C.etex < 0 ? "very_low" : "low");
     fprintf(f, "button_type=%s\n", C.btype == BTYPE_XBOX ? "xbox" : C.btype == BTYPE_PS_COLOUR ? "ps_colour" : C.btype == BTYPE_XBOX_COLOUR ? "xbox_colour" : "ps");
     fprintf(f, "chat_button=%s\nchat_button_pos=%.4f,%.4f\n", C.kbb == 0 ? "off" : C.kbb == 1 ? "auto" : "on", (double)C.kbb_x, (double)C.kbb_y);
+    if (gkb_own(0) >= 0) {
+        fprintf(f, "text_colors=%06X", gkb_own(0));
+        for (int i = 1; i < GKB_OWN && gkb_own(i) >= 0; i++) fprintf(f, ",%06X", gkb_own(i));
+        fputc('\n', f);
+    }
     fprintf(f, "text_keyboard=%s\n", C.kbd ? "new" : "game");
     fprintf(f, "gpu_vertex=%s\nui_theme=%s\ntexture_dump=%s\nhd_ui=%s\n", C.gpuv ? "on" : "off", C.theme ? "classic" : "infinity", C.dump ? "on" : "off", C.hdui ? "on" : "off");
     fprintf(f, "hd_movies=%s\n", C.movies_hd ? "on" : "off");
@@ -747,12 +762,13 @@ static int g_top[T_N];
 static int g_eyep_fail;
 static int is_list(int t) { return t == T_CHEATS || t == T_MODS; }
 static void page_show(int n);
-/* rows of the Mods list before the folder mods: the eyepatch picker, and under it, only while the style shown has
+/* rows of the Mods list before the folder mods: the name, the eyepatch picker, and under it, only while the style shown has
    not been saved, its Save button (drawn as part of the same card) */
 /* Each picker's Save button is a row of its own right under it, there only while something is picked. */
-enum { MR_EYEP, MR_EYEP_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
-static int mods_extra(void) { return 2 + (eyepatch_pick() ? 1 : 0) + (race_pick() ? 1 : 0); }
+enum { MR_NAME, MR_EYEP, MR_EYEP_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
+static int mods_extra(void) { return 3 + (eyepatch_pick() ? 1 : 0) + (race_pick() ? 1 : 0); }
 static int mk(int r) {
+    if (r-- == 0) return MR_NAME;
     if (r == 0) return MR_EYEP;
     const int e = eyepatch_pick() ? 1 : 0;
     if (e && r == 1) return MR_EYEP_SAVE;
@@ -782,11 +798,13 @@ static void list_move(int t, int by) {
     g_sel[t] = s;
     list_show(t);
 }
+static void set_open(int on);
 static void list_step(int t, int r, int dir) {
     if (r < 0 || r >= list_len(t) || list_head(t, r)) return;
-    if (t == T_MODS) {      /* row 0 is the eyepatch picker, the folder mods follow */
+    if (t == T_MODS) {      /* the name and the pickers first, the folder mods follow */
         const int k = mk(r);
-        if (k == MR_EYEP) { if (!eyepatch_can_pick()) return; eyepatch_set_pick((eyepatch_pick() + dir + 18) % 18); g_eyep_fail = 0; }
+        if (k == MR_NAME) { if (gkb_name_open()) set_open(0); }
+        else if (k == MR_EYEP) { if (!eyepatch_can_pick()) return; eyepatch_set_pick((eyepatch_pick() + dir + 18) % 18); g_eyep_fail = 0; }
         else if (k == MR_EYEP_SAVE) { g_eyep_fail = !eyepatch_save(); if (!g_eyep_fail) g_sel[T_MODS] = r - 1; }
         else if (k == MR_RACE) { if (!race_can_pick()) return; int q = (race_pick() + dir + 6) % 6; if (q - 1 == race_current()) q = (q + dir + 6) % 6; race_set_pick(q); }   /* No change, then every race but its own */
         else if (k == MR_RACE_SAVE) { if (race_save()) g_sel[T_MODS] = r - 1; }
@@ -936,6 +954,8 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
 
     const uint64_t t = now_ns();
     if (toggle) set_open(!g_open);
+    const int said = gkb_name_said();
+    if (said) ui_toast(said == 1 ? "Your character's name is changed.\nSave the game to keep it." : "A name needs at least one letter.", 5000);
 
     /* Select + Start held together for half a second opens or closes the panel. */
     const uint32_t combo = B_SELECT | B_START;
@@ -1198,6 +1218,36 @@ static struct { box b; int fn, arg; } g_kb_hint[10];   /* as last drawn: the hin
 static volatile int g_kb_nhint;
 static int64_t g_kb_del_id;
 static int g_kb_del;
+/* the text as last drawn: where each character starts in the window. Written by the drawing, read by a finger. */
+static struct { float x[129]; int n; float lo, hi; } g_kb_txt;
+static SDL_SpinLock g_kb_txt_lock;
+static int64_t g_kb_cur_id;
+static int g_kb_cur, g_kb_cur_at;
+
+/* the bar of a slider inside its key */
+static box kb_slide_box(const kb_lay *L, const gkb_key *k) {
+    const box b = kb_key_box(L, k);
+    return (box){ b.x + 200 * L->v, b.y + b.h / 2 - 13 * L->v, b.w - 240 * L->v, 26 * L->v };
+}
+static int g_kb_slide;   /* the slider a finger holds, from 1 */
+static box g_kb_slide_at;
+static void kb_slide_to(float x) { gkb_fn(GKF_SLIDE, g_kb_slide << 16 | (int)(clampf((x - g_kb_slide_at.x) / g_kb_slide_at.w, 0, 1) * 1000)); }
+
+/* A finger on the text: the cursor goes to the nearest gap between two characters, and follows the finger. */
+static void kb_cursor_to(float x) {
+    int best = -1;
+    float bd = 0;
+    SDL_LockSpinlock(&g_kb_txt_lock);
+    x = clampf(x, g_kb_txt.lo, g_kb_txt.hi);
+    for (int i = 0; i <= g_kb_txt.n; i++) {
+        const float d = x > g_kb_txt.x[i] ? x - g_kb_txt.x[i] : g_kb_txt.x[i] - x;
+        if (best < 0 || d < bd) { best = i; bd = d; }
+    }
+    SDL_UnlockSpinlock(&g_kb_txt_lock);
+    if (best < 0 || best == g_kb_cur_at) return;
+    g_kb_cur_at = best;
+    gkb_fn(GKF_AT, best);
+}
 
 static int kb_touch(int64_t id, float x, float y) {
     gkb_view k;
@@ -1205,9 +1255,10 @@ static int kb_touch(int64_t id, float x, float y) {
     if (!k.open) return 0;
     const kb_lay L = kb_layout();
     if (y < L.y0 + 560 * L.v) {   /* a tap on the game beside the text closes it; Multi Mode's window has its own fields */
-        if (k.open != 1) return 0;
+        if (k.open == 2) return 0;
         const box b = kb_bar_box(&L);
         if (!inside((box){ b.x - 20 * L.v, b.y - 20 * L.v, b.w + 40 * L.v, b.h + 100 * L.v }, x, y)) gkb_fn(GKF_CLOSE, 0);
+        else { g_kb_cur = 1; g_kb_cur_id = id; g_kb_cur_at = -1; kb_cursor_to(x); }
         return 1;
     }
     for (int i = 0; i < k.nkeys; i++) {
@@ -1215,6 +1266,7 @@ static int kb_touch(int64_t id, float x, float y) {
         b.x -= L.g / 2; b.w += L.g; b.y -= L.g / 2; b.h += L.g;   /* no dead gaps between the keys */
         if (!inside(b, x, y)) continue;
         gkb_tap(i);
+        if (k.key[i].fn == GKF_SLIDE) { g_kb_slide = k.key[i].cp + 1; g_kb_slide_at = kb_slide_box(&L, &k.key[i]); g_kb_cur_id = id; kb_slide_to(x); }
         if (k.key[i].fn == GKF_DEL) { g_kb_del = 1; g_kb_del_id = id; gkb_hold(1); }
         return 1;
     }
@@ -1227,6 +1279,8 @@ static int kb_touch(int64_t id, float x, float y) {
 
 int ui_touch(int kind, int64_t id, float x, float y) {
     if (g_kb_del && id == g_kb_del_id && kind == 2) { g_kb_del = 0; gkb_hold(0); return 1; }
+    if (g_kb_slide && id == g_kb_cur_id && kind) { if (kind == 1) kb_slide_to(x); else g_kb_slide = 0; return 1; }
+    if (g_kb_cur && id == g_kb_cur_id && kind) { if (kind == 1 && gkb_open()) kb_cursor_to(x); if (kind == 2) g_kb_cur = 0; return 1; }
     if (kind == 0 && !g_open && kb_touch(id, x, y)) return 1;
     if (multi_prompt_open() && kind == 0) { prompt_touch(x, y); return 1; }
     int i = 0;
@@ -1889,7 +1943,8 @@ static const char *list_note(void) {
     b[0] = 0;
     if (r >= list_len(g_tab)) return b;
     if (g_tab == T_MODS) {
-        if (mk(r) == MR_EYEP) snprintf(b, sizeof b, "%s", EYEP_HINT);
+        if (mk(r) == MR_NAME) snprintf(b, sizeof b, "Rename the character you are playing. Colors and emojis work too. Save the game to keep it.");
+        else if (mk(r) == MR_EYEP) snprintf(b, sizeof b, "%s", EYEP_HINT);
         else if (mk(r) == MR_RACE) snprintf(b, sizeof b, "Changes your character's race. Pick one in the salon, then save it: it is written once, into this character only. Its parts stay as they are.");
         else if (mk(r) == MR_RACE_SAVE) snprintf(b, sizeof b, "Writes the race into your character. Then save the game as usual.");
         else if (mk(r) == MR_EYEP_SAVE) snprintf(b, sizeof b, "Writes the eyepatch into your character itself. Then save the game as usual. Until it is saved, only you see it.");
@@ -1903,6 +1958,23 @@ static const char *list_note(void) {
         if (strlen(l) > 34 || (h && strlen(h) > 48) || strlen(c) > 16) snprintf(b, sizeof b, "%s%s%s%s%s", l, strlen(c) > 16 ? ": " : "", strlen(c) > 16 ? c : "", h ? "  -  " : "", h ? h : "");
     }
     return b;
+}
+
+/* the name in letters alone: this font has neither the colour codes nor the emojis */
+static const char *utf8_of(int c, char b[5]);
+static void name_words(char *b, size_t size) {
+    uint16_t s[NAME_MAX_LEN + 1];
+    char c8[5];
+    const int n = name_get(s);
+    size_t k = (size_t)snprintf(b, size, "Now: ");
+    for (int i = 0; i < n; i++) {
+        const int ink = gkb_ink_len(s, i, n, NULL);
+        if (ink) { i += ink - 1; continue; }
+        if (s[i] >= 0xE000 && s[i] < 0xF900) continue;
+        const char *u = utf8_of(s[i], c8);
+        if (k + strlen(u) + 1 > size) break;
+        k += (size_t)snprintf(b + k, size - k, "%s", u);
+    }
 }
 
 static void draw_list(const layout *L) {
@@ -1948,7 +2020,12 @@ static void draw_list(const layout *L) {
             text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 16 * u, 28 * u, "SAVE", WHITE, 1, 0.08f, 3 * u);
             continue;
         }
-        if (t == T_MODS && mk(r) == MR_RACE) {
+        if (t == T_MODS && mk(r) == MR_NAME) {
+            static char nh[128];
+            label = "Character name"; ok = name_can(); value = ok ? "CHANGE" : "-"; action = ok;
+            if (ok) name_words(nh, sizeof nh);
+            hint = ok ? nh : "Load your character first";
+        } else if (t == T_MODS && mk(r) == MR_RACE) {
             const int can = race_can_pick(), p = race_pick(), cur = race_current();
             static char rh[96];
             label = "Race"; ok = can; on = can && p > 0;
@@ -2024,12 +2101,13 @@ static void draw_bar(float a) {
     const int lst = is_list(g_tab), ok = !lst && g_sel[g_tab] < TAB_LEN[g_tab];
     const item *it = ok ? &TABS[g_tab][g_sel[g_tab]] : NULL;
     const int mrow = g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab) ? g_sel[g_tab] : -1;
-    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
+    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_NAME ? "Character name" : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
     text_fit(b.x + 44 * u, b.y + 64 * u, 19 * u, it || mrow >= 0 ? "D-pad: choose and change   {Triangle}: full menu" : "{Triangle}: full menu", GREY, 0, 0, 0.5f * u, vb.x - b.x - 64 * u);
     if (g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab)) {     /* a row of the Mods list: the eyepatch, or a mod's switch */
         const int r = g_sel[g_tab];
         char v[48];
-        if (mk(r) == MR_RACE) {
+        if (mk(r) == MR_NAME) snprintf(v, sizeof v, "%s", name_can() ? "CHANGE" : "-");
+        else if (mk(r) == MR_RACE) {
             const int can = race_can_pick(), q = race_pick(), cur = race_current();
             snprintf(v, sizeof v, "%s", q ? race_name(q - 1) : can ? "No change" : cur >= 0 ? race_name(cur) : "Salon only");
         }
@@ -2401,8 +2479,9 @@ static float kb_cap(float x, float cy, float v, const char *s) {
 }
 
 /* a colour of the game's text, as a round with a rim so that black shows too */
-static void kb_ink_dot(float cx, float cy, float r, const gkb_ink *k) {
-    const col c = { (float)k->r / 255, (float)k->g / 255, (float)k->b / 255, 1 };
+static col kb_rgb(int rgb) { return (col){ (float)(rgb >> 16 & 255) / 255, (float)(rgb >> 8 & 255) / 255, (float)(rgb & 255) / 255, 1 }; }
+static void kb_ink_dot(float cx, float cy, float r, int rgb) {
+    const col c = kb_rgb(rgb);
     rect((box){ cx - r, cy - r, 2 * r, 2 * r }, r, c);
     ring((box){ cx - r, cy - r, 2 * r, 2 * r }, r, r * 0.14f, GREY);
 }
@@ -2430,6 +2509,10 @@ static void kb_bubble(float x, float cy, float v, int kind) {
     } else arrow(b.x + 18 * v, b.y + b.h + 3 * v, 12 * v, 2, 0, WHITE);
 }
 
+/* Dark letters stand on a light ground, here as on the keys. */
+static int kb_ink_dark(int rgb) { return (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) < 980; }
+static const col KB_LIGHT = { 0.80f, 0.83f, 0.88f, 1 };
+
 static void kb_text_bar(const gkb_view *k, const kb_lay *L) {
     const float v = L->v, cy = L->y0 + 484 * v, S = 38 * v, E = 46 * v;
     const box b = kb_bar_box(L);
@@ -2438,24 +2521,62 @@ static void kb_text_bar(const gkb_view *k, const kb_lay *L) {
     char n[32], c8[5];
     float x0 = b.x + 28 * v;
     if (k->chat) { kb_bubble(b.x + 20 * v, cy, v, k->bubble); x0 = b.x + 102 * v; }
-    snprintf(n, sizeof n, "%d / %d", k->len, k->limit);
-    ctext(b.x + b.w - 24 * v, cy, 25 * v, n, k->limit && k->len >= k->limit ? TH->warn : GREY, 2);
+    kb_ink_dot(x0 + 15 * v, cy, 15 * v, k->ink);   /* the colour the next letter gets */
+    x0 += 48 * v;
+    const int full = k->left <= 0;
+    if (full) snprintf(n, sizeof n, "Full");
+    else snprintf(n, sizeof n, "%d left", k->left);
+    ctext(b.x + b.w - 24 * v, cy, 25 * v, n, full ? TH->warn : GREY, 2);
     const float room = b.x + b.w - 160 * v - x0;
     float at[129];
     at[0] = 0;
-    for (int i = 0; i < k->len; i++) at[i + 1] = at[i] + (gkb_ink_of(k->text[i]) ? 22 * v : is_emoji(k->text[i]) ? E + 2 * v : text_w(utf8_of(k->text[i], c8), S, 0));
-    const float off = at[k->cursor] > room ? at[k->cursor] - room : 0;   /* a long line slides so the cursor stays in sight */
+    for (int i = 0; i < k->len; i++) at[i + 1] = at[i] + (k->tint[i] >= 0 ? 22 * v : is_emoji(k->text[i]) ? E + 2 * v : text_w(utf8_of(k->text[i], c8), S, 0));
+    static float off;   /* a long line slides only as far as the cursor needs, so it stands still under a finger */
+    if (off > at[k->len] - room) off = at[k->len] - room;
+    if (off < at[k->cursor] - room) off = at[k->cursor] - room;
+    if (off > at[k->cursor]) off = at[k->cursor];
+    if (off < 0) off = 0;
+    SDL_LockSpinlock(&g_kb_txt_lock);
+    g_kb_txt.n = k->len;
+    for (int i = 0; i <= k->len; i++) g_kb_txt.x[i] = x0 + at[i] - off;
+    g_kb_txt.lo = x0 - 20 * v; g_kb_txt.hi = x0 + room + 20 * v;   /* at an edge: one character further */
+    SDL_UnlockSpinlock(&g_kb_txt_lock);
     col ink = WHITE;
+    int dark = 0;
     for (int i = 0; i < k->len; i++) {
         const float x = x0 + at[i] - off;
-        const gkb_ink *const ic = gkb_ink_of(k->text[i]);
-        if (ic) ink = (col){ (float)ic->r / 255, (float)ic->g / 255, (float)ic->b / 255, 1 };   /* also when it has slid out of sight */
+        const int ic = k->tint[i] >= 0;
+        if (ic) { ink = kb_rgb(k->tint[i]); dark = kb_ink_dark(k->tint[i]); }   /* also when it has slid out of sight */
         if (at[i] - off < -0.5f || at[i + 1] - off > room + 60 * v) continue;
-        if (ic) kb_ink_dot(x + 11 * v, cy + 20 * v, 6 * v, ic);   /* small and low: it can be seen and deleted, it is no letter */
+        if (dark && !ic && !is_emoji(k->text[i])) rect((box){ x - v, cy - 20 * v, at[i + 1] - at[i] + 2 * v, 40 * v }, 0, KB_LIGHT);
+        if (ic) kb_ink_dot(x + 11 * v, cy + 20 * v, 6 * v, k->tint[i]);   /* small and low: it can be seen and deleted, it is no letter */
         else if (is_emoji(k->text[i])) emoji(x + E / 2 + v, cy, E, k->text[i]);
         else ctext(x, cy, S, utf8_of(k->text[i], c8), ink, 0);
     }
-    if (now_ns() / 500000000ull % 3 != 2) rect((box){ x0 + at[k->cursor] - off, cy - 22 * v, 3 * v, 44 * v }, 0, RED);
+    if (now_ns() / 500000000ull % 3 != 2 || g_kb_cur) rect((box){ x0 + at[k->cursor] - off, cy - 22 * v, 3 * v, 44 * v }, 0, RED);
+}
+
+/* left to right from one colour to another */
+static void blend(box b, float rad, int rgb0, int rgb1) {
+    rect(b, rad, kb_rgb(rgb0));
+    const col c = kb_rgb(rgb1);
+    for (int i = g_nv - 6; i < g_nv; i++) if (g_v[i].lx > 0) { g_v[i].r = c.r; g_v[i].g = c.g; g_v[i].b = c.b; }
+}
+static void kb_slider(const gkb_view *k, const gkb_key *q, const kb_lay *L) {
+    static const char *const NAME[3] = { "Hue", "Saturation", "Brightness" };
+    const box b = kb_slide_box(L, q);
+    const float v = L->v, cy = b.y + b.h / 2, r = b.h / 2;
+    const int which = q->cp, h = k->hsv[0], s = k->hsv[1], l = k->hsv[2];
+    ctext(b.x - 180 * v, cy, 26 * v, NAME[which], WHITE, 0);
+    if (which == 0) {   /* the rainbow: between two of its six corners the colours run evenly */
+        rect((box){ b.x - r, b.y, b.h, b.h }, r, kb_rgb(0xFF0000));
+        rect((box){ b.x + b.w - r, b.y, b.h, b.h }, r, kb_rgb(0xFF0000));
+        for (int i = 0; i < 6; i++) blend((box){ b.x + b.w * (float)i / 6, b.y, b.w / 6, b.h }, 0, gkb_hsv(60 * i, 100, 100), gkb_hsv(60 * i + 60, 100, 100));
+    } else blend((box){ b.x - r, b.y, b.w + 2 * r, b.h }, r, which == 1 ? gkb_hsv(h, 0, l) : 0, which == 1 ? gkb_hsv(h, 100, l) : gkb_hsv(h, s, 100));
+    const float x = b.x + b.w * (float)k->hsv[which] / (which ? 100 : 360), R = 27 * v;
+    rect((box){ x - R - 2 * v, cy - R - 2 * v, 2 * R + 4 * v, 2 * R + 4 * v }, R + 2 * v, (col){ 0, 0, 0, 0.45f });
+    rect((box){ x - R, cy - R, 2 * R, 2 * R }, R, (col){ 1, 1, 1, 1 });
+    rect((box){ x - R + 5 * v, cy - R + 5 * v, 2 * R - 10 * v, 2 * R - 10 * v }, R - 5 * v, kb_rgb(which ? gkb_hsv(h, s, l) : gkb_hsv(h, 100, 100)));
 }
 
 static void draw_keyboard(void) {
@@ -2465,7 +2586,8 @@ static void draw_keyboard(void) {
     const kb_lay L = kb_layout();
     const float v = L.v, top = L.y0 + 560 * v;
     char c8[5];
-    if (k.open == 1) kb_text_bar(&k, &L);
+    if (k.page == GKB_HEX && strlen(k.hex) == 6) k.ink = (int)strtol(k.hex, NULL, 16);   /* the circles show it before Use */
+    if (k.open != 2) kb_text_bar(&k, &L);
     rect((box){ -4, top, (float)g_cw + 8, (float)g_ch - top + 8 }, 0, alpha(TH->sheet, 1));
     rect((box){ 0, top, (float)g_cw, 3 * v }, 0, RED);
 
@@ -2476,10 +2598,12 @@ static void draw_keyboard(void) {
     kb_cap((float)g_cw - L.m - text_w("{R1}", 18 * v, 0) - 22 * v, L.y0 + 604 * v, v, "{R1}");
     for (int i = 0; i < nt; i++) {
         const box b = kb_tab_box(&L, i, nt);
-        const int on = page[i] == k.page;
+        const int on = page[i] == k.page || (page[i] == GKB_COLOR && k.page == GKB_HEX);
         rect(b, 8 * v, on ? TH->row_focus : TH->row);
         if (on) rect((box){ b.x + 12 * v, b.y + b.h - 4 * v, b.w - 24 * v, 4 * v }, 2 * v, RED);
-        const float cx = b.x + b.w / 2 + (page[i] == GKB_EMOJI ? 24 * v : 0);
+        const int ic = page[i] == GKB_COLOR;   /* the colour in use, before the word */
+        const float cx = b.x + b.w / 2 + (page[i] == GKB_EMOJI ? 24 * v : ic ? 19 * v : 0);
+        if (ic) kb_ink_dot(cx - text_w("Color", 26 * v, 0) / 2 - 24 * v, b.y + b.h / 2, 14 * v, k.ink);
         if (page[i] == GKB_EMOJI) emoji(b.x + b.w / 2 - 32 * v, b.y + b.h / 2, 40 * v, 0xEF3C);
         ctext(cx, b.y + b.h / 2, 26 * v, TAB_N[page[i]], on ? WHITE : GREY, 1);
     }
@@ -2488,13 +2612,14 @@ static void draw_keyboard(void) {
         const gkb_key *q = &k.key[i];
         const box b = kb_key_box(&L, q);
         const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-        const int on = i == k.sel, send = q->fn == GKF_SEND, plain = q->fn == GKF_CHAR;
-        rect(b, 10 * v, send ? RED : on ? TH->row_focus : plain ? TH->chip : TH->row);
+        const int on = i == k.sel, send = q->fn == GKF_SEND || q->fn == GKF_USE, plain = q->fn == GKF_CHAR;
+        const int dark = plain && !is_emoji(q->cp) && kb_ink_dark(k.ink);
+        rect(b, 10 * v, send ? RED : dark ? KB_LIGHT : on ? TH->row_focus : plain ? TH->chip : TH->row);
         if (on) ring(b, 10 * v, (send ? 4 : 3) * v, send ? WHITE : RED);
         switch (q->fn) {
         case GKF_CHAR:
             if (is_emoji(q->cp)) emoji(cx, cy, 54 * v, q->cp);
-            else ctext(cx, cy, 38 * v, utf8_of(q->cp, c8), WHITE, 1);
+            else ctext(cx, cy, 38 * v, utf8_of(q->cp, c8), kb_rgb(k.ink), 1);   /* in the colour it will have */
             break;
         case GKF_SHIFT: {   /* outline: small letters; filled: one capital; filled with a bar: all capitals */
             const float cw = text_w("{L2}", 18 * v, 0) + 22 * v, w = cw + 14 * v + 36 * v, ix = cx + w / 2 - 18 * v;
@@ -2511,6 +2636,10 @@ static void draw_keyboard(void) {
             break;
         }
         case GKF_COLOR: {
+            if (k.chat) {   /* Triangle is the speech bubble there, so only the round */
+                kb_ink_dot(cx, cy, 20 * v, k.ink);
+                break;
+            }
             const float w = text_w("Color", 26 * v, 0) + 46 * v;
             kb_symbol(cx - w / 2 + 17 * v, cy, 17 * v, BTN_TRIANGLE);
             ctext(cx - w / 2 + 46 * v, cy, 26 * v, "Color", k.page == GKB_COLOR ? RED : WHITE, 0);
@@ -2520,10 +2649,31 @@ static void draw_keyboard(void) {
             const gkb_ink *const ic = gkb_ink_of(q->cp);
             if (!ic) break;
             const float w = 50 * v + text_w(ic->name, 32 * v, 0);
-            kb_ink_dot(cx - w / 2 + 18 * v, cy, 18 * v, ic);
+            if (q->rgb == k.ink) ring((box){ b.x + 3 * v, b.y + 3 * v, b.w - 6 * v, b.h - 6 * v }, 8 * v, 3 * v, WHITE);   /* the one in use */
+            kb_ink_dot(cx - w / 2 + 18 * v, cy, 18 * v, q->rgb);
             ctext(cx - w / 2 + 50 * v, cy, 32 * v, ic->name, WHITE, 0);
             break;
         }
+        case GKF_RGB: {   /* one of the player's own, by its number */
+            char h[8];
+            snprintf(h, sizeof h, "#%06X", q->rgb);
+            const float w = 50 * v + text_w(h, 32 * v, 0);
+            if (q->rgb == k.ink) ring((box){ b.x + 3 * v, b.y + 3 * v, b.w - 6 * v, b.h - 6 * v }, 8 * v, 3 * v, WHITE);
+            kb_ink_dot(cx - w / 2 + 18 * v, cy, 18 * v, q->rgb);
+            ctext(cx - w / 2 + 50 * v, cy, 32 * v, h, WHITE, 0);
+            break;
+        }
+        case GKF_OWN: {   /* a round of several colours */
+            const float w = 50 * v + text_w("Custom", 32 * v, 0), x = cx - w / 2;
+            static const int C4[4] = { 0xFD3030, 0xFFD700, 0x3FBFFF, 0x40E060 };
+            for (int j = 0; j < 4; j++) rect((box){ x + (float)(j & 1) * 18 * v, cy + (float)(j / 2 - 1) * 18 * v, 17 * v, 17 * v }, 5 * v, kb_rgb(C4[j]));
+            ctext(x + 50 * v, cy, 32 * v, "Custom", WHITE, 0);
+            break;
+        }
+        case GKF_SLIDE: kb_slider(&k, q, &L); break;
+        case GKF_DIGIT: ctext(cx, cy, 36 * v, utf8_of(q->cp, c8), WHITE, 1); break;
+        case GKF_BACK: ctext(cx, cy, 30 * v, "Back", WHITE, 1); break;
+        case GKF_USE: ctext(cx, cy, 30 * v, "Use", strlen(k.hex) == 6 ? (col){ 1, 1, 1, 1 } : (col){ 1, 1, 1, 0.4f }, 1); break;
         case GKF_BUBBLE: {
             const float w = text_w("Bubble", 26 * v, 0) + 46 * v;
             kb_symbol(cx - w / 2 + 17 * v, cy, 17 * v, BTN_TRIANGLE);
@@ -2551,9 +2701,22 @@ static void draw_keyboard(void) {
         }
     }
 
+    if (k.page == GKB_HEX) {   /* the colour so far, under the sliders: how it looks and its number */
+        const gkb_key at = { 0, 0, 3, 0, 6300, 0 };
+        const box b = kb_key_box(&L, &at);
+        char h[8] = "#______";
+        const int whole = strlen(k.hex) == 6, rgb = (int)strtol(k.hex, NULL, 16);
+        for (int i = 0; k.hex[i]; i++) h[i + 1] = k.hex[i];
+        rect(b, 10 * v, whole ? kb_rgb(rgb) : TH->chip);
+        ring(b, 10 * v, 2 * v, GREY);
+        const int light = whole && (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1300;
+        ctext(b.x + b.w / 2, b.y + b.h / 2, 36 * v, h, light ? KB_INK : WHITE, 1);
+    }
+
     /* only what no key above says itself */
     const struct { int sym; const char *cap, *s; int fn; } H[] = {
-        { BTN_CIRCLE, NULL, "Choose", -1 }, { BTN_CROSS, NULL, "Close", GKF_CLOSE }, { -1, "{START}", k.done ? k.done : "OK", GKF_SEND } };
+        { BTN_CIRCLE, NULL, "Choose", -1 }, { BTN_CROSS, NULL, k.page == GKB_HEX ? "Back" : "Close", GKF_CLOSE },
+        { -1, "{START}", k.page == GKB_HEX ? "Use" : k.done ? k.done : "OK", GKF_SEND } };
     float x = 40 * v;
     const float cy = L.y0 + 1056 * v;
     int nh = 0;
@@ -2667,7 +2830,7 @@ void ui_draw(int cw, int ch) {
     draw_osd(u);
     draw_cog(u);
     draw_kbb();
-    if (gkb_open() == 1) draw_keyboard();
+    if (gkb_open() == 1 || gkb_open() == 3) draw_keyboard();
     if (slide > 0.001f) draw_panel(slide);
     if (multi_prompt_open()) { draw_prompt(); if (gkb_open() == 2) draw_keyboard(); }
     draw_toast(u);

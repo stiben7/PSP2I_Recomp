@@ -56,7 +56,7 @@ add_executable(psp2i
     ${PORT}/host/pa_colour.c
     ${PORT}/host/extra_pa.c
     ${PORT}/host/eyepatch.c
-    ${PORT}/host/race_mod.c
+    ${PORT}/host/race_mod.c ${PORT}/host/name_mod.c
     ${PORT}/host/target_lock.c
    
     ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c

@@ -73,7 +73,7 @@ add_library(main SHARED
     ${PORT}/host/parec.c
     ${PORT}/host/extra_pa.c
     ${PORT}/host/eyepatch.c
-    ${PORT}/host/race_mod.c
+    ${PORT}/host/race_mod.c ${PORT}/host/name_mod.c
     ${PORT}/host/target_lock.c
     ${PORT}/host/h264_mediacodec.c
     ${GAME_SOURCES})

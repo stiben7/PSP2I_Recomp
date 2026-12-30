@@ -24,7 +24,7 @@ add_executable(psp2i ${PORT}/host/sdl_main.c ${PORT}/host/gl_ge.c ${PORT}/host/t
     ${PORT}/host/framerate.c ${PORT}/host/menu.c ${PORT}/host/hitch.c ${PORT}/host/bglog.c ${PORT}/host/texfetch.c
     ${PORT}/host/compose.c ${PORT}/host/extram.c ${PORT}/host/cheats.c ${PORT}/host/mods.c ${PORT}/host/mods_builtin.c
     ${PORT}/host/font_hd.c ${PORT}/host/textlog.c ${PORT}/host/dlc_text.c ${PORT}/host/pa_colour.c
-    ${PORT}/host/extra_pa.c ${PORT}/host/eyepatch.c ${PORT}/host/race_mod.c ${PORT}/host/target_lock.c
+    ${PORT}/host/extra_pa.c ${PORT}/host/eyepatch.c ${PORT}/host/race_mod.c ${PORT}/host/name_mod.c ${PORT}/host/target_lock.c
    
     ${PORT}/../psprecomp/tools/allegrexrecomp/decode.c
     ${PORT}/host/ui_android.c

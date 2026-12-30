@@ -1,6 +1,6 @@
 # All hand edits to the generated game code (port/gen is not tracked: it is made from each player's own EBOOT).
 # The setup scripts apply it right after allegrexrecomp emit. By hand: patch -p1 < port/patches/game_gen.patch
-# Covers: five delay-slot instructions the recompiler dropped (double add 08DE861C, 08CEE020, 08DEDDDC, 08DF0174, 08A4A1AC), Additional PA, chat input, Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names, Eyepatch for all races. Enemy models (file size, 08B8B0A4). Archive key setup done once per key (08D657D8). Larger drawing list buffers (08DABF4C). Missing files are not retried by the file thread (08B8D748). Strafe when locking Off (08A2FE24, camera 08A2DA38, target list 08A23840 and 08A23890, camera angle 08AF8D24, pick 08A17E04, dodge 08A4C73C, press 08A32170).
+# Covers: five delay-slot instructions the recompiler dropped (double add 08DE861C, 08CEE020, 08DEDDDC, 08DF0174, 08A4A1AC), Additional PA, chat input, longer chat messages (08B83CCC), Boost Photon Colors, HD characters, Character and NPC models (and their model memory), L lock-on, DLC names, Eyepatch for all races. Enemy models (file size, 08B8B0A4). Archive key setup done once per key (08D657D8). Larger drawing list buffers (08DABF4C). Missing files are not retried by the file thread (08B8D748). Strafe when locking Off (08A2FE24, camera 08A2DA38, target list 08A23840 and 08A23890, camera angle 08AF8D24, pick 08A17E04, dodge 08A4C73C, press 08A32170).
 --- a/port/gen/recomp_funcs.c
 +++ b/port/gen/recomp_funcs.c
 @@ -91788,7 +91788,9 @@
@@ -501,6 +501,15 @@
      /* 08AF8D24  addu       $a0, $v0, $zero */
      r_a0 = r_v0 + r_zero;
      /* 08AF8D28  lwc1       $f0, 64($sp) */
+@@ -2851042,7 +2851209,7 @@
+     /* 08B83CC8  lwc1       $f12, 18236($v0) */
+     psp_cpu.f[12] = psp_read_f32(r_v0 + 18236);
+     /* 08B83CCC  addiu      $a1, $zero, 2 */
+-    r_a1 = r_zero + 2;
++    { extern int gkb_chat_rows(void); r_a1 = (uint32_t)gkb_chat_rows(); }   /* HAND EDIT (game_kb): a chat message may have more than two lines */
+     /* 08B83CD0  addiu      $a2, $zero, 120 */
+     r_a2 = r_zero + 120;
+     /* 08B83CD4  jal        0x08B838B8 */
 @@ -2874542,7 +2874709,7 @@
      PSP_SP_CHECK(0x08B8B0F0u);
      return;

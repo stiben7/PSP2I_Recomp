@@ -300,7 +300,9 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 **Card counter crosshair**: it was a fixed low-res picture, now a clean drawing.
 ![Crosshair](docs/android/ui_card_crosshair.jpg)
 
-* **Coloured names** (from 0.5, Android): the Color key on the on-screen keyboard colours the letters you type next in your character's name, with the game's own colours.
+* **Character name** (after 0.5, Android): the first entry on the Mods page renames the character you are playing, with the on-screen keyboard. It shows at once; save the game to keep it. A name has room for 31 characters.
+* **Coloured names and chat** (names from 0.5, the rest after 0.5, Android): the keyboard's Color page colours the letters you type next. It has the game's own colours, and Custom for any other one, with sliders or a hex code. A colour of the game takes one character of the text, a custom one three.
+* **Longer chat messages** (after 0.5, Android): up to five lines in the speech bubble, about 75 letters, where the game cut them after two lines. Tap or drag in the text to move the cursor.
 * **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
 * **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
 * **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.

@@ -454,7 +454,7 @@ static int prompt_key(const SDL_KeyboardEvent *k) {
 
 /* The same for the game's own text entry while our keyboard is over it. */
 static int text_key(const SDL_KeyboardEvent *k) {
-    if (gkb_open() != 1) return 0;
+    if (gkb_open() != 1 && gkb_open() != 3) return 0;
     switch (k->key) {
     case SDLK_RETURN: case SDLK_KP_ENTER: return k->repeat || gkb_type('\r');
     case SDLK_ESCAPE: case SDLK_AC_BACK:  return k->repeat || gkb_type(27);
@@ -492,6 +492,7 @@ static void psu_dropped(const char *path) {
 static void write_ini(void);
 static void pump_events(void) {
     SDL_Event e;
+    if (gkb_own_changed()) write_ini();   /* a text colour of the player's own */
 #ifndef SDL_PLATFORM_ANDROID
     const int psu = SDL_SetAtomicInt(&g_psu_done, 0);
     if (psu & PSU_MUSIC) psu_music_enable(1);
@@ -1196,6 +1197,19 @@ static void on_vblank(void) {
         struct stat cst;
         snprintf(cp, sizeof cp, "%s/test_call", g_base);
         if (++n % 15 == 0 && stat(cp, &cst) == 0) { remove(cp); gkb_call(); }
+        snprintf(cp, sizeof cp, "%s/test_name", g_base);
+        if (n % 15 == 0 && stat(cp, &cst) == 0) { remove(cp); fprintf(stderr, "name: keyboard %s\n", gkb_name_open() ? "opened" : "not opened"); }
+        const int said = gkb_name_said();
+        if (said) fprintf(stderr, "name: said %d\n", said);
+        snprintf(cp, sizeof cp, "%s/test_type", g_base);   /* a text for the open keyboard, or #F801 for a colour */
+        FILE *yf = n % 15 == 0 ? fopen(cp, "r") : NULL;
+        if (yf) {
+            char yt[61] = "";
+            const size_t yn = fread(yt, 1, 60, yf);
+            fclose(yf); remove(cp);
+            if (yt[0] == '#') gkb_fn(GKF_INK, (int)strtol(yt + 1, NULL, 16));
+            else for (size_t i = 0; i < yn; i++) gkb_type(yt[i] == '\n' ? '\r' : yt[i]);
+        }
         snprintf(cp, sizeof cp, "%s/test_tap", g_base);    /* x y in thousandths of the window */
         FILE *tf = n % 15 == 0 ? fopen(cp, "r") : NULL;
         if (tf) {
