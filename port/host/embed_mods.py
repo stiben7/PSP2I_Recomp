@@ -7,6 +7,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 MODS = [("Additional-PA-for-melee-and-range", "Additional PA for melee and range"),
         ("Boost-Photon-Colors", "Boost-Photon-Colors"),
         ("Developer-Test-Missions", "Developer-Test-Missions"),
+        ("Unlock-Costumes", "Unlock-Costumes"),
+        ("Unlock-Room-Items", "Unlock-Room-Items"),
         ("Unlock-Open-Missions", "Unlock-Open-Missions"),
         ("Unlock-Story-Missions", "Unlock-Story-Missions")]
 def cstr(b):

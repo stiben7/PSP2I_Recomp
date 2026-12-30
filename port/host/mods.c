@@ -169,7 +169,7 @@ static void builtin_mods(void) {
             if (f) { fwrite(b->data, 1, (size_t)b->len, f); fclose(f); fprintf(stderr, "mods: installed %s/%s\n", b->dir, b->file); }
         }
         /* cheat-like mods are carried but never switched on for the player */
-        static const char *const OFF_BY_DEFAULT[] = { "Developer-Test-Missions", "Unlock-Open-Missions", "Unlock-Story-Missions", NULL };
+        static const char *const OFF_BY_DEFAULT[] = { "Developer-Test-Missions", "Unlock-Costumes", "Unlock-Open-Missions", "Unlock-Room-Items", "Unlock-Story-Missions", NULL };
         int opt_in = 0;
         for (int k = 0; OFF_BY_DEFAULT[k]; k++) if (!strcmp(OFF_BY_DEFAULT[k], b->dir)) opt_in = 1;
         if (first && !opt_in) {

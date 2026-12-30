@@ -31,3 +31,22 @@ How it works (for other modders) is written at the top of `port/host/extra_pa.c`
 * Photon Arts take the colour of the weapon's element instead of their level tier. A weapon with no element uses its green swing-trail colour.
 
 `boost.txt` lists the effect textures by hash: `<hash> <gain> [RRGGBB]` raises a texture's tint, and `<hash> tint RRGGBB RRGGBB` swaps one tint for another.
+
+## Unlock Costumes
+
+`Unlock-Costumes/` (`cheats.ini`)
+
+* The clothing shops and the CAST parts shops sell everything they ever sell, whatever the story progress. You still pay for each item.
+* Costumes the shops never sell (mission rewards, drops, downloads) are not added. The other shops keep their story stock.
+
+It changes the game's checks only, not your save. It is off until you switch it on, and it needs a build from after version 0.5.
+
+## Unlock Room Items
+
+`Unlock-Room-Items/` (`cheats.ini`)
+
+* Interior Designs sells every decoration, remodeling ticket and MySynth device it ever sells, whatever the story progress. You still pay for each item.
+* Redecorate on the MySynth menu opens before the Little Wing registration in the story. You still need a remodeling ticket, and it stays closed in multiplayer.
+* Items the shop never sells (mission rewards, downloads) are not added.
+
+It works on its own or together with Unlock Costumes. It changes the game's checks only, not your save. It is off until you switch it on, and it needs a build from after version 0.5.
