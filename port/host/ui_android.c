@@ -13,6 +13,7 @@
 #include "psu_music.h"
 #include "psu_import.h"
 #include "psu_sfx.h"
+#include "enemy_pitch.h"
 #include "ui_android.h"
 #include "texpack.h"
 #include "movie_hd.h"
@@ -85,6 +86,7 @@ static struct {
     int photon;                               /* weapon photon light on the ground: 0 off, 1 on */
     int cloud;                                /* cloud shadows on the ground: 0 off, 1 gentle, 2 strong */
     int sh_obj, sh_con, ao, sh_src;           /* object shadows, contact shadows; ambient occlusion 0 to 2 */
+    int enemy_pitch;                  /* enemy sounds at a new pitch each time, as in PSU (off: the game's) */
     int psu_effects;                  /* sound effects from psu_sounds.bin (off: the game's) */
     int psu_music;                    /* music from the player's own PSU files (off: the game's) */
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
@@ -99,7 +101,7 @@ static struct {
     int eyepatch;                     /* Deuman eyepatch over the player's own ears: 0 off, 1-16 the style */
     int lock_strafe;                  /* locked on: 1 side-step (the game's way), 0 run freely */
     int dpad_pal;                     /* direction keys in play: 0 camera (the game's way), 1 Up/Down step the weapon palette */
-} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1, .kbd = 1, .kbb = 2, .kbb_x = 0.364f, .kbb_y = 0.083f, .fw_x = 1.0f, .fw_y = 0.30f };
+} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1, .enemy_pitch = 1, .kbd = 1, .kbb = 2, .kbb_x = 0.364f, .kbb_y = 0.083f, .fw_x = 1.0f, .fw_y = 0.30f };
 
 #define ASPECTS 8
 static const struct { const char *ini, *name; float r; } ASPECT_T[ASPECTS] = {
@@ -207,6 +209,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "texture_dump"))) C.dump = strncmp(v, "on", 2) == 0;
     else if ((v = val(l, "text_keyboard"))) C.kbd = strncmp(v, "game", 4) != 0;
     else if ((v = val(l, "hd_ui"))) C.hdui = strncmp(v, "off", 3) != 0;
+    else if ((v = val(l, "enemy_pitch"))) { C.enemy_pitch = !strncmp(v, "on", 2); enemy_pitch_enable(C.enemy_pitch); }
     else if ((v = val(l, "psu_effects"))) { C.psu_effects = !strncmp(v, "on", 2); psu_sfx_enable(C.psu_effects); }
     else if ((v = val(l, "psu_music"))) { C.psu_music = !strncmp(v, "on", 2); psu_music_enable(C.psu_music); }
     else if ((v = val(l, "hd_movies"))) C.movies_hd = !strncmp(v, "on", 2);
@@ -245,7 +248,7 @@ int ui_ini_line(const char *l) {
 }
 
 static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "terrain_detail=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
-                                     "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
+                                     "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "enemy_pitch=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "text_colors=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=", "float_window=" };
 int ui_ini_owns(const char *line) {
@@ -296,7 +299,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "text_keyboard=%s\n", C.kbd ? "new" : "game");
     fprintf(f, "gpu_vertex=%s\nui_theme=%s\ntexture_dump=%s\nhd_ui=%s\n", C.gpuv ? "on" : "off", C.theme ? "classic" : "infinity", C.dump ? "on" : "off", C.hdui ? "on" : "off");
     fprintf(f, "hd_movies=%s\n", C.movies_hd ? "on" : "off");
-    fprintf(f, "psu_music=%s\npsu_effects=%s\n", C.psu_music ? "on" : "off", C.psu_effects ? "on" : "off");
+    fprintf(f, "psu_music=%s\npsu_effects=%s\nenemy_pitch=%s\n", C.psu_music ? "on" : "off", C.psu_effects ? "on" : "off", C.enemy_pitch ? "on" : "off");
     fprintf(f, "overlay=%s\noverlay_size=%d\noverlay_opacity=%d\noverlay_pos=%.4f,%.4f\n",
             C.osd == 2 ? "full" : C.osd ? "compact" : "off", C.osd_size, C.osd_alpha, (double)C.osd_x, (double)C.osd_y);
     fprintf(f, "settings_button=%s\nsettings_button_size=%d\nsettings_button_opacity=%d\nsettings_button_pos=%.4f,%.4f\n",
@@ -387,7 +390,7 @@ enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_RE
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
        I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_TERRAIN, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
-       I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT };
+       I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT, I_ENEMY_PITCH };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
 
@@ -465,6 +468,7 @@ static const item TAB3[] = {
     { I_VOL_SFX, K_SLIDER, "Effects and voices", NULL, 0, 100, 10 },
     { I_PSU_MUSIC, K_CHOICE, "PSU music", "Clearer music, from your own copy of Phantasy Star Universe. Import it first", 0, 0, 0 },
     { I_PSU_SFX, K_CHOICE, "PSU sound effects", "Clearer weapon, enemy, step and menu sounds from your copy of PSU. Import it first", 0, 0, 0 },
+    { I_ENEMY_PITCH, K_CHOICE, "Enemy sound variety", "Cries change pitch each time, as in PSU", 0, 0, 0 },
     { I_PSU_IMPORT, K_ACTION, "Import PSU/Enhanced sounds", "Choose your PSU (PC) folder, or a zip of it, once. The game takes the music and effects it needs, about 800 MB", 0, 0, 0 },
 };
 static const item TAB_MULTI[] = {
@@ -555,6 +559,7 @@ static int get_val(int id) {
     case I_MOVIE: return C.movies_hd;
     case I_PSU_MUSIC: return C.psu_music;
     case I_PSU_SFX: return C.psu_effects;
+    case I_ENEMY_PITCH: return C.enemy_pitch;
     case I_FPS: return M->fps > 60 ? 2 : M->fps == 60;
     case I_STEP: return C.step_fixed;
     case I_PIN: return C.pin;
@@ -624,6 +629,7 @@ static void set_val(int id, int v) {
     case I_DUMP: C.dump = v != 0; texpack_set_dump(C.dump, NULL); break;
     case I_MOVIE: C.movies_hd = v != 0; movie_hd_set(C.movies_hd); break;
     case I_PSU_MUSIC: C.psu_music = v != 0; psu_music_enable(C.psu_music); break;
+    case I_ENEMY_PITCH: C.enemy_pitch = v != 0; enemy_pitch_enable(C.enemy_pitch); break;
     case I_PSU_SFX: C.psu_effects = v != 0; psu_sfx_enable(C.psu_effects); break;
     case I_KBD: C.kbd = v != 0; gkb_set_on(C.kbd); break;
     case I_HDUI: C.hdui = v != 0; texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed(); break;

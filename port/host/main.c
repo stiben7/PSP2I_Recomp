@@ -26,6 +26,7 @@
 #include "psu_song.h"
 #include "psu_import.h"
 #include "psu_sfx.h"
+#include "enemy_pitch.h"
 #include "h264_openh264.h"
 #include "framerate.h"
 #include "menu.h"
@@ -1283,6 +1284,7 @@ static void adhoc_chosen(const char *addr, int port) {
 }
 
 static int display_load(void) {
+    enemy_pitch_enable(1);   /* on unless the settings say off */
     FILE *f = g_display_ini[0] ? fopen(g_display_ini, "r") : NULL;
     if (!f) return -1;
     char line[128];
@@ -1305,6 +1307,7 @@ static int display_load(void) {
         else if (!strncmp(line, "master_volume=", 14)) g_vol_saved[VOL_MASTER] = vol_parse(line + 14);
         else if (!strncmp(line, "music_volume=", 13))  g_vol_saved[VOL_MUSIC] = vol_parse(line + 13);
         else if (!strncmp(line, "psu_music=", 10))     psu_music_enable(!strncmp(line + 10, "on", 2));
+        else if (!strncmp(line, "enemy_pitch=", 12))   enemy_pitch_enable(!strncmp(line + 12, "on", 2));
         else if (!strncmp(line, "psu_effects=", 12))   psu_sfx_enable(!strncmp(line + 12, "on", 2));
         else if (!strncmp(line, "sfx_volume=", 11))    g_vol_saved[VOL_SFX] = vol_parse(line + 11);
         else if (!strncmp(line, "attenuation=", 12))
@@ -1391,6 +1394,7 @@ static void display_save(int res) {
             g_vol_saved[VOL_MASTER] * 10, g_vol_saved[VOL_MUSIC] * 10, g_vol_saved[VOL_SFX] * 10);
     fprintf(f, "; psu_music: on = clearer recordings of the same music, from PSU (PC) files you put in the psu_music folder; off = the game's own\npsu_music=%s\n", psu_music_enabled() ? "on" : "off");
     fprintf(f, "; psu_effects: on = clearer recordings of the same sound effects, from psu_sounds.bin; off = the game's own\npsu_effects=%s\n", psu_sfx_enabled() ? "on" : "off");
+    fprintf(f, "; enemy_pitch: on = each enemy sound plays a little higher or lower every time, as in PSU; off = the game's own\nenemy_pitch=%s\n", enemy_pitch_enabled() ? "on" : "off");
     fprintf(f, "; attenuation: on = the game gets quieter while another program plays sound (the game's own sound never counts);\n"
                "; how far each kind drops, in dB (0 = not at all, down to -60): sound effects, spoken voice, music\n");
     fprintf(f, "attenuation=%s\n", g_att_saved == ATT_OFF ? "off" : "on");

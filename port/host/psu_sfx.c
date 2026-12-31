@@ -42,8 +42,7 @@ static void log_new(uint64_t h, int hit, uint32_t bytes) {
     fprintf(stderr, "sound: %016llx %s %u\n", (unsigned long long)h, hit ? "PSU" : "own", bytes);
 }
 
-static const psp_sas_alt *find(uint32_t addr, uint32_t size) {
-    if (!g_on || !g_ready || !addr || size < 16 || size > 0x200000u) return NULL;
+uint64_t psu_sfx_hash(uint32_t addr, uint32_t size, uint32_t *bytes) {
     uint64_t h = 0xCBF29CE484222325ull;
     uint32_t p = 0;
     for (; p + 16 <= size; p += 16) {     /* to the end mark: the size the game gives can be larger */
@@ -52,6 +51,14 @@ static const psp_sas_alt *find(uint32_t addr, uint32_t size) {
         for (uint32_t i = 0; i < 16; i++) h = (h ^ psp_read8(addr + p + i)) * 0x100000001B3ull;
         if (flag == 1) break;
     }
+    if (bytes) *bytes = p;
+    return h;
+}
+
+static const psp_sas_alt *find(uint32_t addr, uint32_t size) {
+    if (!g_on || !g_ready || !addr || size < 16 || size > 0x200000u) return NULL;
+    uint32_t p;
+    const uint64_t h = psu_sfx_hash(addr, size, &p);
     int lo = 0, hi = g_n;
     while (lo < hi) { const int m = (lo + hi) / 2; if (g_hash[m] < h) lo = m + 1; else hi = m; }
     const int hit = lo < g_n && g_hash[lo] == h;

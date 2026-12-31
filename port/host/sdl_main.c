@@ -14,6 +14,7 @@
 #include "psu_song.h"
 #include "psu_import.h"
 #include "psu_sfx.h"
+#include "enemy_pitch.h"
 #ifdef SDL_PLATFORM_ANDROID
 #include "h264_mediacodec.h"
 #endif
@@ -1345,6 +1346,7 @@ static int read_ini(int *fps) {
     char path[1100], line[1100];
     snprintf(path, sizeof path, "%s/psp2i.ini", g_base);
     FILE *f = fopen(path, "r");
+    enemy_pitch_enable(1);   /* on unless the settings say off */
 #ifdef SDL_PLATFORM_ANDROID
     /* a new player starts with the sub palette on the direction keys; settings from before that choice existed keep the camera */
     ui_ini_line(f ? "dpad_in_play=camera" : "dpad_in_play=palette");
@@ -1357,6 +1359,7 @@ static int read_ini(int *fps) {
 #else
         if (!strncmp(line, "psu_music=", 10)) { psu_music_enable(!strncmp(line + 10, "on", 2)); continue; }
         if (!strncmp(line, "aspect_ratio=", 13)) { ui_ini_line(line); continue; }
+        if (!strncmp(line, "enemy_pitch=", 12)) { enemy_pitch_enable(!strncmp(line + 12, "on", 2)); continue; }
         if (!strncmp(line, "psu_effects=", 12)) { psu_sfx_enable(!strncmp(line + 12, "on", 2)); continue; }
 #endif
         if (multi_ini_line(line)) continue;
@@ -1604,7 +1607,7 @@ static void write_ini(void) {
 #ifdef SDL_PLATFORM_ANDROID
             if (ui_ini_owns(line)) ours = 1;
 #else
-            if (!strncmp(line, "psu_music=", 10) || !strncmp(line, "psu_effects=", 12)) ours = 1;
+            if (!strncmp(line, "psu_music=", 10) || !strncmp(line, "psu_effects=", 12) || !strncmp(line, "enemy_pitch=", 12)) ours = 1;
 #endif
             if (ours || !line[0]) continue;
             fputs(line, out);
@@ -1621,7 +1624,8 @@ static void write_ini(void) {
 #ifdef SDL_PLATFORM_ANDROID
     ui_ini_write(out);
 #else
-    fprintf(out, "psu_music=%s\npsu_effects=%s\n", psu_music_enabled() ? "on" : "off", psu_sfx_enabled() ? "on" : "off");
+    fprintf(out, "psu_music=%s\npsu_effects=%s\nenemy_pitch=%s\n", psu_music_enabled() ? "on" : "off", psu_sfx_enabled() ? "on" : "off",
+            enemy_pitch_enabled() ? "on" : "off");
 #endif
     multi_ini_write(out);
     if (g_menu.render_scale == RS_NATIVE) fprintf(out, "render_scale=native\n");

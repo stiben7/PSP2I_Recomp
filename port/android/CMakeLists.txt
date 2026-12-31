@@ -44,7 +44,7 @@ add_library(main SHARED
     ${PORT}/host/atrac_at3.c
     ${PORT}/host/psu_music.c
     ${PORT}/host/psu_song.c
-    ${PORT}/host/psu_sfx.c ${PORT}/host/psu_import.c ${PORT}/host/psu_archive.c
+    ${PORT}/host/psu_sfx.c ${PORT}/host/enemy_pitch.c ${PORT}/host/psu_import.c ${PORT}/host/psu_archive.c
     ${PORT}/host/camera.c
     ${PORT}/host/framerate.c
     ${PORT}/host/menu.c
