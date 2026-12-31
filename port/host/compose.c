@@ -499,7 +499,55 @@ static void boss_after_lookup(uint32_t out) {
         return;
     }
 }
+/* Weapon detail, Detailed: PSU's weapon models in Infinity's archives. All weapons are entries of one 'Pack' file inside
+   MEDIA.FPB, found by the same lookup as the NPC pack; its answer holds the entry's place in that file (word 1) and its
+   length (word 2). <base>/weapon_models/weapons.p2ov holds records with pack 0xFFFFFFFD, entry = the length on the disc.
+   Left and right weapons are neighbours there, so each overlay is only for a read that starts at its own entry. */
+#define PSP2I_WEAPONS_AT (PSP2I_MEDIA_AT + 0x5784800ll)
+int g_weapon_detail;
+static struct { uint32_t place, was, len; uint8_t *data; } *g_wp;
+static int g_nwp;
+static int wp_cmp(const void *a, const void *b) { const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+static void weapons_load(void) {
+    extern const char *psp2i_base_dir(void);
+    char p[1200]; snprintf(p, sizeof p, "%s/weapon_models/weapons.p2ov", psp2i_base_dir());
+    FILE *f = fopen(p, "rb");
+    if (!f) { fprintf(stderr, "weapon-detail: no %s\n", p); return; }
+    uint8_t h[12]; uint32_t n = 0, bytes = 0;
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "P2OV", 4) && h[4] == 2) memcpy(&n, h + 8, 4);
+    if (n > 1200) n = 0;   /* more than the engine's overlay list holds beside the others */
+    g_wp = n ? calloc(n, sizeof *g_wp) : NULL;
+    for (uint32_t i = 0; g_wp && i < n; i++) {
+        uint8_t r[20 + 64], disc[64]; uint32_t pack, was, len; uint64_t at;
+        if (fread(r, 1, sizeof r, f) != sizeof r) break;
+        memcpy(&pack, r, 4); memcpy(&was, r + 4, 4); memcpy(&at, r + 8, 8); memcpy(&len, r + 16, 4);
+        if (pack != 0xFFFFFFFDu || len < 64 || len > (1u << 20) || (int64_t)at < PSP2I_WEAPONS_AT) break;
+        uint8_t *d = malloc(len);
+        if (!d || fread(d, 1, len, f) != len) { free(d); break; }
+        if (psp_io_iso_peek((int64_t)at, disc, 64) != 64 || memcmp(disc, r + 20, 64)) { free(d); continue; }   /* another disc */
+        g_wp[g_nwp].place = (uint32_t)((int64_t)at - PSP2I_WEAPONS_AT); g_wp[g_nwp].was = was; g_wp[g_nwp].len = len; g_wp[g_nwp].data = d; g_nwp++;
+        bytes += len;
+    }
+    fclose(f);
+    if (g_nwp) qsort(g_wp, (size_t)g_nwp, sizeof *g_wp, wp_cmp);
+    fprintf(stderr, "weapon-detail: %d of %u archives loaded, %u bytes in all\n", g_nwp, n, bytes);
+}
+static void weapon_after_lookup(uint32_t out) {
+    static int tried;
+    if (!tried) { tried = 1; weapons_load(); }
+    if (!g_nwp) return;
+    const uint32_t place = psp_read32(out + 4), was = psp_read32(out + 8);
+    int lo = 0, hi = g_nwp - 1;
+    while (lo < hi) { const int mid = (lo + hi) / 2; if (g_wp[mid].place < place) lo = mid + 1; else hi = mid; }
+    if (g_wp[lo].place != place || g_wp[lo].was != was) return;
+    const int64_t at = PSP2I_WEAPONS_AT + place;
+    psp_io_set_read_overlay(at, g_wp[lo].data, g_wp[lo].len);
+    psp_io_arm_read_overlay_near(at);
+    psp_write32(out + 8, g_wp[lo].len);
+    static int logged; if (logged++ < 40) fprintf(stderr, "weapon-detail: entry at %X -> PSU's model (%u bytes, was %u)\n", place, g_wp[lo].len, was);
+}
 void npc_models_after_lookup(uint32_t out, int ok) {
+    if (ok && g_weapon_detail) weapon_after_lookup(out);
     if (ok && (g_enemy_models_detailed || g_dbg_boss)) boss_after_lookup(out);
     if (!g_npc_models_detailed || !ok || g_npc_pack != 0x30u) return;
     static int tried;

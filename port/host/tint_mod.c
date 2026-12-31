@@ -1,4 +1,4 @@
-/* Skin color, Hair color and Eye color (Mods tab).
+/* Skin color, Hair color, Hair tips and Eye color (Mods tab).
  *
  * The game does not store a colour for skin or hair: it stores two sliders, and mixes each character's palettes from
  * a few base ones when it builds the character. Right after each mix this file moves that run of the palette to the
@@ -10,7 +10,9 @@
  * game puts both back to empty, so each holds two bytes of colour and its 0x10000 as "set"; the third byte goes into
  * the low byte of the character's own skin or hair slider, which the game's mixing drops (it uses the high byte).
  * The eyes have no entry left: their colour is in the low bytes of three more colour sliders, and three others hold a
- * sum over it, which says that a colour is there (one chance in 16 million for a slider position to look like it). */
+ * sum over it, which says that a colour is there (one chance in 16 million for a slider position to look like it).
+ * With hair tips those six and the last slider's low byte (0x48) are written another way: the eyes' colour, the tips'
+ * in 15 bits, where the fade starts, and a sum of 13 bits. Characters without tips stay as they were. */
 #include "tint_mod.h"
 #include "name_mod.h"
 #include <psprecomp/mem.h>
@@ -23,8 +25,8 @@
 #define RAM_N  0x01800000u
 #define LOOK_N 0x60u
 #define TAIL   0x58u
-static const uint8_t AT_TAIL[2] = { 0x58, 0x5C }, AT_LOW[2] = { 0x38, 0x44 }, AT_EYE[6] = { 0x28, 0x2C, 0x30, 0x34, 0x3C, 0x40 };
-static const char *const NAME[TINT_N] = { "skin", "hair", "eye" };
+static const uint8_t AT_TAIL[2] = { 0x58, 0x5C }, AT_LOW[2] = { 0x38, 0x44 }, AT_EYE[7] = { 0x28, 0x2C, 0x30, 0x34, 0x3C, 0x40, 0x48 };   /* the last: with hair tips only */
+static const char *const NAME[TINT_N] = { "skin", "hair", "eye", "hair tip" };
 
 static uint8_t *ram(uint32_t a, uint32_t n) {
     return a >= RAM_LO && n <= RAM_N && a - RAM_LO <= RAM_N - n ? (uint8_t *)psp_mem_ptr(a, n) : NULL;
@@ -36,22 +38,45 @@ int look_tail_ok(const uint8_t *t) {
     return t[2] <= 1 && t[3] == 0 && t[6] <= 1 && t[7] <= 16 && (t[2] || (t[0] == 0xFF && t[1] == 0xFF)) && (t[6] || (t[4] == 0xFF && t[5] == 0xFF));
 }
 int look_tail_ok_at(uint32_t look) { const uint8_t *l = ram(look, LOOK_N); return l && look_tail_ok(l + TAIL); }
-static int is_low(uint32_t i) { return i >= 0x28 && i <= 0x44 && !(i & 3); }     /* a byte that may hold a piece of ours */
+static int is_low(uint32_t i) { return i >= 0x28 && i <= 0x48 && !(i & 3); }     /* a byte that may hold a piece of ours */
 int look_same(const uint8_t *a, const uint8_t *b) {
     for (uint32_t i = 0; i < TAIL; i++) if (a[i] != b[i] && !is_low(i)) return 0;
     return 1;
 }
 static uint32_t eye_sum(uint32_t rgb) { uint32_t h = (rgb ^ 0x45594Eu) * 2654435761u; h ^= h >> 15; h *= 2246822519u; return (h ^ h >> 13) & 0xFFFFFFu; }
+/* tips: 8 bits a channel to 5 and back, so what is tried on is what is kept */
+static int tip_round(int v) { int o = v & 0x7000000; for (int i = 0; i < 24; i += 8) { const int c = ((v >> i & 255) * 31 + 127) / 255; o |= (c << 3 | c >> 2) << i; } return o; }
+/* the seven bytes with tips in them, from the top: eyes 24, tips 15, start 3, eyes there 1, sum 13 */
+static uint32_t tip_sum(uint64_t v) { v = (v ^ 0x5449505346414445ull) * 0x9E3779B97F4A7C15ull; v ^= v >> 29; v *= 0xBF58476D1CE4E5B9ull; return (uint32_t)(v >> 51); }
+static int look_tips(const uint8_t *l, int *eye) {
+    uint64_t v = 0;
+    for (int i = 0; i < 7; i++) v = v << 8 | l[AT_EYE[i]];
+    if ((v & 0x1FFF) != tip_sum(v >> 13)) return TINT_NONE;
+    const int t = (int)(v >> 17 & 0x7FFF), r = t >> 10, g = t >> 5 & 31, b = t & 31;
+    *eye = v >> 13 & 1 ? (int)(v >> 32) : TINT_NONE;
+    return (int)(v >> 14 & 7) << 24 | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+}
 static int look_rgb(const uint8_t *l, int k) {
-    if (k == TINT_EYE) {
+    if (k == TINT_EYE || k == TINT_TIPS) {
         const uint32_t rgb = (uint32_t)l[AT_EYE[0]] << 16 | (uint32_t)l[AT_EYE[1]] << 8 | l[AT_EYE[2]], sum = (uint32_t)l[AT_EYE[3]] << 16 | (uint32_t)l[AT_EYE[4]] << 8 | l[AT_EYE[5]];
-        return sum == eye_sum(rgb) ? (int)rgb : TINT_NONE;
+        if (sum == eye_sum(rgb)) return k == TINT_EYE ? (int)rgb : TINT_NONE;
+        int eye = TINT_NONE;
+        const int tips = look_tips(l, &eye);
+        return k == TINT_EYE ? eye : tips;
     }
     const uint8_t *t = l + AT_TAIL[k];
     return look_tail_ok(l + TAIL) && t[2] ? t[0] << 16 | t[1] << 8 | l[AT_LOW[k]] : TINT_NONE;
 }
 static void look_put(uint8_t *l, int k, int rgb) {
-    if (k == TINT_EYE) {
+    if (k == TINT_EYE || k == TINT_TIPS) {
+        const int tips = k == TINT_TIPS ? rgb : look_rgb(l, TINT_TIPS);
+        if (k == TINT_TIPS) rgb = look_rgb(l, TINT_EYE);
+        if (tips >= 0) {
+            uint64_t v = (uint64_t)(rgb < 0 ? 0 : rgb) << 19 | (uint64_t)(tips >> 19 & 31) << 14 | (uint64_t)(tips >> 11 & 31) << 9 | (uint64_t)(tips >> 3 & 31) << 4 | (uint64_t)TINT_START(tips) << 1 | (rgb >= 0);
+            v = v << 13 | tip_sum(v);
+            for (int i = 0; i < 7; i++) l[AT_EYE[i]] = (uint8_t)(v >> (48 - 8 * i));
+            return;
+        }
         const uint32_t c = rgb < 0 ? 0x808080u : (uint32_t)rgb, s = rgb < 0 ? 0x808080u : eye_sum(c);   /* 80: the middle, nothing of ours */
         for (int i = 0; i < 3; i++) { l[AT_EYE[i]] = (uint8_t)(c >> (16 - 8 * i)); l[AT_EYE[3 + i]] = (uint8_t)(s >> (16 - 8 * i)); }
         return;
@@ -74,8 +99,8 @@ static int in_salon(void) {           /* the game's own answer (function 08A0F91
     const uint32_t o = psp_read32(0x08ED5290u);
     return o >= RAM_LO && o < 0x09FF0000u && psp_read8(o + 68u) != 0;
 }
-static int g_pick[TINT_N] = { TINT_NONE, TINT_NONE, TINT_NONE };
-static int g_want[TINT_N] = { TINT_NONE, TINT_NONE, TINT_NONE };   /* what this character should carry */
+static int g_pick[TINT_N] = { TINT_NONE, TINT_NONE, TINT_NONE, TINT_NONE };
+static int g_want[TINT_N] = { TINT_NONE, TINT_NONE, TINT_NONE, TINT_NONE };   /* what this character should carry */
 static struct { int ok; uint16_t name[NAME_MAX_LEN + 1]; uint8_t look[TAIL]; } g_live;   /* the look starts with the six parts */
 
 int tint_can_pick(void) { const uint32_t l = rec_look(); return l && in_salon() && look_tail_ok_at(l); }
@@ -112,6 +137,7 @@ typedef struct {
     uint32_t orig[256], last[256];
     unsigned age;
     uint8_t salon;           /* built while the salon was open */
+    uint8_t hair;            /* the long hair's, not only brows */
 } pal;
 #define MIXED 0x80
 #define KIND(x) (((x) & 0x7F) - 1)
@@ -295,6 +321,7 @@ void tint_blend(uint32_t obj, uint32_t num, uint32_t off, uint32_t n, int k) {
     for (uint32_t i = off; i < off + n; i++) { e->kind[i] = (uint8_t)((k + 1) | (k == TINT_SKIN && num && off ? MIXED : 0)); e->orig[i] = e->last[i] = p[i]; }
 
     const int main_run = k == TINT_SKIN ? num == 0 : k == TINT_EYE || n >= 100;
+    if (main_run && k == TINT_HAIR) e->hair = 1;
     if (main_run) {
         tones *t = tone_at(obj, 1);
         tone_of(e->orig + off, (int)n, k, t->ref[k], &t->most[k]);
@@ -329,12 +356,14 @@ int tint_shown(int k) {
     if (g_pick[k] == TINT_NONE && g_want[k] >= 0) return g_want[k];
     const pal *b = NULL;
     for (int i = 0; i < MAX_PAL; i++) if (g_pal[i].age && is_player(&g_pal[i]) && (!b || g_pal[i].age > b->age)) { const tones *t = tone_at(g_pal[i].obj, 0); if (t && t->have[k]) b = &g_pal[i]; }
+    if (k == TINT_TIPS) return 3 << 24 | 0x9C29E6;   /* none yet: something to start from */
     if (!b) return k == TINT_SKIN ? 0xDEAC96 : k == TINT_HAIR ? 0x604030 : 0x3A7AC0;
     const tones *t = tone_at(b->obj, 0);
     return (int)(t->ref[k][0] + 0.5f) << 16 | (int)(t->ref[k][1] + 0.5f) << 8 | (int)(t->ref[k][2] + 0.5f);
 }
 void tint_set_pick(int k, int rgb) {
     if (!tint_can_pick()) return;
+    if (k == TINT_TIPS && rgb >= 0) rgb = tip_round(rgb);
     const int sv = tint_saved(k);
     if (rgb == sv || (rgb == TINT_ORIGINAL && sv < 0)) rgb = TINT_NONE;    /* that is how it already is */
     if (g_pick[k] == rgb) return;
@@ -352,7 +381,39 @@ int tint_save(int k) {
     apply_player();
     return 1;
 }
-void tint_frame(void) {
+/* ---- hair tips: what the renderer needs, once a frame ---- */
+
+volatile int tint_fades;
+static tint_fade g_fade[2][TINT_FADES];   /* one is read while the other is written */
+static volatile int g_fade_at;
+int tint_fade_of(uint32_t tex, tint_fade *o) {
+    const tint_fade *f = g_fade[g_fade_at];
+    for (int i = 0, n = tint_fades; i < n; i++) if (f[i].tex == tex) { *o = f[i]; return 1; }
+    return 0;
+}
+static void fades(void) {
+    tint_fade *f = g_fade[!g_fade_at];
+    int n = 0;
+    for (int i = 0; i < MAX_PAL && n < TINT_FADES; i++) {
+        const pal *e = &g_pal[i];
+        if (!e->hair || !e->tex) continue;
+        const int v = color_of(e, TINT_TIPS), hair = color_of(e, TINT_HAIR);
+        if (v < 0 || !still(e->tex, e)) continue;
+        const tones *t = tone_at(e->obj, 0);
+        f[n].tex = e->tex + 1024;           /* the picture follows its palette */
+        f[n].start = 0.05f + 0.1f * (float)TINT_START(v);
+        for (int j = 0; j < 3; j++) {
+            f[n].tip[j] = (float)(v >> (16 - 8 * j) & 255) / 255;
+            f[n].root[j] = hair >= 0 ? (float)(hair >> (16 - 8 * j) & 255) / 255 : t && t->have[TINT_HAIR] ? t->ref[TINT_HAIR][j] / 255 : 0.4f;
+        }
+        n++;
+    }
+    if (!n && !tint_fades) return;
+    g_fade_at = !g_fade_at;
+    tint_fades = n;
+}
+
+static void frame(void) {
     const uint32_t a = rec_look();
     uint8_t *l = a ? ram(a, LOOK_N) : NULL;
     if (!l) { g_live.ok = 0; for (int k = 0; k < TINT_N; k++) g_pick[k] = TINT_NONE; return; }
@@ -360,13 +421,13 @@ void tint_frame(void) {
     uint16_t name[NAME_MAX_LEN + 1] = { 0 };
     name_get(name);
     const int parts = !memcmp(l, g_live.look, 24);
-    if (g_live.ok && !memcmp(l, g_live.look, TAIL) && look_rgb(l, 0) == g_want[0] && look_rgb(l, 1) == g_want[1] && look_rgb(l, 2) == g_want[2]) memcpy(g_live.name, name, sizeof name);   /* only renamed */
+    if (g_live.ok && !memcmp(l, g_live.look, TAIL) && look_rgb(l, 0) == g_want[0] && look_rgb(l, 1) == g_want[1] && look_rgb(l, 2) == g_want[2] && look_rgb(l, 3) == g_want[3]) memcpy(g_live.name, name, sizeof name);   /* only renamed */
     if (!g_live.ok || memcmp(name, g_live.name, sizeof name) || (!parts && !salon)) {   /* another character (or this one, loaded again) */
         g_live.ok = 1;
         memcpy(g_live.name, name, sizeof name);
         memcpy(g_live.look, l, TAIL);
         for (int k = 0; k < TINT_N; k++) { g_want[k] = look_rgb(l, k); g_pick[k] = TINT_NONE; g_took_off[k] = 0; }
-        fprintf(stderr, "tint: this character carries skin %06X, hair %06X, eyes %06X (FFFFFFFF: the salon's own)%s\n", (unsigned)g_want[0], (unsigned)g_want[1], (unsigned)g_want[2], look_tail_ok(l + TAIL) ? "" : "; the end of its look is not as expected, left alone");
+        fprintf(stderr, "tint: this character carries skin %06X, hair %06X, eyes %06X, hair tips %06X (FFFFFFFF: the salon's own)%s\n", (unsigned)g_want[0], (unsigned)g_want[1], (unsigned)g_want[2], (unsigned)g_want[3], look_tail_ok(l + TAIL) ? "" : "; the end of its look is not as expected, left alone");
         apply_player();
         return;
     }
@@ -377,7 +438,8 @@ void tint_frame(void) {
         const int has = look_rgb(l, k);
         if (has == g_want[k] || !look_tail_ok(l + TAIL)) continue;
         if (g_want[k] >= 0 || g_took_off[k]) copies_put(a, k, g_want[k], "put back");   /* the game wrote this look again from a copy without it, or the salon's slider was moved */
-        else g_want[k] = has;
+        else if (k != TINT_TIPS || !salon) g_want[k] = has;   /* a slider being moved can pass for tips by chance */
     }
     if (left) { fprintf(stderr, "tint: left the salon without saving: the color tried on is dropped\n"); apply_all(); }
 }
+void tint_frame(void) { frame(); fades(); }

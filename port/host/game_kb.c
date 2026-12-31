@@ -184,8 +184,9 @@ static void hsv_from_hex(gkb_view *v) {   /* the sliders follow the digits; a gr
     if (d) v->hsv[0] = (hi == r ? 360 + 60 * (g - b) / d : hi == g ? 120 + 60 * (b - r) / d : 240 + 60 * (r - g) / d) % 360;
 }
 static void slide(gkb_view *v, int which, int to) {
-    const int most = which ? 100 : 360;
+    const int most = which == 3 ? 7 : which ? 100 : 360;
     v->hsv[which] = to < 0 ? 0 : to > most ? most : to;
+    if (which == 3) return;
     hex_set(v, gkb_hsv(v->hsv[0], v->hsv[1], v->hsv[2]));
 }
 
@@ -224,20 +225,21 @@ static void build(gkb_view *v) {
         }
     }
     if (v->page == GKB_HEX && v->floating) {
-        for (int row = 0; row < 3; row++) { x = 0; add(v, row, &x, 10000, GKF_SLIDE, (uint16_t)row); }
+        const int n = v->tips ? 4 : 3;
+        for (int row = 0; row < n; row++) { x = 0; add(v, row, &x, 10000, GKF_SLIDE, (uint16_t)row); }
         x = 0;
-        add(v, 3, &x, 4000, GKF_BACK, 0);   /* the smaller one: down from a slider goes to Use */
-        add(v, 3, &x, 6000, GKF_USE, 0);
+        add(v, n, &x, 4000, GKF_BACK, 0);   /* the smaller one: down from a slider goes to Use */
+        add(v, n, &x, 6000, GKF_USE, 0);
         return;
     }
     if (v->page == GKB_HEX) {
         static const char DIG[] = "789A456B123C0FED";
         for (int row = 0; row < 4; row++) {
-            if (row < 3) { x = 0; add(v, row, &x, 6300, GKF_SLIDE, (uint16_t)row); }
+            if (row < (v->tips ? 4 : 3)) { x = 0; add(v, row, &x, 6300, GKF_SLIDE, (uint16_t)row); }
             for (int c = 0; c < 4; c++) { x = 6400 + 900 * c; add(v, row, &x, 900, GKF_DIGIT, (uint16_t)DIG[row * 4 + c]); }
         }
         x = 0;
-        add(v, 4, &x, 6300, GKF_BACK, 0);
+        add(v, 4, &x, v->tips ? 3100 : 6300, GKF_BACK, 0);   /* the colour so far beside it, else above it */
         x = 6400;
         add(v, 4, &x, 1800, GKF_DEL, 0);
         add(v, 4, &x, 1800, GKF_USE, 0);
@@ -309,6 +311,7 @@ static void set_page(gkb_view *v, int page) {   /* the chosen place stays */
 }
 
 static int g_ink_back;   /* the page the colours were opened from */
+static int g_color_start;
 static int g_coloring, g_color0, g_color_said, g_color_is;   /* the colour page alone: 1 open; the colour it starts from; what gkb_color_said hands out */
 static const char *g_color_title;
 static int g_float, g_side;
@@ -363,7 +366,7 @@ static multi_act act(int fn, int cp) {
         g_v.sel = 0;   /* the first slider */
         break;
     case GKF_SLIDE:   /* a finger: the slider, then where on it in thousandths */
-        if (cp >> 16) { const int w = (cp >> 16) - 1; slide(&g_v, w, ((cp & 0xFFFF) * (w ? 100 : 360) + 500) / 1000); }
+        if (cp >> 16) { const int w = (cp >> 16) - 1; slide(&g_v, w, ((cp & 0xFFFF) * (w == 3 ? 7 : w ? 100 : 360) + 500) / 1000); }
         break;
     case GKF_DIGIT: {
         size_t n = strlen(g_v.hex);
@@ -378,7 +381,7 @@ static multi_act act(int fn, int cp) {
     case GKF_USE:
         if (strlen(g_v.hex) != 6) break;
         cp = (int)strtol(g_v.hex, NULL, 16);
-        if (alone) { g_coloring = 0; g_color_is = cp; g_color_said = 1; break; }
+        if (alone) { g_coloring = 0; g_color_is = g_v.tips ? g_v.hsv[3] << 24 | cp : cp; g_color_said = 1; break; }
         own_add(cp);
         /* fall through */
     case GKF_RGB:
@@ -731,9 +734,10 @@ int gkb_name_open(void) {
 }
 int gkb_name_said(void) { const int s = g_said; g_said = 0; return s; }
 
-int gkb_color_open(const char *title, int rgb) {
+int gkb_tips(void) { return g_v.open == 4 && g_v.tips; }
+int gkb_color_open(const char *title, int rgb, int start) {
     if (g_v.open || g_coloring || !g_ui || g_no_font || !tint_can_pick()) return 0;
-    g_color_title = title; g_color0 = rgb & 0xFFFFFF; g_color_said = 0;
+    g_color_title = title; g_color0 = rgb & 0xFFFFFF; g_color_start = start; g_color_said = 0;
     g_coloring = 1;
     return 1;
 }
@@ -817,6 +821,8 @@ int gkb_frame(uint32_t pad, int l2, int r2, int covered) {
             g_v.floating = g_float;
             g_v.page = GKB_HEX;
             g_v.hsv[1] = 100;
+            g_v.tips = g_color_start >= 0;
+            g_v.hsv[3] = g_v.tips ? g_color_start : 0;
             hex_set(&g_v, g_color0);
             hsv_from_hex(&g_v);
             build(&g_v);
@@ -844,12 +850,12 @@ int gkb_frame(uint32_t pad, int l2, int r2, int covered) {
     else if (g_rep_bit & ~pad) g_rep_bit = 0;
     const gkb_key *const on = &g_v.key[g_v.sel];
     const int sliding = on->fn == GKF_SLIDE;
-    if (g_rep_bit & pad && !(press & REP) && --g_rep_n <= 0) { press |= g_rep_bit; g_rep_n = sliding ? 1 : 5; }
+    if (g_rep_bit & pad && !(press & REP) && --g_rep_n <= 0) { press |= g_rep_bit; g_rep_n = !sliding ? 5 : on->cp == 3 ? 8 : 1; }
     if (g_touch_del && --g_touch_del == 0) { press |= P_SQUARE; g_touch_del = 5; }   /* a finger stays on Delete */
     if (press & P_UP) g_v.sel = step(&g_v, 0, -1);
     if (press & P_DOWN) g_v.sel = step(&g_v, 0, 1);
     if (sliding && press & (P_LEFT | P_RIGHT)) {
-        slide(&g_v, on->cp, g_v.hsv[on->cp] + (press & P_LEFT ? -1 : 1) * (on->cp ? 1 : 2));
+        slide(&g_v, on->cp, g_v.hsv[on->cp] + (press & P_LEFT ? -1 : 1) * (on->cp ? 1 : 2));   /* the hue in twos */
         press &= ~(uint32_t)(P_LEFT | P_RIGHT);
     }
     if (press & P_LEFT) g_v.sel = step(&g_v, -1, 0);

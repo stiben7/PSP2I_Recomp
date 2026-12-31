@@ -2262,8 +2262,11 @@ static int g_hair_shine = 50;
 void gl_ge_set_hair_shine(int pct) { g_hair_shine = pct < 0 ? 0 : pct > 100 ? 100 : pct; }
 static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o) {
     memcpy(o, g_sh_L, 12);
+    /* Blending with a fixed 0 for what is behind adds nothing: a solid surface, not a glow. Hair draws its solid part
+       that way and its tips the usual way; lighting only the tips left a hard line between the two. */
+    const int solid = st->bdst == 3 || (st->bdst >= 10 && !(st->fixb & 0xFFFFFFu));
     const int on = g_sh_char && (li[4 * PSP_TL_I_LAYOUT2 + 1] & PSP_TL_F_LIT) && st->tex && st->ztest && st->zwrite && !st->clear &&
-                   !(st->blend && (st->bsrc != 2 || st->bdst != 3 || st->beq != 0));
+                   !(st->blend && (st->bsrc != 2 || !solid || st->beq != 0));
     const int hair = on && g_sh_psu && B.hair && g_hair_shine > 0;
     if (hair) { static int once; if (!once) { once = 1; fprintf(stderr, "gl: hair shine drawn (strength %d%%)\n", g_hair_shine); } }
     /* 2 the PSU style; 3..4 the same on hair, the part above 3 being the strength of its band of light */

@@ -94,6 +94,7 @@ static struct {
     int npcm;                         /* NPC models: 0 simple, 1 detailed (the story NPCs' larger _0 models) */
     int terrain;                      /* Terrain detail: 0 simple, 1 detailed (PSU's fuller maps, from terrain/terrain.p2tr) */
     int enm;                          /* Enemy models: 0 simple, 1 detailed (PSU's meshes, from enemy_models/enemies.p2ov) */
+    int wpd;                          /* Weapon detail: 0 simple, 1 detailed (PSU's models, from weapon_models/weapons.p2ov) */
     int etex;                         /* Textures, one below the engine's: -1 very low (the PSP's), 0 low (the old pack), 1 medium (SeedVR2), 2 high (ChatGPT) */
     int hair_shine;                   /* band of light on hair, percent, 0 off; starts at 50 (below) */
     int armor_glow;                   /* armor lines in the Glow effect, percent: 50 as before this slider, 0 none, 100 double */
@@ -199,6 +200,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "draw_distance"))) C.drawd = !strncmp(v, "far", 3);
     else if ((v = val(l, "terrain_detail"))) { C.terrain = !strncmp(v, "detailed", 8); terrain_set(C.terrain); }
     else if ((v = val(l, "enemy_models"))) { C.enm = !strncmp(v, "detailed", 8); g_enemy_models_detailed = C.enm; }
+    else if ((v = val(l, "weapon_detail"))) { C.wpd = !strncmp(v, "detailed", 8); g_weapon_detail = C.wpd; }
     else if ((v = val(l, "npc_models"))) { C.npcm = !strncmp(v, "detailed", 8); g_npc_models_detailed = C.npcm; }
     else if ((v = val(l, "textures"))) { C.etex = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "medium", 6) ? 1 : !strncmp(v, "very_low", 8) ? -1 : 0; texpack_set_textures(C.etex + 1); }
     else if ((v = val(l, "enemy_textures"))) { C.etex = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "medium", 6) ? 1 : 0; texpack_set_textures(C.etex + 1); }   /* the older key */
@@ -247,7 +249,7 @@ int ui_ini_line(const char *l) {
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "terrain_detail=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "weapon_detail=", "terrain_detail=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "enemy_pitch=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "text_colors=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
                                      "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=", "float_window=" };
@@ -286,6 +288,7 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
     fprintf(f, "npc_models=%s\n", C.npcm ? "detailed" : "simple");
     fprintf(f, "enemy_models=%s\n", C.enm ? "detailed" : "simple");
+    fprintf(f, "weapon_detail=%s\n", C.wpd ? "detailed" : "simple");
     fprintf(f, "terrain_detail=%s\n", C.terrain ? "detailed" : "simple");
     fprintf(f, "textures=%s\n", C.etex == 2 ? "high" : C.etex == 1 ? "medium" : C.etex < 0 ? "very_low" : "low");
     fprintf(f, "button_type=%s\n", C.btype == BTYPE_XBOX ? "xbox" : C.btype == BTYPE_PS_COLOUR ? "ps_colour" : C.btype == BTYPE_XBOX_COLOUR ? "xbox_colour" : "ps");
@@ -389,7 +392,7 @@ enum { K_CHOICE, K_SLIDER, K_ACTION, K_INFO };   /* K_INFO: shown, not changed *
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_HAIR, I_FACE, I_EYEP, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_TERRAIN, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_WPD, I_TERRAIN, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
        I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT, I_ENEMY_PITCH };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
@@ -423,6 +426,7 @@ static const item TAB0[] = {
     { I_MODELS, K_CHOICE, "Character models", "Detailed: the salon's full heads and bodies everywhere. Applies the next time the game starts", 0, 0, 0 },
     { I_NPCM, K_CHOICE, "NPC models", "Detailed: 14 story NPCs use their larger second models; 5 story NPCs use their event models. Applies in the next area", 0, 0, 0 },
     { I_ENM, K_CHOICE, "Enemy models", "Detailed: enemies use the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Applies in the next area", 0, 0, 0 },
+    { I_WPD, K_CHOICE, "Weapon detail", "Detailed: weapons use the fuller models of Phantasy Star Universe, where it has them and they fit. Applies the next time a weapon loads: change area or equip it again", 0, 0, 0 },
     { I_TERRAIN, K_CHOICE, "Terrain detail", "Detailed: maps are drawn from the fuller meshes of Phantasy Star Universe, where the terrain file has them (Raffon Meadow so far)", 0, 0, 0 },
     { I_ETEX, K_CHOICE, "Textures", "Very Low: the PSP's.  Low: SeedVR2 upscales first.  Medium: the HD pack first.  High: ChatGPT where there is one", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
@@ -552,6 +556,7 @@ static int get_val(int id) {
     case I_ETEX: return C.etex + 1;
     case I_NPCM: return C.npcm;
     case I_ENM: return C.enm;
+    case I_WPD: return C.wpd;
     case I_TERRAIN: return C.terrain;
     case I_DUMP: return C.dump;
     case I_KBD: return C.kbd;
@@ -623,6 +628,7 @@ static void set_val(int id, int v) {
     case I_DRAWD: C.drawd = v != 0; break;
     case I_MODELS: C.models = v != 0; g_char_models_detailed = C.models; break;
     case I_NPCM: C.npcm = v != 0; g_npc_models_detailed = C.npcm; break;
+    case I_WPD: C.wpd = v != 0; g_weapon_detail = C.wpd; break;
     case I_ENM: C.enm = v != 0; g_enemy_models_detailed = C.enm; break;
     case I_TERRAIN: C.terrain = v != 0; terrain_set(C.terrain); break;
     case I_ETEX: C.etex = clampi(v, 0, 3) - 1; texpack_set_textures(C.etex + 1); { extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); } break;
@@ -706,7 +712,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_DRAWD: snprintf(b, n, "%s", DRAWD_N[v]); return;
     case I_MODELS: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_ETEX: snprintf(b, n, "%s", ETEX_N[clampi(v, 0, 3)]); return;
-    case I_NPCM: case I_ENM: case I_TERRAIN: snprintf(b, n, "%s", MODELS_N[v]); return;
+    case I_NPCM: case I_ENM: case I_WPD: case I_TERRAIN: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_FPS: snprintf(b, n, "%s FPS", FPS_N[v]); return;
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
@@ -782,17 +788,17 @@ static void page_show(int n);
 /* rows of the Mods list before the folder mods: the name, the eyepatch picker, and under it, only while the style shown has
    not been saved, its Save button (drawn as part of the same card) */
 /* Each picker's Save button is a row of its own right under it, there only while something is picked. */
-enum { MR_IMPORT, MR_NAME, MR_EYEP, MR_EYEP_SAVE, MR_SKIN, MR_SKIN_SAVE, MR_HAIR, MR_HAIR_SAVE, MR_EYE, MR_EYE_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
+enum { MR_IMPORT, MR_NAME, MR_EYEP, MR_EYEP_SAVE, MR_SKIN, MR_SKIN_SAVE, MR_HAIR, MR_HAIR_SAVE, MR_TIPS, MR_TIPS_SAVE, MR_EYE, MR_EYE_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
 static int mr_shown(int k) {
 #if !defined(__ANDROID__) && !defined(PSP2I_TEST_IMPORT)
     if (k == MR_IMPORT) return 0;      /* the system picker it needs is Android's */
 #endif
     return k == MR_EYEP_SAVE ? eyepatch_pick() != 0 : k == MR_RACE_SAVE ? race_pick() != 0 :
-           k == MR_SKIN_SAVE ? tint_pick(TINT_SKIN) != TINT_NONE : k == MR_HAIR_SAVE ? tint_pick(TINT_HAIR) != TINT_NONE : k == MR_EYE_SAVE ? tint_pick(TINT_EYE) != TINT_NONE : 1;
+           k == MR_SKIN_SAVE ? tint_pick(TINT_SKIN) != TINT_NONE : k == MR_HAIR_SAVE ? tint_pick(TINT_HAIR) != TINT_NONE : k == MR_TIPS_SAVE ? tint_pick(TINT_TIPS) != TINT_NONE : k == MR_EYE_SAVE ? tint_pick(TINT_EYE) != TINT_NONE : 1;
 }
-static int mr_is_save(int k) { return k == MR_EYEP_SAVE || k == MR_RACE_SAVE || k == MR_SKIN_SAVE || k == MR_HAIR_SAVE || k == MR_EYE_SAVE; }
-static int mr_tint(int k) { return k == MR_SKIN || k == MR_SKIN_SAVE ? TINT_SKIN : k == MR_HAIR || k == MR_HAIR_SAVE ? TINT_HAIR : k == MR_EYE || k == MR_EYE_SAVE ? TINT_EYE : -1; }   /* -1: not a colour's row */
-static const char *const TINT_LABEL[TINT_N] = { "Skin color", "Hair color", "Eye color" };
+static int mr_is_save(int k) { return k == MR_EYEP_SAVE || k == MR_RACE_SAVE || k == MR_SKIN_SAVE || k == MR_HAIR_SAVE || k == MR_TIPS_SAVE || k == MR_EYE_SAVE; }
+static int mr_tint(int k) { return k == MR_SKIN || k == MR_SKIN_SAVE ? TINT_SKIN : k == MR_HAIR || k == MR_HAIR_SAVE ? TINT_HAIR : k == MR_TIPS || k == MR_TIPS_SAVE ? TINT_TIPS : k == MR_EYE || k == MR_EYE_SAVE ? TINT_EYE : -1; }   /* -1: not a colour's row */
+static const char *const TINT_LABEL[TINT_N] = { "Skin color", "Hair color", "Eye color", "Hair tips" };
 static int mods_extra(void) { int n = 0; for (int k = 0; k < MR_MOD; k++) n += mr_shown(k); return n; }
 static int mk(int r) {
     for (int k = 0; k < MR_MOD; k++) if (mr_shown(k) && r-- == 0) return k;
@@ -830,7 +836,8 @@ static void tint_step(int k, int dir) {
     g_tint_fail[k] = 0;
     if (dir > 0) {
         if (g_mini) gkb_set_float(1);
-        if (!gkb_color_open(TINT_LABEL[k], tint_shown(k))) return;
+        const int now = tint_shown(k);
+        if (!gkb_color_open(TINT_LABEL[k], now & 0xFFFFFF, k == TINT_TIPS ? TINT_START(now) : -1)) return;
         g_tint_was = tint_pick(k);
         g_tint_edit = k;
         set_open(0);
@@ -844,7 +851,7 @@ static void tint_edit_tick(void) {
     const int said = gkb_color_said(&rgb), k = g_tint_edit;
     if (!said) {
         gkb_get(&v);
-        if (v.open == 4 && strlen(v.hex) == 6) tint_set_pick(k, (int)strtol(v.hex, NULL, 16));
+        if (v.open == 4 && strlen(v.hex) == 6) tint_set_pick(k, (int)strtol(v.hex, NULL, 16) | (v.tips ? v.hsv[3] << 24 : 0));
         return;
     }
     g_tint_edit = -1;
@@ -856,8 +863,9 @@ static void tint_edit_tick(void) {
     list_show(T_MODS);
     if (gkb_float()) { g_mini = 1; g_mini_t0 = 0; }   /* small again, not over the character */
 }
-static const char *tint_words(int rgb, char *b, size_t n) { if (rgb >= 0) snprintf(b, n, "#%06X", (unsigned)rgb); else snprintf(b, n, "Original"); return b; }
-static int tint_value(int k) { const int p = tint_pick(k); return p == TINT_NONE ? tint_saved(k) : p; }
+static const char *tint_none(int k) { return k == TINT_TIPS ? "No fade" : "Original"; }
+static const char *tint_words(int k, int rgb, char *b, size_t n) { if (rgb >= 0) snprintf(b, n, "#%06X", (unsigned)rgb); else snprintf(b, n, "%s", tint_none(k)); return b; }
+static int tint_value(int k) { const int p = tint_pick(k), c = p == TINT_NONE ? tint_saved(k) : p; return c < 0 ? c : c & 0xFFFFFF; }   /* the colour alone */
 static void list_step(int t, int r, int dir) {
     if (r < 0 || r >= list_len(t) || list_head(t, r)) return;
     if (t == T_MODS) {      /* the name and the pickers first, the folder mods follow */
@@ -1198,7 +1206,7 @@ static box list_float(const layout *L, box r) {   /* a picker's button for the s
 /* the small window: with the colour page in it, or a picker of the Mods tab */
 static float fw_unit(void) { const float a = (float)g_cw / 1920.0f, b = (float)g_ch / 1080.0f; return a < b ? a : b; }
 static box fw_box(int color) {
-    const float v = fw_unit(), w = 700 * v, h = (color ? 450 : 294) * v, e = 16 * v;
+    const float v = fw_unit(), w = 700 * v, h = (color ? gkb_tips() ? 528 : 450 : 294) * v, e = 16 * v;
     return (box){ clampf(C.fw_x * (float)g_cw - w / 2, e, (float)g_cw - w - e), clampf(C.fw_y * (float)g_ch, e, (float)g_ch - h - e), w, h };
 }
 static void fw_to(float x, float y, int color) {   /* its corner there, as far as the screen goes */
@@ -2112,6 +2120,7 @@ static const char *list_note(void) {
         else if (mk(r) == MR_EYEP) snprintf(b, sizeof b, "%s", EYEP_HINT);
         else if (mk(r) == MR_SKIN) snprintf(b, sizeof b, "Any color for your character's skin, in the salon only. Right opens the sliders, left is the original.");
         else if (mk(r) == MR_HAIR) snprintf(b, sizeof b, "Any color for hair and brows, in the salon only. Right opens the sliders, left is the original.");
+        else if (mk(r) == MR_TIPS) snprintf(b, sizeof b, "A second color the hair fades into toward its tips, in the salon only. Right opens the sliders, left is no fade.");
         else if (mk(r) == MR_EYE) snprintf(b, sizeof b, "Any color for the eyes, in the salon only. Right opens the sliders, left is the original.");
         else if (mr_tint(mk(r)) >= 0) snprintf(b, sizeof b, "Writes the color into your character itself. Then save the game as usual. Until it is saved, only you see it.");
         else if (mk(r) == MR_RACE) snprintf(b, sizeof b, "Changes your character's race. Pick one in the salon, then save it: it is written once, into this character only. Its parts stay as they are.");
@@ -2187,7 +2196,7 @@ static void draw_pick(float a) {
     int rgb = -1, can;
     if (tk >= 0) {
         rgb = tint_value(tk); can = tint_can_pick();
-        if (can || tint_saved(tk) >= 0) tint_words(rgb, s, sizeof s); else snprintf(s, sizeof s, "Salon only");
+        if (can || tint_saved(tk) >= 0) tint_words(tk, rgb, s, sizeof s); else snprintf(s, sizeof s, "Salon only");
     } else if (k == MR_EYEP) {
         can = eyepatch_can_pick();
         const int q = can ? eyepatch_pick() : eyepatch_saved_style();
@@ -2207,7 +2216,7 @@ static void draw_pick(float a) {
     if (can) {
         text(vb.x + 24 * v, ty - 20 * v, 34 * v, "\xE2\x80\xB9", RED, 0, 0.1f, 0);
         text(vb.x + vb.w - 24 * v, ty - 20 * v, 34 * v, "\xE2\x80\xBA", RED, 2, 0.1f, 0);
-        if (tk >= 0) { text(vb.x + 50 * v, ty - 13 * v, 22 * v, "Original", GREY, 0, 0, 0); text(vb.x + vb.w - 50 * v, ty - 13 * v, 22 * v, "Change", GREY, 2, 0, 0); }
+        if (tk >= 0) { text(vb.x + 50 * v, ty - 13 * v, 22 * v, tint_none(tk), GREY, 0, 0, 0); text(vb.x + vb.w - 50 * v, ty - 13 * v, 22 * v, "Change", GREY, 2, 0, 0); }
     }
     text(vb.x + vb.w / 2, ty - 18 * v, 30 * v, s, can ? WHITE : GREY, 1, 0.05f, 0);
     const int failed = tk >= 0 ? g_tint_fail[tk] : k == MR_EYEP && g_eyep_fail;
@@ -2272,10 +2281,10 @@ static void draw_list(const layout *L) {
             const int k = clampi(mr_tint(mk(r)), 0, TINT_N - 1), can = tint_can_pick(), sv = tint_saved(k);
             static char th[96];
             label = TINT_LABEL[k]; ok = can; on = can && tint_pick(k) != TINT_NONE;
-            value = tint_words(tint_value(k), note, sizeof note);
+            value = tint_words(k, tint_value(k), note, sizeof note);
             dot = tint_value(k);
-            if (sv >= 0) snprintf(th, sizeof th, "This character has #%06X saved%s", (unsigned)sv, can ? "" : ". Change it in the salon");
-            else snprintf(th, sizeof th, "%s", can ? "Hex, hue, saturation and brightness. Then save it" : "Can be changed in the salon only");
+            if (sv >= 0) snprintf(th, sizeof th, "This character has #%06X saved%s", (unsigned)sv & 0xFFFFFFu, can ? "" : ". Change it in the salon");
+            else snprintf(th, sizeof th, "%s", can ? k == TINT_TIPS ? "Fades the hair into a second color" : "Hex, hue, saturation and brightness. Then save it" : "Can be changed in the salon only");
             hint = th;
         } else if (t == T_MODS && mk(r) == MR_RACE) {
             const int can = race_can_pick(), p = race_pick(), cur = race_current();
@@ -2360,7 +2369,7 @@ static void draw_bar(float a) {
     const int lst = is_list(g_tab), ok = !lst && g_sel[g_tab] < TAB_LEN[g_tab];
     const item *it = ok ? &TABS[g_tab][g_sel[g_tab]] : NULL;
     const int mrow = g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab) ? g_sel[g_tab] : -1;
-    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_IMPORT ? "Import mods" : mk(mrow) == MR_NAME ? "Character name" : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_SKIN ? "Skin color" : mk(mrow) == MR_SKIN_SAVE ? "Save skin color to character" : mk(mrow) == MR_HAIR ? "Hair color" : mk(mrow) == MR_HAIR_SAVE ? "Save hair color to character" : mk(mrow) == MR_EYE ? "Eye color" : mk(mrow) == MR_EYE_SAVE ? "Save eye color to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
+    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_IMPORT ? "Import mods" : mk(mrow) == MR_NAME ? "Character name" : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_SKIN ? "Skin color" : mk(mrow) == MR_SKIN_SAVE ? "Save skin color to character" : mk(mrow) == MR_HAIR ? "Hair color" : mk(mrow) == MR_HAIR_SAVE ? "Save hair color to character" : mk(mrow) == MR_TIPS ? "Hair tips" : mk(mrow) == MR_TIPS_SAVE ? "Save hair tips to character" : mk(mrow) == MR_EYE ? "Eye color" : mk(mrow) == MR_EYE_SAVE ? "Save eye color to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
     text_fit(b.x + 44 * u, b.y + 64 * u, 19 * u, it || mrow >= 0 ? "D-pad: choose and change   {Triangle}: full menu" : "{Triangle}: full menu", GREY, 0, 0, 0.5f * u, vb.x - b.x - 64 * u);
     if (g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab)) {     /* a row of the Mods list: the eyepatch, or a mod's switch */
         const int r = g_sel[g_tab];
@@ -2372,7 +2381,7 @@ static void draw_bar(float a) {
             snprintf(v, sizeof v, "%s", q ? race_name(q - 1) : can ? "No change" : cur >= 0 ? race_name(cur) : "Salon only");
         }
         else if (mr_is_save(mk(r))) snprintf(v, sizeof v, "SAVE");
-        else if (mr_tint(mk(r)) >= 0) { if (tint_can_pick() || tint_saved(mr_tint(mk(r))) >= 0) tint_words(tint_value(mr_tint(mk(r))), v, sizeof v); else snprintf(v, sizeof v, "Salon only"); }
+        else if (mr_tint(mk(r)) >= 0) { if (tint_can_pick() || tint_saved(mr_tint(mk(r))) >= 0) tint_words(mr_tint(mk(r)), tint_value(mr_tint(mk(r))), v, sizeof v); else snprintf(v, sizeof v, "Salon only"); }
         else if (mk(r) == MR_EYEP) {
             const int can = eyepatch_can_pick(), q = can ? eyepatch_pick() : eyepatch_saved_style();
             if (q == 17) snprintf(v, sizeof v, "Take off"); else if (q) snprintf(v, sizeof v, "Style %d", q); else snprintf(v, sizeof v, can ? "None" : "Salon only");
@@ -2823,7 +2832,7 @@ static void blend(box b, float rad, int rgb0, int rgb1) {
     for (int i = g_nv - 6; i < g_nv; i++) if (g_v[i].lx > 0) { g_v[i].r = c.r; g_v[i].g = c.g; g_v[i].b = c.b; }
 }
 static void kb_slider(const gkb_view *k, const gkb_key *q, const kb_lay *L) {
-    static const char *const NAME[3] = { "Hue", "Saturation", "Brightness" };
+    static const char *const NAME[4] = { "Hue", "Saturation", "Brightness", "Fade starts" };
     const box b = kb_slide_box(L, q);
     const float v = L->v, cy = b.y + b.h / 2, r = b.h / 2;
     const int which = q->cp, h = k->hsv[0], s = k->hsv[1], l = k->hsv[2];
@@ -2832,8 +2841,9 @@ static void kb_slider(const gkb_view *k, const gkb_key *q, const kb_lay *L) {
         rect((box){ b.x - r, b.y, b.h, b.h }, r, kb_rgb(0xFF0000));
         rect((box){ b.x + b.w - r, b.y, b.h, b.h }, r, kb_rgb(0xFF0000));
         for (int i = 0; i < 6; i++) blend((box){ b.x + b.w * (float)i / 6, b.y, b.w / 6, b.h }, 0, gkb_hsv(60 * i, 100, 100), gkb_hsv(60 * i + 60, 100, 100));
-    } else blend((box){ b.x - r, b.y, b.w + 2 * r, b.h }, r, which == 1 ? gkb_hsv(h, 0, l) : 0, which == 1 ? gkb_hsv(h, 100, l) : gkb_hsv(h, s, 100));
-    const float x = b.x + b.w * (float)k->hsv[which] / (which ? 100 : 360), R = 27 * v;
+    } else if (which == 3) blend((box){ b.x - r, b.y, b.w + 2 * r, b.h }, r, tint_shown(TINT_HAIR), gkb_hsv(h, s, l));   /* the hair itself, from the crown to the tips */
+    else blend((box){ b.x - r, b.y, b.w + 2 * r, b.h }, r, which == 1 ? gkb_hsv(h, 0, l) : 0, which == 1 ? gkb_hsv(h, 100, l) : gkb_hsv(h, s, 100));
+    const float x = b.x + b.w * (float)k->hsv[which] / (which == 3 ? 7 : which ? 100 : 360), R = 27 * v;
     rect((box){ x - R - 2 * v, cy - R - 2 * v, 2 * R + 4 * v, 2 * R + 4 * v }, R + 2 * v, (col){ 0, 0, 0, 0.45f });
     rect((box){ x - R, cy - R, 2 * R, 2 * R }, R, (col){ 1, 1, 1, 1 });
     rect((box){ x - R + 5 * v, cy - R + 5 * v, 2 * R - 10 * v, 2 * R - 10 * v }, R - 5 * v, kb_rgb(which ? gkb_hsv(h, s, l) : gkb_hsv(h, 100, 100)));
@@ -2984,7 +2994,7 @@ static void draw_keyboard(void) {
 
     if (k.floating) { g_kb_nhint = 0; return; }
     if (k.page == GKB_HEX) {   /* the colour so far, under the sliders: how it looks and its number */
-        const gkb_key at = { 0, 0, 3, 0, 6300, 0 };
+        const gkb_key at = { 0, 0, k.tips ? 4 : 3, k.tips ? 3200 : 0, k.tips ? 3100 : 6300, 0 };
         const box b = kb_key_box(&L, &at);
         char h[8] = "#______";
         const int whole = strlen(k.hex) == 6, rgb = (int)strtol(k.hex, NULL, 16);

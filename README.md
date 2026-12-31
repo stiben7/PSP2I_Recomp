@@ -206,7 +206,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Object shadows**: trees, plants, furniture and scenery cast shadows too, with a longer shadow draw distance.
 * **Contact shadows**: small, soft shadows where things touch the ground.
 * **Ambient occlusion** (Off / Low / High): softly darkens corners, creases and the spots where objects meet.
-* **Character lighting** (Off / Soft / Full / PSU style): Full also shades the characters themselves. PSU style gives them a lit and a shaded side, a rim and a hair streak, as in Phantasy Star Universe.
+* **Character lighting** (Off / Soft / Full / PSU style): Full also shades the characters themselves. PSU style gives them a lit and a shaded side, a rim and a hair streak, as in Phantasy Star Universe. (From the next version, the light covers the whole hair; before, it left out the solid part, which showed as a hard line across it.)
 * **Sun shading** (Off / Gentle / Strong): sides of the scenery that face away from the light are darker; flat ground stays as it is. Needs Real shadows.
 * **Cloud shadows** (Off / Gentle / Strong): the shadows of the clouds drift over the ground as in PSU, where the sky has moving clouds. Needs Real shadows.
 
@@ -228,6 +228,7 @@ All of these are in **Settings → Graphics** and can be switched while playing:
 * **Enemy models** (Simple / Detailed): Detailed gives enemies the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Below: Vahra, Infinity's own model (658 triangles, 128x128 texture) and the Detailed one (1,088 triangles), each with its mesh. The skin shown is Textures High, redrawn from PSU's texture at 1024x1024.
 
   ![Vahra, original and Detailed](docs/android/vahra_models.jpg)
+* **Weapon detail** (Simple / Detailed, from the next version): Detailed gives weapons the fuller models of Phantasy Star Universe by SEGA, where it has them and they fit. It needs a file with the models that is not included here; without it, weapons stay as they are.
 * **Glow** (0–100 slider): bloom around blades, spells, lamps, screens and the line patterns on armor.
 
   Glow at 0, 50 and 100:
@@ -307,6 +308,8 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 * **Character name** (from 0.6, Android): the first entry on the Mods page renames the character you are playing, with the on-screen keyboard. It shows at once; save the game to keep it. A name has room for 31 characters.
 * **Coloured names and chat** (names from 0.5, the rest from 0.6, Android): the keyboard's Color page colours the letters you type next. It has the game's own colours, and Custom for any other one, with sliders or a hex code. A colour of the game takes one character of the text, a custom one three.
 * **Skin, hair and eye color** (from 0.6, Android): any color, by sliders or hex code, on the Mods page. Pick it in the salon, save it to the character, then save the game.
+* **Hair tips** (from the next version, Android): the hair fades into a second color toward its tips. Pick the color and where the fade starts, right under Hair color on the Mods page. Other players on an older version see the hair without the fade.
+* **Enemy sound variety** (Audio, from the next version): enemy sounds change pitch a little each time, as in Phantasy Star Universe. It uses the game's own sounds and starts switched on.
 * **Small window** (from 0.6, Android): the button next to the eyepatch, the colors and the race opens them in a small window, so the character stays in view. Drag it, or press L1 / R1 to put it on the left or right.
 * **Import mods** (from 0.6, Android): the first entry on the Mods page takes a zip or a folder with one or more mods in it. New mods start switched off; a mod you already have is replaced, and the old one is kept in the `mods_replaced` folder. Not tried on a device yet.
 * **Longer chat messages** (from 0.6, Android): up to five lines in the speech bubble, about 75 letters, where the game cut them after two lines. Tap or drag in the text to move the cursor.

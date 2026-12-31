@@ -329,6 +329,7 @@ typedef struct {
     int wait;                   /* a worker is preparing this pack image (entry + 1); the game's own shows meanwhile */
 } tex_entry;
 #include "hair_tex.h"
+#include "tint_mod.h"
 static int g_tex_hair;   /* the texture just fetched for a draw is hair */
 #include "line_tex.h"
 static int g_tex_line;   /* the texture just fetched for a draw is an armor line pattern */
@@ -499,6 +500,18 @@ GLSL_HEADER
 "uniform sampler2D T;\n"
 "uniform vec4 CL; uniform vec4 RF;\n"
 "in vec2 v_uv; in vec4 v_c; in float v_f; in vec3 v_n; in vec3 v_p; out vec4 o_c;\n"
+/* Hair tips (tint_mod.h): toward the tips' colour down the hair. Each point keeps how light it is next to the hair's
+   main tone; what is of another hue, a clip or a horn in the same picture, keeps its own colour. */
+"#ifdef TIPS\n"
+"uniform vec4 HG; uniform vec4 HC; uniform vec4 HR; in float v_h;\n"
+"vec3 tips(vec3 t) {\n"
+"  float s = smoothstep(HG.x, HG.y, v_h); if (s <= 0.0) return t;\n"
+"  const vec3 Y = vec3(0.299, 0.587, 0.114); float L = dot(t, Y), R = max(dot(HR.rgb, Y), 0.02);\n"
+"  vec3 d = t / max(max(t.r, t.g), max(t.b, 0.02)) - HR.rgb / max(max(HR.r, HR.g), max(HR.b, 0.02));\n"
+"  vec3 g = L <= R ? HC.rgb * (L / R) : mix(HC.rgb, vec3(1.0), (L - R) / max(1.0 - R, 0.05) * 0.6);\n"
+"  return mix(t, clamp(g, 0.0, 1.0), s * (1.0 - smoothstep(0.45, 0.75, length(d))));\n"
+"}\n"
+"#endif\n"
 "void main() {\n"
 "  vec4 c = v_c;\n"
 "  if (misc.x != 0u) { o_c = c; return; }\n"
@@ -507,6 +520,9 @@ GLSL_HEADER
 "  if (misc.w != 0u) c.rgb = vec3(float((misc.w >> 16) & 255u), float((misc.w >> 8) & 255u), float(misc.w & 255u)) / 255.0 * max(max(c.r, c.g), c.b);\n"
 "  if (tf.x != 0u) {\n"
 "    vec4 t = texture(T, v_uv);\n"
+"#ifdef TIPS\n"
+"    t.rgb = tips(t.rgb);\n"
+"#endif\n"
 "    vec3 rgb; float a = c.a;\n"
 "    uint f = tf.y;\n"
 "    if (f == 0u) { rgb = c.rgb * t.rgb; if (tf.z != 0u) a = c.a * t.a; }\n"
@@ -616,6 +632,7 @@ DECL "in mediump vec4 v_c; out mediump vec4 o_c;\n" \
 #define MFS_FOG "  c.rgb = mix(fogc.rgb, c.rgb, clamp(v_f, 0.0, 1.0));\n"
 /* af: the alpha a pixel needs, half a step under or over the game's 8-bit one: the same answer as comparing whole numbers */
 #define MFS_CUT "  if (c.a < af.x) discard;\n"
+#define TL_TIPS 12   /* after them: the full one for hair with tips */
 #define LEAN_N 12   /* 0, 1 the full programs, 2, 3 LEAN_SRC, LEAN_CUT_SRC, from 4 these: +1 alpha test, +2 fog, +4 no picture */
 static const char *const LEAN_SRCS[LEAN_N] = { NULL, NULL, LEAN_SRC_, LEAN_CUT_SRC_,
     MFS_BODY(MFS_TEX, MFS_MUL, "", ""), MFS_BODY(MFS_TEX MFS_CUTD, MFS_MUL, "", MFS_CUT),
@@ -629,6 +646,9 @@ GLSL_HEADER
 "uniform vec4 U[82]; uniform ivec4 LI[4]; uniform vec4 vp;\n"
 "uniform usamplerBuffer VB;\n"
 "out vec2 v_uv; out vec4 v_c; out float v_f; out vec3 v_n; out vec3 v_p; out vec3 v_rn;\n"
+"#ifdef TIPS\n"
+"uniform vec4 HG; out float v_h;\n"
+"#endif\n"
 "uint wd(int a) { return texelFetch(VB, a >> 2).r; }\n"
 "uint b8(int a) { return (wd(a) >> uint((a & 3) * 8)) & 0xFFu; }\n"
 "uint b16(int a) { return (wd(a) >> uint((a & 2) * 8)) & 0xFFFFu; }\n"
@@ -698,6 +718,9 @@ GLSL_HEADER
 "  } else col = U[42] * 255.0;\n"
 "  if (no >= 0) for (int k = 0; k < 3; k++) nrm[k] = cmp(base + no + k * csz(fn), fn, true);\n"
 "  for (int k = 0; k < 3; k++) pos[k] = cmp(base + po + k * csz(fp), fp, true);\n"
+"#ifdef TIPS\n"      /* the point as the hair was made, before anything moves it: how far down it is */
+"  v_h = -(HG.z > 0.5 ? pos.y : pos.x) * length(vec3(U[0].x, U[1].x, U[2].x)) * ((flags & 2) != 0 ? length(vec3(U[13].x, U[14].x, U[15].x)) : 1.0);\n"
+"#endif\n"
 "  vec3 mp = pos, mn = nrm;\n"
 "  if ((flags & 2) != 0) {\n"
 "    mp = vec3(0.0); mn = vec3(0.0);\n"
@@ -2370,7 +2393,7 @@ static draw_prog g_dp, g_tlp;
 static GLint  u_tl_u, u_tl_li, u_tl_cl, u_tl_rf;
 /* the two programs the vertex work can use: [0] plain, [1] with rounding. g_tlp and the u_tl_ locations are the one in use */
 static struct { draw_prog p; GLint u, li, cl, rf, group[4], rnd, rc; int rc_sent;
-                float sent_u[PSP_TL_NU * 4], cl_sent[4], rf_sent[4]; GLint sent_i[PSP_TL_NI * 4]; int sent; } g_tlv[LEAN_N];   /* from 2: LEAN_SRCS */
+                float sent_u[PSP_TL_NU * 4], cl_sent[4], rf_sent[4]; GLint sent_i[PSP_TL_NI * 4]; int sent; } g_tlv[LEAN_N + 1];   /* from 2: LEAN_SRCS */
 static draw_prog g_dpv[LEAN_N];            /* the same choice for what the CPU has worked out: menus, the HUD */   /* and what each was last sent */
 static float g_tl_cl_sent[4], g_tl_rf_sent[4];
 static volatile int g_round;          /* wanted: 0 off, 1 on */
@@ -2383,7 +2406,7 @@ void gl_ge_set_rounding_tune(float most, float px, float alpha) { if (most >= 1.
 static void tl_pick(const GLint *li, const psp_gpu_state *st, GLuint tex);
 static const draw_prog *dp_pick(const psp_gpu_state *st, GLuint tex);
 static volatile int g_lean = 2;
-static uint64_t n_lean[LEAN_N], n_lean2d[LEAN_N], n_cut_free;
+static uint64_t n_lean[LEAN_N + 1], n_lean2d[LEAN_N], n_cut_free;
 void gl_ge_debug_lean(int on) { g_lean = on; fprintf(stderr, "gl: lean programs %d\n", on); }
 
 static const int TL_GROUPS[][2] = { { 0, 13 }, { 13, 24 }, { 37, 10 }, { 47, 35 } };
@@ -2749,6 +2772,7 @@ static volatile int g_cap_on;
 static void sh_char_light(const psp_gpu_state *st, const GLint *li, float *o);
 static void sh_reflect(const GLint *li, const float *cl, float *o);
 static void tl_send_u(const float *u);
+static void tl_send_tips(const psp_gpu_state *st);
 
 static void twin_flush(void) {
     if (!g_tq_n) return;
@@ -2773,6 +2797,7 @@ static void twin_flush(void) {
                 draw_state(&q->st, t, q->d, q->tex[k], &g_tlp, q->uvs);
                 glBindVertexArray(g_tlvao);
                 tl_send_u(u2);
+                tl_send_tips(&q->st);
                 tl_issue(q->li, (uint32_t)q->first, q->count, q->cull);
             }
         }
@@ -3225,6 +3250,7 @@ tl_uploaded:;
     tl_pick(li, ds, B.tex);
     draw_state(ds, B.t, B.d, B.tex, &g_tlp, B.uvs);
     tl_send_u(B.u);
+    tl_send_tips(&B.st);
     {
         float cl[4];
         sh_char_light(&B.st, li, cl);
@@ -3367,11 +3393,71 @@ static const draw_prog *dp_pick(const psp_gpu_state *st, GLuint tex) {
     n_lean2d[p == &g_dp ? 0 : k]++;
     return p;
 }
+/* ---- hair tips (tint_mod.h) ---- */
+
+/* How far down a character's hair reaches, from the points themselves: the lowest of all its pieces in the last frame.
+   Up is x in most styles (the crown at 2.3); in those made as part of a whole body it is y. */
+static struct { uint32_t tex; int y; float low, top, low1, top1; uint64_t f; } g_hair[TINT_FADES];
+static void hair_measure(uint32_t tex, const psp_gpu_tl *tl) {
+    const int32_t *I = tl->i;
+    const uint32_t stride = (uint32_t)I[4 * PSP_TL_I_LAYOUT0], at = (uint32_t)I[4 * PSP_TL_I_LAYOUT0 + 1] + (uint32_t)I[4 * PSP_TL_I_LAYOUT2];
+    if (((I[4 * PSP_TL_I_LAYOUT0 + 2] >> 7) & 3) != 2 || !tl->nverts) return;   /* 16-bit points: all hair has them */
+    const float *u = tl->u, *m = u + 4 * PSP_TL_U_BONES;
+    float k = sqrtf(u[0] * u[0] + u[4] * u[4] + u[8] * u[8]) / 32768.0f;
+    if (I[4 * PSP_TL_I_LAYOUT2 + 1] & 2) k *= sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    int lo[2] = { 32767, 32767 }, hi[2] = { -32768, -32768 };
+    for (uint32_t i = 0; i < (uint32_t)tl->nverts; i++) {
+        int16_t p[2];
+        memcpy(p, tl->vdata + at + i * stride, sizeof p);
+        for (int j = 0; j < 2; j++) { if (p[j] < lo[j]) lo[j] = p[j]; if (p[j] > hi[j]) hi[j] = p[j]; }
+    }
+    int e = 0;
+    for (int i = 0; i < TINT_FADES; i++) { if (g_hair[i].tex == tex) { e = i; break; } if (g_hair[i].f < g_hair[e].f) e = i; }
+    const int y = lo[1] > 0 && (float)lo[1] * k > 5;   /* a whole body's: the head is far above its zero */
+    const float low = (float)lo[y] * k, top = (float)hi[y] * k;
+    const uint64_t f = frame_no();
+    const int fresh = g_hair[e].tex != tex || g_hair[e].y != y;
+    if (fresh) { g_hair[e].tex = tex; g_hair[e].y = y; g_hair[e].low1 = low; g_hair[e].top1 = top; }
+    if (fresh || g_hair[e].f != f) {
+        if (!fresh) { g_hair[e].low1 = g_hair[e].low; g_hair[e].top1 = g_hair[e].top; }
+        g_hair[e].low = low; g_hair[e].top = top; g_hair[e].f = f;
+    } else { g_hair[e].low = fminf(g_hair[e].low, low); g_hair[e].top = fmaxf(g_hair[e].top, top); }
+}
+static void tl_send_tips(const psp_gpu_state *st) {
+    static float was[12];
+    static GLint hg = -2, hc, hr;
+    tint_fade t;
+    if (g_prog_on != TL_TIPS || !tint_fade_of(st->tex_addr, &t)) return;
+    if (hg == -2) { const GLuint p = g_tlv[TL_TIPS].p.prog; hg = glGetUniformLocation(p, "HG"); hc = glGetUniformLocation(p, "HC"); hr = glGetUniformLocation(p, "HR"); }
+    float low = 0, top = 2.3f;
+    int y = 0;
+    for (int i = 0; i < TINT_FADES; i++) if (g_hair[i].tex == t.tex) {
+        y = g_hair[i].y; low = fminf(g_hair[i].low, g_hair[i].low1);
+        if (y) top = fmaxf(g_hair[i].top, g_hair[i].top1);
+    }
+    const float len = fmaxf(top - low, 0.5f);
+    const float v[12] = { len * t.start - top, len * fminf(t.start + 0.6f, 1.0f) - top, (float)y, 0, t.tip[0], t.tip[1], t.tip[2], 0, t.root[0], t.root[1], t.root[2], 0 };
+    if (!memcmp(v, was, sizeof v)) return;
+    memcpy(was, v, sizeof v);
+    glUniform4f(hg, v[0], v[1], v[2], 0); glUniform4f(hc, v[4], v[5], v[6], 0); glUniform4f(hr, v[8], v[9], v[10], 0);
+}
+/* a shader with its TIPS parts: the word goes in after the #version line */
+static char *tips_src(const char *src) {
+    static const char DEF[] = "#define TIPS\n";
+    const char *nl = strchr(src, '\n');
+    char *o = nl ? malloc(strlen(src) + sizeof DEF) : NULL;
+    if (!o) return NULL;
+    const size_t n = (size_t)(nl + 1 - src);
+    memcpy(o, src, n); memcpy(o + n, DEF, sizeof DEF - 1); strcpy(o + n + sizeof DEF - 1, nl + 1);
+    return o;
+}
+
 static void tl_pick(const GLint *li, const psp_gpu_state *st, GLuint tex) {
     const int rnd = g_round && g_tlv[1].p.prog && li[4 * 1 + 3] >= 0;   /* anything with directions: the passes over one surface must all move alike */
     static int said = -1;
     if ((g_round != 0) != said) { said = g_round != 0; fprintf(stderr, "gl: rounding %s\n", said ? (g_tlv[1].p.prog ? "on" : "wanted, but unavailable") : "off"); }
-    int want = rnd ? 1 : g_sh_char ? 0 : tl_lean(st, tex);
+    tint_fade hair;
+    int want = tint_fades && tint_fade_of(st->tex_addr, &hair) && g_tlv[TL_TIPS].p.prog ? TL_TIPS : rnd ? 1 : g_sh_char ? 0 : tl_lean(st, tex);
     if (!g_tlv[want].p.prog) want = 0;
     n_lean[want]++;
     if (want == g_prog_on) return;
@@ -3379,7 +3465,7 @@ static void tl_pick(const GLint *li, const psp_gpu_state *st, GLuint tex) {
     memcpy(g_tlv[old].sent_u, g_tl_sent_u, sizeof g_tl_sent_u); memcpy(g_tlv[old].sent_i, g_tl_sent_i, sizeof g_tl_sent_i);
     memcpy(g_tlv[old].cl_sent, g_tl_cl_sent, sizeof g_tl_cl_sent); memcpy(g_tlv[old].rf_sent, g_tl_rf_sent, sizeof g_tl_rf_sent);
     g_tlv[old].sent = g_tl_sent;
-    g_prog_on = want; g_round_on = rnd;
+    g_prog_on = want; g_round_on = want == 1;
     g_tlp = g_tlv[want].p;
     u_tl_u = g_tlv[want].u; u_tl_li = g_tlv[want].li; u_tl_cl = g_tlv[want].cl; u_tl_rf = g_tlv[want].rf;
     memcpy(u_tl_group, g_tlv[want].group, sizeof u_tl_group);
@@ -3537,6 +3623,7 @@ static int gl_draw_tl_inner(const psp_gpu_state *st, const psp_gpu_tl *tl) {
     if ((g_sh_mode || g_sh_ao) && !g_ip && sh_is_decal(st, tl) && sh_decal(st, tl)) return 0;
     sh_note_dark(st, tl->nidx, "gpu");
     bl_note(st);
+    { tint_fade t; if (tint_fades && tint_fade_of(st->tex_addr, &t)) hair_measure(st->tex_addr, tl); }
     static float u2[PSP_TL_NU * 4];
     if (g_ip) ip_blend(st, tl, u2);
     const uint32_t vb = tl->vbytes, ib = (uint32_t)tl->nidx * 4u;
@@ -4362,6 +4449,24 @@ static void tl_init(void) {
     glUniform1i(glGetUniformLocation(g_tlp.prog, "VB"), 2);
     g_tlv[0].p = g_tlp; g_tlv[0].u = u_tl_u; g_tlv[0].li = u_tl_li; g_tlv[0].cl = u_tl_cl; g_tlv[0].rf = u_tl_rf;
     memcpy(g_tlv[0].group, u_tl_group, sizeof u_tl_group);
+    {   /* hair tips */
+        char *vs = tips_src(TLVS_SRC), *fs = tips_src(FS_SRC);
+#ifdef PSP2I_GLES
+        char *v3 = vs ? gles32(vs) : NULL, *f3 = fs ? gles32(fs) : NULL;
+        free(vs); free(fs);
+        vs = v3; fs = f3;
+#endif
+        const GLuint p = vs && fs ? gl_program("ge vertex work, hair tips", vs, fs) : 0;
+        free(vs); free(fs);
+        if (p) {
+            g_tlv[TL_TIPS].p.prog = p;
+            prog_uniforms(&g_tlv[TL_TIPS].p);
+            g_tlv[TL_TIPS].u = glGetUniformLocation(p, "U");
+            for (int k = 0; k < 4; k++) { char un[16]; snprintf(un, sizeof un, "U[%d]", TL_GROUPS[k][0]); g_tlv[TL_TIPS].group[k] = glGetUniformLocation(p, un); }
+            g_tlv[TL_TIPS].li = glGetUniformLocation(p, "LI"); g_tlv[TL_TIPS].cl = glGetUniformLocation(p, "CL"); g_tlv[TL_TIPS].rf = glGetUniformLocation(p, "RF");
+            glUniform1i(glGetUniformLocation(p, "VB"), 2);
+        }
+    }
     for (int i = 2; i < LEAN_N; i++) {
         char name[40];
         const char *src = LEAN_SRCS[i];
@@ -4585,7 +4690,7 @@ void gl_ge_report(FILE *out) {
     fprintf(out, "  gl painted over     %llu copies left out, %llu targets started blank\n", (unsigned long long)n_cover_skip, (unsigned long long)n_cover_clear);
     fprintf(out, "  gl solid scenery    %llu batches drawn solid; not: %llu see-through texture, %llu see-through corners, %llu light\n", (unsigned long long)n_solid, (unsigned long long)n_solid_tex, (unsigned long long)n_solid_vtx, (unsigned long long)n_solid_no);
     fprintf(out, "  gl light programs   3D");
-    for (int i = 0; i < LEAN_N; i++) fprintf(out, " %llu", (unsigned long long)n_lean[i]);
+    for (int i = 0; i <= LEAN_N; i++) fprintf(out, " %llu", (unsigned long long)n_lean[i]);
     fprintf(out, "; 2D");
     for (int i = 0; i < LEAN_N; i++) fprintf(out, " %llu", (unsigned long long)n_lean2d[i]);
     fprintf(out, "; %llu tests left out\n", (unsigned long long)n_cut_free);
