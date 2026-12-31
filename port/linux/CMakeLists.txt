@@ -46,17 +46,17 @@ add_executable(psp2i
     ${PORT}/host/hitch.c
     ${PORT}/host/bglog.c
     ${PORT}/host/texfetch.c
-    ${PORT}/host/compose.c ${PORT}/host/extram.c
+    ${PORT}/host/compose.c ${PORT}/host/extram.c ${PORT}/host/pool.c
     ${PORT}/host/cheats.c
     ${PORT}/host/mods.c
     ${PORT}/host/mods_builtin.c
     ${PORT}/host/font_hd.c
     ${PORT}/host/textlog.c
     ${PORT}/host/dlc_text.c
-    ${PORT}/host/pa_colour.c
+    ${PORT}/host/pa_colour.c ${PORT}/host/terrain.c
     ${PORT}/host/extra_pa.c
     ${PORT}/host/eyepatch.c
-    ${PORT}/host/race_mod.c ${PORT}/host/name_mod.c
+    ${PORT}/host/race_mod.c ${PORT}/host/name_mod.c ${PORT}/host/tint_mod.c
     ${PORT}/host/target_lock.c
    
     ${PSPRECOMP_DIR}/tools/allegrexrecomp/decode.c

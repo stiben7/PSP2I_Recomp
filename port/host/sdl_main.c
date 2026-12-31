@@ -38,6 +38,7 @@
 #include "parec.h"
 #include "extra_pa.h"
 #include "eyepatch.h"
+#include "tint_mod.h"
 #endif
 
 #include "multi.h"
@@ -46,6 +47,7 @@
 #include "buttons.h"
 void gl_ge_reload_pack(void);   /* gl_ge.c */
 int target_lock_in_play(void);   /* target_lock.c */
+int target_lock_playing(void);
 
 #include <math.h>
 #include <stdio.h>
@@ -454,7 +456,7 @@ static int prompt_key(const SDL_KeyboardEvent *k) {
 
 /* The same for the game's own text entry while our keyboard is over it. */
 static int text_key(const SDL_KeyboardEvent *k) {
-    if (gkb_open() != 1 && gkb_open() != 3) return 0;
+    if (gkb_open() != 1 && gkb_open() != 3 && gkb_open() != 4) return 0;
     switch (k->key) {
     case SDLK_RETURN: case SDLK_KP_ENTER: return k->repeat || gkb_type('\r');
     case SDLK_ESCAPE: case SDLK_AC_BACK:  return k->repeat || gkb_type(27);
@@ -787,6 +789,7 @@ volatile int g_screen_scale = 1;   /* set_now debug_screen=0: always the full si
 #include <android/native_window.h>
 #include <android/choreographer.h>
 #include <android/looper.h>
+#include <dlfcn.h>
 #include <pthread.h>
 /* A low resolution on a large screen: the window gets a picture of about the size that is drawn, and the display
    hardware enlarges it. Otherwise the GPU fills every pixel of the screen once more, which on a small chip costs as
@@ -828,6 +831,7 @@ volatile int g_swap_want = 1;
 /* The screen's refresh as it really is: the times of its refreshes, told to the game's clock (psp_sched_set_refresh).
    A screen's stated rate is not exact enough: one that says 58.00 was measured at 57.7. */
 volatile int g_refresh_on = 1;
+static volatile float g_screen_hz;   /* as measured; 0: not yet */
 static int64_t g_rf[64];
 static unsigned g_rf_n;
 static void on_refresh(long at, void *d) {
@@ -843,6 +847,7 @@ static void on_refresh(long at, void *d) {
     if (lo < 3000000) return;
     for (unsigned i = g_rf_n - 63; i < g_rf_n; i++) { const int64_t s = g_rf[i % 64] - g_rf[(i - 1) % 64]; sum += s; cnt += (s + lo / 2) / lo; }
     const int64_t p = sum / cnt;
+    g_screen_hz = (float)(1e9 / (double)p);
     static int64_t said;
     if (p > said + said / 50 || p < said - said / 50) { said = p; fprintf(stderr, "screen: refreshes %.2f times a second\n", 1e9 / (double)p); }
     psp_sched_set_refresh((uint64_t)p, (uint64_t)at);
@@ -1048,8 +1053,50 @@ static int ask_frame(uint32_t b, uint8_t ax, uint8_t ay) {
     return multi_frame(b, menu_inputs_from_psp(b, ax, ay));
 }
 
+#ifdef SDL_PLATFORM_ANDROID
+/* 120 fps needs a 120 Hz screen: Android is asked for one (Android 11 on), and until the screen really is that fast
+   the game stays at 60. Once a vblank. */
+static void fps_follow(void) {
+    typedef int32_t (*fn_rate)(ANativeWindow *, float, int8_t);
+    typedef int32_t (*fn_rate2)(ANativeWindow *, float, int8_t, int8_t);
+    static fn_rate rate; static fn_rate2 rate2;
+    static void *asked_win; static int init, asked, now, steady, slow, told;
+    const int want = g_menu.fps;
+    if (!init) {
+        init = 1; now = framerate_target();
+        void *lib = dlopen("libandroid.so", RTLD_NOW);
+        if (lib) {
+            rate = (fn_rate)dlsym(lib, "ANativeWindow_setFrameRate");
+            rate2 = (fn_rate2)dlsym(lib, "ANativeWindow_setFrameRateWithChangeStrategy");
+        }
+    }
+    ANativeWindow *nw = want == 120 || asked ? (ANativeWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL) : NULL;
+    if (nw && ((want == 120) != asked || (asked && nw != asked_win))) {   /* a new window after a pause: again */
+        asked = want == 120; asked_win = nw;
+        const float hz = asked ? 120.0f : 0.0f;
+        const int r = rate2 ? rate2(nw, hz, 0, 1) : rate ? rate(nw, hz, 0) : -1;   /* 1: even if the screen blinks once */
+        fprintf(stderr, "screen: asked for %s (%d)\n", asked ? "120 Hz" : "its own rate", r);
+    }
+    const int fast = g_screen_hz > 100.0f, use = want == 120 && !fast ? 60 : want;
+    if (want != 120) slow = told = 0;
+    else if (fast) slow = 0;
+    else if (++slow == 300 && !told) {   /* it had time to change */
+        told = 1;
+        ui_toast("The screen is not at 120 Hz, so the game stays at 60 fps.\nIf your device can do 120 Hz, turn it on in its display settings.", 8000);
+    }
+    if (use == now) { steady = 0; return; }
+    if ((want == 120 || now == 120) && ++steady < 30) return;   /* not back and forth while the screen changes */
+    steady = 0; now = use;
+    framerate_set(use);
+}
+#endif
+
 static void on_vblank(void) {
     pump_events();
+    framerate_set_menu(!target_lock_playing());
+#ifdef SDL_PLATFORM_ANDROID
+    fps_follow();
+#endif
     uint8_t ax = 128, ay = 128, rx = 128, ry = 128, tx, ty;
     uint32_t pad = pad_state(&ax, &ay, &rx, &ry);
 #ifndef SDL_PLATFORM_ANDROID
@@ -1142,10 +1189,12 @@ static void on_vblank(void) {
         parec_frame(game, g_r1, g_r2);
 #endif
         menu_apply(fx);
-        if (ui_is_open()) { ax = ay = rx = ry = 128; }
+        if (ui_is_open()) { ax = ay = 128; if (!ui_small()) rx = ry = 128; }
         if (!g_menu.rs_on) rx = ry = 128;
         cheats_tick(game);
         eyepatch_frame();
+        tint_frame();
+        mods_frame();
         if (chat_open_now()) {   /* the chat: L1 and R1 are its L and R (language pages); L2, R2 and R3 do nothing, no lock or R arts */
             extra_pa_frame(game, 0, 0, 0, 1);
             target_lock_reset();
@@ -1311,7 +1360,7 @@ static int read_ini(int *fps) {
         if (!strncmp(line, "psu_effects=", 12)) { psu_sfx_enable(!strncmp(line + 12, "on", 2)); continue; }
 #endif
         if (multi_ini_line(line)) continue;
-        if (!strncmp(line, "fps=", 4)) *fps = atoi(line + 4) >= 60 ? 60 : 30;
+        if (!strncmp(line, "fps=", 4)) *fps = framerate_normalize(atoi(line + 4));
         else if (!strncmp(line, "render_scale=", 13))
             g_rscale = menu_render_scale_parse(line + 13);
         else if (!strncmp(line, "touch=", 6)) g_touch_on = strncmp(line + 6, "off", 3) != 0;
@@ -1424,8 +1473,8 @@ static int import_thread(void *arg) {
     JNIEnv *env;
     jclass c = activity_class(&env);
     if (!c) return 0;
-    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack, 3 the guide for saves without keys, 4 PSU's music and sounds */
-    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 4 ? "importPsu" : what == 3 ? "saveGuide" : what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
+    const intptr_t what = (intptr_t)arg;   /* 0 saves, 1 keys file, 2 HD texture pack, 3 the guide for saves without keys, 4 PSU's music and sounds, 5 mods */
+    jmethodID m = (*env)->GetStaticMethodID(env, c, what == 5 ? "importMods" : what == 4 ? "importPsu" : what == 3 ? "saveGuide" : what == 2 ? "importTextures" : what == 1 ? "importKeys" : "importSaves", "()V");
     if (m) (*env)->CallStaticVoidMethod(env, c, m);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, c);
@@ -1482,6 +1531,7 @@ JNIEXPORT jstring JNICALL Java_com_psp2i_recomp_PSP2iActivity_psuImport(JNIEnv *
     if (to) (*env)->ReleaseStringUTFChars(env, data, to);
     return (*env)->NewStringUTF(env, msg);
 }
+JNIEXPORT void JNICALL Java_com_psp2i_recomp_PSP2iActivity_modsChanged(JNIEnv *env, jclass c) { (void)env; (void)c; mods_changed(); }
 void android_import(int what) {   /* the Java side ignores a second press while its picker is up */
     SDL_Thread *t = SDL_CreateThread(import_thread, "import", (void *)(intptr_t)what);
     if (t) SDL_DetachThread(t);
@@ -1584,7 +1634,12 @@ static void write_ini(void) {
 static void menu_apply(int fx) {
     if (!fx) return;
     int save = 0;
-    if (fx & MFX_FPS_CHANGED) { framerate_set(g_menu.fps); save = 1; }
+    if (fx & MFX_FPS_CHANGED) {
+#ifndef SDL_PLATFORM_ANDROID   /* there fps_follow does it */
+        framerate_set(g_menu.fps);
+#endif
+        save = 1;
+    }
     if (fx & MFX_SHOW_FPS) { g_fps_on = g_menu.show_fps; save = 1; }
     if (fx & MFX_RS_SPEED) { camera_set_speed(menu_rs_speed(&g_menu)); camera_set_speed_y(menu_rs_speed_y(&g_menu)); save = 1; }
     if (fx & MFX_RS_ON) save = 1;
@@ -1916,7 +1971,12 @@ int main(int argc, char **argv) {
 #ifdef SDL_PLATFORM_ANDROID
     h264_mediacodec_init();
 #endif
+#ifdef SDL_PLATFORM_ANDROID
+    framerate_init(fps > 60 ? 60 : fps);   /* 120 once the screen is that fast: fps_follow */
+#else
     framerate_init(fps);
+#endif
+    framerate_set_fps_fixes(1);
     fps_meter_init(&g_fm);
     menu_init(&g_menu, fps, g_fps_on);
     {
@@ -1943,6 +2003,7 @@ int main(int argc, char **argv) {
     g_menu.touch_alpha = g_touch_alpha;
     audio_apply();
     camera_init(menu_rs_speed(&g_menu));
+    { extern void pool_init(void); pool_init(); }
     psp_sched_set_vblank_hook(on_vblank);
 #ifdef SDL_PLATFORM_ANDROID
     { pthread_t t; if (!pthread_create(&t, NULL, refresh_thread, NULL)) pthread_detach(t); }

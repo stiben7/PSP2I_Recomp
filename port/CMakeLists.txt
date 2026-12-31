@@ -39,6 +39,7 @@ add_executable(psp2i
     host/logfile.c
     host/modelx.c
     host/extram.c
+    host/pool.c
     host/glbread.c
     host/functrace.c
     host/lifetime.c

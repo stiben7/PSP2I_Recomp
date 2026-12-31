@@ -89,11 +89,28 @@ uint32_t target_lock_dodge(uint32_t target, uint32_t chr) {
    frames and pressed again by us: the nearest target in reach is locked, and with none the lock ends below. */
 static volatile int g_pulse;
 static unsigned g_pick_frame;   /* last frame the game searched targets for the player: it stops while a menu is open */
+/* For the frame rate: is the player's character being played? Counted in game frames: in display ticks a game that
+   fell behind for a moment looked like a menu. */
+unsigned framerate_frames(void);
+static volatile unsigned g_tick, g_pick_tick;
+int target_lock_playing(void) {
+    static int on; static unsigned since;
+    const unsigned t = framerate_frames();
+    if (t == g_tick) return on;
+    g_tick = t;
+    const uint32_t chr = psp_read32(PLAYER_PTR);
+    const int driven = chr >= 0x08800000u && chr < 0x0A000000u - 2200u && pad_driven(psp_read32(chr + 2184));   /* the small menus over the field take the controller */
+    static int off; off = driven ? 0 : off + 1;
+    if (t <= 10 || t - g_pick_tick > 6 || !g_pick_tick || off > 3) { on = 0; since = t; }   /* a menu, a talk, a loading screen: at once */
+    else if (!on && t - since >= 12) on = 1;
+    return on;
+}
 uint32_t target_lock_pick(uint32_t slot, uint32_t obj) {
     if (obj < 0x08800000u || obj >= 0x0A000000u - 920u) return slot;
     const uint32_t chr = psp_read32(PLAYER_PTR);
     if (chr < 0x08800000u || chr >= 0x0A000000u - 2112u || psp_read32(chr + 2108) != obj) return slot;
     g_pick_frame = g_frame;
+    g_pick_tick = g_tick;
     if (g_strafe) return slot;
     keep_update(chr);
     {   /* Toggle: the latch is the lock. It ends only by the lock button or when nothing can be locked while the
@@ -321,7 +338,7 @@ void target_lock_reset(void) { g_prev = 1; }   /* the chat: the lock stays, and 
 
 uint32_t target_lock_buttons(uint32_t buttons) {
     g_frame++;
-    if (buttons & (0x8000u | 0x1000u)) g_attack = 24; else if (g_attack > 0) g_attack--;
+    if (buttons & (0x8000u | 0x1000u)) g_attack = 24 * psp_sched_vblank_rate(); else if (g_attack > 0) g_attack--;
     const int raw = (buttons & PSP_L) != 0;
     const uint32_t chr = psp_read32(PLAYER_PTR);
     if (g_latch && chr != g_player) g_latch = 0;             /* a new area */

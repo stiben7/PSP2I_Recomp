@@ -35,12 +35,14 @@
 #include "target_lock.h"
 #include "eyepatch.h"
 #include "race_mod.h"
+#include "tint_mod.h"
 #include "name_mod.h"
 extern int g_r3_lock;   /* sdl_main.c: R3 sends L */
 #include <string.h>
 
 #include "game_kb.h"
 #include "buttons.h"
+#include "terrain.h"
 void gl_ge_reload_pack(void);   /* gl_ge.c */
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
@@ -66,6 +68,7 @@ static struct {
     int btype;                        /* button signs: BTYPE_PS, BTYPE_XBOX */
     int kbd;                          /* 1 our keyboard in the game, 0 its own */
     int kbb;                          /* the button that opens the chat: 0 off, 1 auto (hidden with a gamepad), 2 on */
+    float fw_x, fw_y;                 /* the small window of the colours, eyepatch and race: its middle and its top, 0..1 */
     float kbb_x, kbb_y;               /* centre, 0..1; size and opacity are the settings button's */
     int dump, hdui;                   /* dump new textures; HD UI (menus, icons, text) */
     int shadows;                      /* 0 off (the game's round ones), 1 low, 2 high */
@@ -87,6 +90,7 @@ static struct {
     int movies_hd;                    /* HD movie replacement (off: the original movies) */
     int models;                       /* character models: 0 simple (the game), 1 detailed (the salon's) */
     int npcm;                         /* NPC models: 0 simple, 1 detailed (the story NPCs' larger _0 models) */
+    int terrain;                      /* Terrain detail: 0 simple, 1 detailed (PSU's fuller maps, from terrain/terrain.p2tr) */
     int enm;                          /* Enemy models: 0 simple, 1 detailed (PSU's meshes, from enemy_models/enemies.p2ov) */
     int etex;                         /* Textures, one below the engine's: -1 very low (the PSP's), 0 low (the old pack), 1 medium (SeedVR2), 2 high (ChatGPT) */
     int hair_shine;                   /* band of light on hair, percent, 0 off; starts at 50 (below) */
@@ -95,7 +99,7 @@ static struct {
     int eyepatch;                     /* Deuman eyepatch over the player's own ears: 0 off, 1-16 the style */
     int lock_strafe;                  /* locked on: 1 side-step (the game's way), 0 run freely */
     int dpad_pal;                     /* direction keys in play: 0 camera (the game's way), 1 Up/Down step the weapon palette */
-} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1, .kbd = 1, .kbb = 2, .kbb_x = 0.364f, .kbb_y = 0.083f };
+} C = { 0, 1, 0, 0, 1, 1, 1, 1, 0, 100, 80, 0.012f, 0.02f, 2, 100, 70, 0.955f, 0.09f, 1, 1, 0, 1, .hair_shine = 50, .face_shading = 80, .armor_glow = 50, .lock_strafe = 1, .kbd = 1, .kbb = 2, .kbb_x = 0.364f, .kbb_y = 0.083f, .fw_x = 1.0f, .fw_y = 0.30f };
 
 #define ASPECTS 8
 static const struct { const char *ini, *name; float r; } ASPECT_T[ASPECTS] = {
@@ -115,7 +119,7 @@ static const char *const DRAWD_N[] = { "Normal", "Far" };
 static const char *const MODELS_N[] = { "Simple", "Detailed" };
 static const char *const ETEX_N[] = { "Very Low", "Low", "Medium", "High" };
 static const char *const SCALE_N[] = { "Native (272p)", "408p (1.5x)", "544p (2x)", "612p", "720p", "1080p", "1440p" };
-static const char *const FPS_N[] = { "30", "60" };
+static const char *const FPS_N[] = { "30", "60", "120" };
 static const char *const STEP_N[] = { "Adaptive", "Fixed" };
 static const char *const ONOFF_N[] = { "Off", "On" };
 static const char *const OSD_N[] = { "Off", "Compact", "Full" };
@@ -191,6 +195,7 @@ int ui_ini_line(const char *l) {
     else if ((v = val(l, "anisotropy"))) C.aniso = atoi(v) < 1 ? 1 : atoi(v);
     else if ((v = val(l, "texture_filter"))) C.texf = !strncmp(v, "smooth", 6) ? 1 : !strncmp(v, "sharp", 5) ? 2 : 0;
     else if ((v = val(l, "draw_distance"))) C.drawd = !strncmp(v, "far", 3);
+    else if ((v = val(l, "terrain_detail"))) { C.terrain = !strncmp(v, "detailed", 8); terrain_set(C.terrain); }
     else if ((v = val(l, "enemy_models"))) { C.enm = !strncmp(v, "detailed", 8); g_enemy_models_detailed = C.enm; }
     else if ((v = val(l, "npc_models"))) { C.npcm = !strncmp(v, "detailed", 8); g_npc_models_detailed = C.npcm; }
     else if ((v = val(l, "textures"))) { C.etex = !strncmp(v, "high", 4) ? 2 : !strncmp(v, "medium", 6) ? 1 : !strncmp(v, "very_low", 8) ? -1 : 0; texpack_set_textures(C.etex + 1); }
@@ -222,6 +227,7 @@ int ui_ini_line(const char *l) {
             v = *e == ',' ? e + 1 : e;
         }
     }
+    else if ((v = val(l, "float_window"))) { int on = 0; sscanf(v, "%f,%f,%d", &C.fw_x, &C.fw_y, &on); gkb_set_float(on); }
     else if ((v = val(l, "chat_button_pos"))) sscanf(v, "%f,%f", &C.kbb_x, &C.kbb_y);
     else if ((v = val(l, "settings_button_size"))) C.cog_size = atoi(v);
     else if ((v = val(l, "settings_button_opacity"))) C.cog_alpha = atoi(v);
@@ -238,10 +244,10 @@ int ui_ini_line(const char *l) {
     return 1;
 }
 
-static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
+static const char *const OWNED[] = { "shadows=", "object_shadows=", "character_lighting=", "reflections=", "contact_shadows=", "shadow_light=", "sun_shading=", "cloud_shadows=", "photon_light=", "room_lights=", "dark_lift=", "dark_curtain=", "aspect_ratio=", "enemy_models=", "terrain_detail=", "eyepatch=", "rounding=", "ambient_occlusion=", "glow=", "hair_shine=", "armor_glow=", "face_shading=", "color_filter=", "anti_aliasing=", "anisotropy=", "texture_filter=", "draw_distance=", "character_models=", "textures=", "enemy_textures=", "npc_models=", "frame_step=",
                                      "pin_threads=", "gpu_vertex=", "ui_theme=", "texture_dump=", "hd_ui=", "text_keyboard=", "game_font=", "hd_movies=", "psu_music=", "psu_effects=", "overlay=", "overlay_size=", "overlay_opacity=", "overlay_pos=",
                                      "touch_layout=", "button_type=", "chat_button=", "chat_button_pos=", "text_colors=", "settings_button=", "settings_button_size=", "settings_button_opacity=",
-                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=" };
+                                     "settings_button_pos=", "touch_controls=", "menu_combo=", "touch=", "target_lock=", "r3_button=", "lock_strafe=", "dpad_in_play=", "float_window=" };
 int ui_ini_owns(const char *line) {
     if (cheats_ini_owns(line) || mods_ini_owns(line)) return 1;
     for (size_t k = 0; k < sizeof OWNED / sizeof OWNED[0]; k++) if (!strncmp(line, OWNED[k], strlen(OWNED[k]))) return 1;
@@ -277,9 +283,11 @@ void ui_ini_write(FILE *f) {
     fprintf(f, "character_models=%s\n", C.models ? "detailed" : "simple");
     fprintf(f, "npc_models=%s\n", C.npcm ? "detailed" : "simple");
     fprintf(f, "enemy_models=%s\n", C.enm ? "detailed" : "simple");
+    fprintf(f, "terrain_detail=%s\n", C.terrain ? "detailed" : "simple");
     fprintf(f, "textures=%s\n", C.etex == 2 ? "high" : C.etex == 1 ? "medium" : C.etex < 0 ? "very_low" : "low");
     fprintf(f, "button_type=%s\n", C.btype == BTYPE_XBOX ? "xbox" : C.btype == BTYPE_PS_COLOUR ? "ps_colour" : C.btype == BTYPE_XBOX_COLOUR ? "xbox_colour" : "ps");
     fprintf(f, "chat_button=%s\nchat_button_pos=%.4f,%.4f\n", C.kbb == 0 ? "off" : C.kbb == 1 ? "auto" : "on", (double)C.kbb_x, (double)C.kbb_y);
+    fprintf(f, "float_window=%.4f,%.4f,%d\n", (double)C.fw_x, (double)C.fw_y, gkb_float());
     if (gkb_own(0) >= 0) {
         fprintf(f, "text_colors=%06X", gkb_own(0));
         for (int i = 1; i < GKB_OWN && gkb_own(i) >= 0; i++) fprintf(f, ",%06X", gkb_own(i));
@@ -312,6 +320,7 @@ void ui_apply_all(void) {
     C.osd_x = clampf(C.osd_x, 0, 0.95f); C.osd_y = clampf(C.osd_y, 0, 0.95f);
     C.cog_x = clampf(C.cog_x, 0.02f, 0.98f); C.cog_y = clampf(C.cog_y, 0.03f, 0.97f);
     C.kbb_x = clampf(C.kbb_x, 0.02f, 0.98f); C.kbb_y = clampf(C.kbb_y, 0.03f, 0.97f);
+    C.fw_x = clampf(C.fw_x, 0, 1); C.fw_y = clampf(C.fw_y, 0, 1);
     gl_ge_set_fxaa(C.aa);
     gl_ge_set_shadows(C.shadows);
     gl_ge_set_char_light(C.char_light);
@@ -365,7 +374,6 @@ int ui_hd_movies(void) { return C.movies_hd; }
 
 void ui_init(menu_state *m) {
     M = m;
-    if (M->fps > 60) M->fps = 60;
     ui_apply_all();
 }
 
@@ -378,7 +386,7 @@ enum { K_CHOICE, K_SLIDER, K_ACTION, K_INFO };   /* K_INFO: shown, not changed *
 enum { I_SCALE, I_AA, I_SHADOW, I_SH_OBJ, I_SH_CON, I_SH_SRC, I_AO, I_CHAR, I_REFL, I_HAIR, I_FACE, I_EYEP, I_GLOW, I_ANISO, I_TEXF, I_DRAWD, I_HDUI, I_MOVIE, I_DUMP,
        I_THEME, I_FPS, I_STEP, I_PIN, I_GPUV, I_OSD, I_OSD_SIZE, I_OSD_ALPHA, I_OSD_RESET,
        I_TOUCH, I_TOUCH_FULL, I_TOUCH_ALPHA, I_TOUCH_COLOR, I_SWAP, I_RS_ON, I_RS_SPEED, I_LOCK, I_STRAFE, I_DPAD, I_R3, I_COG, I_COG_SIZE, I_COMBO,
-       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
+       I_VOL_MASTER, I_VOL_MUSIC, I_VOL_SFX, I_MODELS, I_ETEX, I_NPCM, I_SAVE_IMPORT, I_SAVE_KEYS, I_SAVE_HELP, I_TEX_INSTALL, I_CFILTER, I_SUN, I_ROUND, I_CLOUD, I_ENM, I_TERRAIN, I_ROOMLT, I_LIFT, I_CURTAIN, I_AGLOW, I_PHOTON, I_ASPECT,
        I_MP_ADDR, I_MP_PORT, I_MP_VPN, I_MP_ROOM, I_MP_PLAYERS, I_MP_LAST, I_MP_PSN, I_KBD, I_KBB, I_BTYPE, I_PSU_MUSIC, I_PSU_SFX, I_PSU_IMPORT };
 
 typedef struct { int id, kind; const char *label, *hint; int lo, hi, step; } item;
@@ -412,13 +420,14 @@ static const item TAB0[] = {
     { I_MODELS, K_CHOICE, "Character models", "Detailed: the salon's full heads and bodies everywhere. Applies the next time the game starts", 0, 0, 0 },
     { I_NPCM, K_CHOICE, "NPC models", "Detailed: 14 story NPCs use their larger second models; 5 story NPCs use their event models. Applies in the next area", 0, 0, 0 },
     { I_ENM, K_CHOICE, "Enemy models", "Detailed: enemies use the fuller meshes of Phantasy Star Universe, where it has them and they fit Infinity's skins. Applies in the next area", 0, 0, 0 },
+    { I_TERRAIN, K_CHOICE, "Terrain detail", "Detailed: maps are drawn from the fuller meshes of Phantasy Star Universe, where the terrain file has them (Raffon Meadow so far)", 0, 0, 0 },
     { I_ETEX, K_CHOICE, "Textures", "Very Low: the PSP's.  Low: SeedVR2 upscales first.  Medium: the HD pack first.  High: ChatGPT where there is one", 0, 0, 0 },
     { I_HDUI, K_CHOICE, "HD UI", "Sharp menus, icons and text", 0, 0, 0 },
     { I_MOVIE, K_CHOICE, "HD movies", "Upscaled cutscenes from the movies folder. Off: the original movies", 0, 0, 0 },
     { I_DUMP, K_CHOICE, "Dump new textures", "Saves textures the HD pack lacks to TEXTURES/NPJH50332/new", 0, 0, 0 },
 };
 static const item TAB1[] = {
-    { I_FPS, K_CHOICE, "Frame rate", NULL, 0, 0, 0 },
+    { I_FPS, K_CHOICE, "Frame rate", "120 needs a 120 Hz screen and a fast device. If the game slows down, use 60", 0, 0, 0 },
     { I_STEP, K_CHOICE, "Frame pacing", "Fixed: smooth like the PPSSPP 60 fps cheat", 0, 0, 0 },
     { I_PIN, K_CHOICE, "Use the fastest CPU cores", "Keeps the game and GPU threads on the big cores", 0, 0, 0 },
     { I_GPUV, K_CHOICE, "Vertex processing", "Transform and lighting on the GPU or the CPU", 0, 0, 0 },
@@ -496,7 +505,7 @@ static int choice_count(int id) {
     case I_ANISO: return 5;
     case I_TEXF: return 3;
     case I_ETEX: return 4;
-    case I_FPS: return 2;
+    case I_FPS: return 3;
     case I_BTYPE: return BTYPE_N;
     case I_OSD: return 3;
     case I_TOUCH: case I_COG: case I_KBB: return 3;
@@ -539,13 +548,14 @@ static int get_val(int id) {
     case I_ETEX: return C.etex + 1;
     case I_NPCM: return C.npcm;
     case I_ENM: return C.enm;
+    case I_TERRAIN: return C.terrain;
     case I_DUMP: return C.dump;
     case I_KBD: return C.kbd;
     case I_HDUI: return C.hdui;
     case I_MOVIE: return C.movies_hd;
     case I_PSU_MUSIC: return C.psu_music;
     case I_PSU_SFX: return C.psu_effects;
-    case I_FPS: return M->fps >= 60 ? 1 : 0;
+    case I_FPS: return M->fps > 60 ? 2 : M->fps == 60;
     case I_STEP: return C.step_fixed;
     case I_PIN: return C.pin;
     case I_GPUV: return C.gpuv;
@@ -609,6 +619,7 @@ static void set_val(int id, int v) {
     case I_MODELS: C.models = v != 0; g_char_models_detailed = C.models; break;
     case I_NPCM: C.npcm = v != 0; g_npc_models_detailed = C.npcm; break;
     case I_ENM: C.enm = v != 0; g_enemy_models_detailed = C.enm; break;
+    case I_TERRAIN: C.terrain = v != 0; terrain_set(C.terrain); break;
     case I_ETEX: C.etex = clampi(v, 0, 3) - 1; texpack_set_textures(C.etex + 1); { extern void gl_ge_reload_pack(void); gl_ge_reload_pack(); } break;
     case I_DUMP: C.dump = v != 0; texpack_set_dump(C.dump, NULL); break;
     case I_MOVIE: C.movies_hd = v != 0; movie_hd_set(C.movies_hd); break;
@@ -616,7 +627,7 @@ static void set_val(int id, int v) {
     case I_PSU_SFX: C.psu_effects = v != 0; psu_sfx_enable(C.psu_effects); break;
     case I_KBD: C.kbd = v != 0; gkb_set_on(C.kbd); break;
     case I_HDUI: C.hdui = v != 0; texpack_set_hdui(C.hdui); font_hd_set(C.hdui); gl_ge_textures_changed(); break;
-    case I_FPS: M->fps = v ? 60 : 30; g_fx |= MFX_FPS_CHANGED; return;
+    case I_FPS: M->fps = v == 2 ? 120 : v ? 60 : 30; g_fx |= MFX_FPS_CHANGED; return;
     case I_STEP: C.step_fixed = v != 0; framerate_set_fixed_step(C.step_fixed); break;
     case I_PIN: C.pin = v != 0; perf_set_pinning(C.pin); break;
     case I_GPUV: C.gpuv = v != 0; gl_ge_set_gpu_vertex(C.gpuv); break;
@@ -689,7 +700,7 @@ static void value_text(const item *it, char *b, size_t n) {
     case I_DRAWD: snprintf(b, n, "%s", DRAWD_N[v]); return;
     case I_MODELS: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_ETEX: snprintf(b, n, "%s", ETEX_N[clampi(v, 0, 3)]); return;
-    case I_NPCM: case I_ENM: snprintf(b, n, "%s", MODELS_N[v]); return;
+    case I_NPCM: case I_ENM: case I_TERRAIN: snprintf(b, n, "%s", MODELS_N[v]); return;
     case I_FPS: snprintf(b, n, "%s FPS", FPS_N[v]); return;
     case I_STEP: snprintf(b, n, "%s", STEP_N[v]); return;
     case I_GPUV: snprintf(b, n, "%s", v ? "GPU" : "CPU"); return;
@@ -759,21 +770,26 @@ static int g_npads;
 static int g_top[T_N];
 #define LIST_ROWS 9
 #define EYEP_HINT "A Deuman eyepatch over your character's own ears, any race. Try one on in the salon, then save it: it is kept in the character itself. Needs HD UI"
-static int g_eyep_fail;
+static int g_eyep_fail, g_tint_fail[TINT_N];
 static int is_list(int t) { return t == T_CHEATS || t == T_MODS; }
 static void page_show(int n);
 /* rows of the Mods list before the folder mods: the name, the eyepatch picker, and under it, only while the style shown has
    not been saved, its Save button (drawn as part of the same card) */
 /* Each picker's Save button is a row of its own right under it, there only while something is picked. */
-enum { MR_NAME, MR_EYEP, MR_EYEP_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
-static int mods_extra(void) { return 3 + (eyepatch_pick() ? 1 : 0) + (race_pick() ? 1 : 0); }
+enum { MR_IMPORT, MR_NAME, MR_EYEP, MR_EYEP_SAVE, MR_SKIN, MR_SKIN_SAVE, MR_HAIR, MR_HAIR_SAVE, MR_EYE, MR_EYE_SAVE, MR_RACE, MR_RACE_SAVE, MR_MOD };
+static int mr_shown(int k) {
+#if !defined(__ANDROID__) && !defined(PSP2I_TEST_IMPORT)
+    if (k == MR_IMPORT) return 0;      /* the system picker it needs is Android's */
+#endif
+    return k == MR_EYEP_SAVE ? eyepatch_pick() != 0 : k == MR_RACE_SAVE ? race_pick() != 0 :
+           k == MR_SKIN_SAVE ? tint_pick(TINT_SKIN) != TINT_NONE : k == MR_HAIR_SAVE ? tint_pick(TINT_HAIR) != TINT_NONE : k == MR_EYE_SAVE ? tint_pick(TINT_EYE) != TINT_NONE : 1;
+}
+static int mr_is_save(int k) { return k == MR_EYEP_SAVE || k == MR_RACE_SAVE || k == MR_SKIN_SAVE || k == MR_HAIR_SAVE || k == MR_EYE_SAVE; }
+static int mr_tint(int k) { return k == MR_SKIN || k == MR_SKIN_SAVE ? TINT_SKIN : k == MR_HAIR || k == MR_HAIR_SAVE ? TINT_HAIR : k == MR_EYE || k == MR_EYE_SAVE ? TINT_EYE : -1; }   /* -1: not a colour's row */
+static const char *const TINT_LABEL[TINT_N] = { "Skin color", "Hair color", "Eye color" };
+static int mods_extra(void) { int n = 0; for (int k = 0; k < MR_MOD; k++) n += mr_shown(k); return n; }
 static int mk(int r) {
-    if (r-- == 0) return MR_NAME;
-    if (r == 0) return MR_EYEP;
-    const int e = eyepatch_pick() ? 1 : 0;
-    if (e && r == 1) return MR_EYEP_SAVE;
-    if (r == 1 + e) return MR_RACE;
-    if (race_pick() && r == 2 + e) return MR_RACE_SAVE;
+    for (int k = 0; k < MR_MOD; k++) if (mr_shown(k) && r-- == 0) return k;
     return MR_MOD;
 }
 static int mi(int r) { return r - mods_extra(); }
@@ -799,13 +815,53 @@ static void list_move(int t, int by) {
     list_show(t);
 }
 static void set_open(int on);
+static int g_mini;
+static uint64_t g_mini_t0;
+/* Skin color and Hair color: the right side opens the sliders, the left goes back to the salon's own colour. */
+static int g_tint_edit = -1, g_tint_was;     /* the one in the colour page, and its pick before */
+static void tint_step(int k, int dir) {
+    if (!tint_can_pick() || g_tint_edit >= 0) return;
+    g_tint_fail[k] = 0;
+    if (dir > 0) {
+        if (g_mini) gkb_set_float(1);
+        if (!gkb_color_open(TINT_LABEL[k], tint_shown(k))) return;
+        g_tint_was = tint_pick(k);
+        g_tint_edit = k;
+        set_open(0);
+    } else tint_set_pick(k, tint_pick(k) == TINT_NONE ? TINT_ORIGINAL : TINT_NONE);
+}
+/* once a frame: what the colour page shows is on the character at once; Use keeps it as the pick, Back drops it */
+static void tint_edit_tick(void) {
+    if (g_tint_edit < 0) return;
+    static gkb_view v;
+    int rgb = 0;
+    const int said = gkb_color_said(&rgb), k = g_tint_edit;
+    if (!said) {
+        gkb_get(&v);
+        if (v.open == 4 && strlen(v.hex) == 6) tint_set_pick(k, (int)strtol(v.hex, NULL, 16));
+        return;
+    }
+    g_tint_edit = -1;
+    if (!tint_can_pick()) return;
+    tint_set_pick(k, said == 1 ? rgb : g_tint_was);
+    set_open(1);
+    if (g_tab != T_MODS) return;
+    for (int r = 0; r < list_len(T_MODS); r++) if (mr_tint(mk(r)) == k && !mr_is_save(mk(r))) g_sel[T_MODS] = r + (tint_pick(k) != TINT_NONE);   /* its Save */
+    list_show(T_MODS);
+    if (gkb_float()) { g_mini = 1; g_mini_t0 = 0; }   /* small again, not over the character */
+}
+static const char *tint_words(int rgb, char *b, size_t n) { if (rgb >= 0) snprintf(b, n, "#%06X", (unsigned)rgb); else snprintf(b, n, "Original"); return b; }
+static int tint_value(int k) { const int p = tint_pick(k); return p == TINT_NONE ? tint_saved(k) : p; }
 static void list_step(int t, int r, int dir) {
     if (r < 0 || r >= list_len(t) || list_head(t, r)) return;
     if (t == T_MODS) {      /* the name and the pickers first, the folder mods follow */
         const int k = mk(r);
-        if (k == MR_NAME) { if (gkb_name_open()) set_open(0); }
+        if (k == MR_IMPORT) { extern void android_import(int what); android_import(5); }   /* PSP2iActivity.importMods */
+        else if (k == MR_NAME) { if (gkb_name_open()) set_open(0); }
         else if (k == MR_EYEP) { if (!eyepatch_can_pick()) return; eyepatch_set_pick((eyepatch_pick() + dir + 18) % 18); g_eyep_fail = 0; }
         else if (k == MR_EYEP_SAVE) { g_eyep_fail = !eyepatch_save(); if (!g_eyep_fail) g_sel[T_MODS] = r - 1; }
+        else if (mr_tint(k) >= 0 && !mr_is_save(k)) { tint_step(mr_tint(k), dir); if (g_tint_edit >= 0) return; }
+        else if (mr_tint(k) >= 0) { g_tint_fail[mr_tint(k)] = !tint_save(mr_tint(k)); if (!g_tint_fail[mr_tint(k)]) g_sel[T_MODS] = r - 1; }
         else if (k == MR_RACE) { if (!race_can_pick()) return; int q = (race_pick() + dir + 6) % 6; if (q - 1 == race_current()) q = (q + dir + 6) % 6; race_set_pick(q); }   /* No change, then every race but its own */
         else if (k == MR_RACE_SAVE) { if (race_save()) g_sel[T_MODS] = r - 1; }
         else mods_set(mi(r), !mods_enabled(mi(r)));
@@ -825,8 +881,6 @@ static uint64_t now_ns(void) { return SDL_GetTicksNS(); }
 
 /* Collapsed: the panel slides away and one small bar stays, with the chosen setting and its value, so the game
    shows while a setting is tried out. Triangle, or the button in the header / on the bar. */
-static int g_mini;
-static uint64_t g_mini_t0;
 static void set_mini(int on) {
     if (on == g_mini) return;
     g_mini = on;
@@ -839,7 +893,18 @@ static void set_open(int on) {
     if (on) { g_mini = 0; g_mini_t0 = 0; }
 }
 
+/* Collapsed on the eyepatch, a colour or the race: a small window with its value and its Save, which can be moved. The
+   picker's row kind, or -1. */
+static int is_pick(int k) { return k >= MR_EYEP && k <= MR_RACE_SAVE; }
+static int fw_kind(void) {
+    if (!g_mini || g_tab != T_MODS || g_sel[T_MODS] >= list_len(T_MODS)) return -1;
+    const int k = mk(g_sel[T_MODS]);
+    return !is_pick(k) ? -1 : mr_is_save(k) ? k - 1 : k;
+}
+static void fw_side(int side) { C.fw_x = side < 0 ? 0 : 1; g_fx |= MFX_TOUCH; }
+
 int ui_is_open(void) { return g_open; }
+int ui_small(void) { return g_open && fw_kind() >= 0; }
 
 static volatile int g_in_play;
 void ui_set_in_play(int yes) {   /* once a vblank; a short gap does not make the button blink */
@@ -937,6 +1002,21 @@ static void touch_tick(void);
 static volatile int g_psu_on;
 void ui_psu_on(int what) { g_psu_on = what; }
 
+/* A Save row that comes or goes by itself (the salon was left) moves the rows below it: the chosen one stays chosen. */
+static int g_row_kind = -1, g_row_extra;
+static void mods_row_note(void) { g_row_kind = list_len(T_MODS) ? mk(g_sel[T_MODS]) : -1; g_row_extra = mods_extra(); }
+static void mods_row_follow(void) {
+    const int e = mods_extra();
+    if (g_row_kind < 0 || e == g_row_extra) return;
+    int *s = &g_sel[T_MODS];
+    if (g_row_kind == MR_MOD) *s += e - g_row_extra;
+    else {
+        const int want = mr_shown(g_row_kind) ? g_row_kind : g_row_kind - 1;   /* a Save row that is gone: the row it belonged to */
+        for (int r = 0; r < e; r++) if (mk(r) == want) *s = r;
+    }
+    list_show(T_MODS);
+}
+
 uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
     g_npads = npads;
     if (g_psu_on) {
@@ -953,7 +1033,16 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
     if (pin_n++ % 300 == 0) perf_pin_self(PERF_ROLE_GAME);
 
     const uint64_t t = now_ns();
-    if (toggle) set_open(!g_open);
+    const int was_open = g_open;
+    mods_row_follow();
+    if (toggle) { if (g_tint_edit >= 0) gkb_fn(GKF_CLOSE, 0); else set_open(!g_open); }   /* over the colour page: its Back */
+    tint_edit_tick();
+    {
+        static int was = -1;
+        const int side = gkb_side(), fl = gkb_float();
+        if (side) fw_side(side);
+        if (fl != was) { if (was >= 0) g_fx |= MFX_TOUCH; was = fl; }
+    }
     const int said = gkb_name_said();
     if (said) ui_toast(said == 1 ? "Your character's name is changed.\nSave the game to keep it." : "A name needs at least one letter.", 5000);
 
@@ -961,7 +1050,7 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
     const uint32_t combo = B_SELECT | B_START;
     if (C.combo && (pad & combo) == combo) {
         if (!g_combo_t) g_combo_t = t;
-        else if (!g_combo_eaten && t - g_combo_t >= 500000000ull) { set_open(!g_open); g_combo_eaten = 1; }
+        else if (!g_combo_eaten && t - g_combo_t >= 500000000ull) { if (g_tint_edit < 0) set_open(!g_open); g_combo_eaten = 1; }
     } else {
         g_combo_t = 0;
         if (!(pad & combo)) g_combo_eaten = 0;
@@ -982,10 +1071,11 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
         if (pressed & dirs) { g_rep_t = t + 350000000ull; held_t = t; }
         else if (dirs && t >= g_rep_t) { rep = dirs; g_rep_t = t + 80000000ull; }
         const uint32_t act = pressed | rep;
+        const int small = fw_kind() >= 0;
         if (lst) {
-            const int fast = rep && t - held_t > 1500000000ull ? 4 : 1;   /* long lists go faster after a while */
-            if (act & B_UP) list_move(g_tab, -fast);
-            if (act & B_DOWN) list_move(g_tab, fast);
+            const int fast = !small && rep && t - held_t > 1500000000ull ? 4 : 1;   /* long lists go faster after a while */
+            if (act & B_UP) do list_move(g_tab, -fast); while (small && fw_kind() < 0);   /* the small window keeps to its pickers */
+            if (act & B_DOWN) do list_move(g_tab, fast); while (small && fw_kind() < 0);
             if (act & B_LEFT) list_step(g_tab, *sel, -1);
             if (act & B_RIGHT) list_step(g_tab, *sel, 1);
             if (pressed & B_CIRCLE) list_step(g_tab, *sel, 1);
@@ -996,15 +1086,20 @@ uint32_t ui_frame(uint32_t pad, int npads, int toggle, int *fx) {
             if (act & B_RIGHT) step_item(&list[*sel], 1);
             if (pressed & B_CIRCLE) step_item(&list[*sel], 1);
         }
-        if (pressed & B_L) g_tab = (g_tab + T_N - 1) % T_N;
-        if (pressed & B_R) g_tab = (g_tab + 1) % T_N;
+        if (small && pressed & (B_L | B_R)) fw_side(pressed & B_L ? -1 : 1);
+        else if (pressed & B_L) g_tab = (g_tab + T_N - 1) % T_N;
+        else if (pressed & B_R) g_tab = (g_tab + 1) % T_N;
         if (pressed & B_TRIANGLE) set_mini(!g_mini);
         if (pressed & (B_CROSS | B_START)) set_open(0);
     }
     g_prev = pad;
     *fx |= g_fx;
     g_fx = 0;
-    return g_open ? 0 : pad;
+    mods_row_note();
+    static uint32_t eat;   /* what was down when it closed or opened the colour page is not the game's until it is let go */
+    if (was_open && !g_open) eat = pad;
+    eat &= pad;
+    return g_open || was_open ? 0 : pad & ~eat;
 }
 
 /* ------------------------------------------------------------------ layout (shared by draw and touch) */
@@ -1090,6 +1185,25 @@ static box list_value(const layout *L, box r) {   /* narrower: the names here ar
     v.x += cut; v.w -= cut;
     return v;
 }
+static box list_float(const layout *L, box r) {   /* a picker's button for the small window, before its value */
+    const box v = list_value(L, r);
+    return (box){ v.x - 84 * L->u, v.y, 72 * L->u, v.h };
+}
+/* the small window: with the colour page in it, or a picker of the Mods tab */
+static float fw_unit(void) { const float a = (float)g_cw / 1920.0f, b = (float)g_ch / 1080.0f; return a < b ? a : b; }
+static box fw_box(int color) {
+    const float v = fw_unit(), w = 700 * v, h = (color ? 450 : 294) * v, e = 16 * v;
+    return (box){ clampf(C.fw_x * (float)g_cw - w / 2, e, (float)g_cw - w - e), clampf(C.fw_y * (float)g_ch, e, (float)g_ch - h - e), w, h };
+}
+static void fw_to(float x, float y, int color) {   /* its corner there, as far as the screen goes */
+    const float w = fw_box(color).w;
+    C.fw_x = (x + w / 2) / (float)g_cw; C.fw_y = y / (float)g_ch;
+    const box b = fw_box(color);
+    C.fw_x = (b.x + w / 2) / (float)g_cw; C.fw_y = b.y / (float)g_ch;
+}
+static box fw_btn(box b, int i) { const float v = fw_unit(); return (box){ b.x + b.w - (92 + 88 * (float)i) * v, b.y + 10 * v, 80 * v, 60 * v }; }   /* 0 the outer one */
+static box fw_line(box b, int i) { const float v = fw_unit(); return (box){ b.x + 20 * v, b.y + (84 + 80 * (float)i) * v, b.w - 40 * v, 70 * v }; }
+
 static float g_osd_w = 200, g_osd_h = 60;   /* last drawn size, for touch */
 static box osd_box(void) { return (box){ C.osd_x * (float)g_cw, C.osd_y * (float)g_ch, g_osd_w, g_osd_h }; }
 
@@ -1191,13 +1305,18 @@ static void prompt_touch(float x, float y) {
 
 /* Places are those of a 1920x1080 picture standing on the window's lower edge; the width is always the whole window. */
 typedef struct { float v, y0, m, g, span; } kb_lay;
-static kb_lay kb_layout(void) {
+static kb_lay kb_layout(int floating) {
     kb_lay L;
     const float a = (float)g_cw / 1920.0f, b = (float)g_ch / 1080.0f;
     L.v = a < b ? a : b;
     L.y0 = (float)g_ch - 1080 * L.v;
     L.m = 24 * L.v; L.g = 8 * L.v;
     L.span = (float)g_cw - 2 * L.m + L.g;
+    if (floating) {
+        const box w = fw_box(1);
+        L.m = w.x + 20 * L.v; L.span = w.w - 40 * L.v + L.g;
+        L.y0 = w.y + (84 - 642) * L.v;
+    }
     return L;
 }
 static box kb_key_box(const kb_lay *L, const gkb_key *k) {
@@ -1206,6 +1325,7 @@ static box kb_key_box(const kb_lay *L, const gkb_key *k) {
 static box kb_bar_box(const kb_lay *L) { return (box){ 164 * L->v, L->y0 + 442 * L->v, (float)g_cw - 328 * L->v, 84 * L->v }; }
 static int kb_tabs(const gkb_view *k, int page[GKB_PAGES]) {   /* Multi Mode's window has the two plain ones */
     int n = 0;
+    if (k->open == 4) return 0;
     if (k->open == 2) { page[n++] = GKB_ABC; page[n++] = GKB_SYM; return n; }
     while (n < k->npages) { page[n] = n; n++; }
     return n;
@@ -1214,6 +1334,10 @@ static box kb_tab_box(const kb_lay *L, int i, int n) {
     const float x0 = L->m + 62 * L->v, w = ((float)g_cw - 2 * x0) / (float)n;
     return (box){ x0 + w * (float)i + 3 * L->v, L->y0 + 578 * L->v, w - 6 * L->v, 52 * L->v };
 }
+static box kb_float_box(const kb_lay *L) { return (box){ (float)g_cw - L->m - 250 * L->v, L->y0 + 574 * L->v, 250 * L->v, 58 * L->v }; }   /* the page's button for the small window */
+static int g_fw_drag;   /* a finger moves the small window */
+static int64_t g_fw_id;
+static float g_fw_gx, g_fw_gy;
 static struct { box b; int fn, arg; } g_kb_hint[10];   /* as last drawn: the hints can be tapped too */
 static volatile int g_kb_nhint;
 static int64_t g_kb_del_id;
@@ -1253,14 +1377,19 @@ static int kb_touch(int64_t id, float x, float y) {
     gkb_view k;
     gkb_get(&k);
     if (!k.open) return 0;
-    const kb_lay L = kb_layout();
-    if (y < L.y0 + 560 * L.v) {   /* a tap on the game beside the text closes it; Multi Mode's window has its own fields */
+    const kb_lay L = kb_layout(k.floating);
+    if (k.floating) {
+        if (!inside(fw_box(1), x, y)) return 1;
+        if (inside(fw_btn(fw_box(1), 0), x, y)) { gkb_fn(GKF_FLOAT, 0); return 1; }
+    } else if (y < L.y0 + 560 * L.v) {   /* a tap on the game beside the text closes it; Multi Mode's window has its own fields */
         if (k.open == 2) return 0;
+        if (k.open == 4) return 1;   /* the character is being looked at */
         const box b = kb_bar_box(&L);
         if (!inside((box){ b.x - 20 * L.v, b.y - 20 * L.v, b.w + 40 * L.v, b.h + 100 * L.v }, x, y)) gkb_fn(GKF_CLOSE, 0);
         else { g_kb_cur = 1; g_kb_cur_id = id; g_kb_cur_at = -1; kb_cursor_to(x); }
         return 1;
     }
+    else if (k.open == 4 && inside(kb_float_box(&L), x, y)) { gkb_fn(GKF_FLOAT, 0); return 1; }
     for (int i = 0; i < k.nkeys; i++) {
         box b = kb_key_box(&L, &k.key[i]);
         b.x -= L.g / 2; b.w += L.g; b.y -= L.g / 2; b.h += L.g;   /* no dead gaps between the keys */
@@ -1270,6 +1399,11 @@ static int kb_touch(int64_t id, float x, float y) {
         if (k.key[i].fn == GKF_DEL) { g_kb_del = 1; g_kb_del_id = id; gkb_hold(1); }
         return 1;
     }
+    if (k.floating) {   /* anywhere else on it: it moves with the finger */
+        const box w = fw_box(1);
+        g_fw_drag = 1; g_fw_id = id; g_fw_gx = x - w.x; g_fw_gy = y - w.y;
+        return 1;
+    }
     int page[GKB_PAGES];
     const int n = kb_tabs(&k, page);
     for (int i = 0; i < n; i++) if (inside(kb_tab_box(&L, i, n), x, y)) { gkb_fn(GKF_PAGE, page[i]); return 1; }
@@ -1277,7 +1411,19 @@ static int kb_touch(int64_t id, float x, float y) {
     return 1;
 }
 
+static void fw_tap(float x, float y) {   /* the picker's window */
+    const box b = fw_box(0), vb = fw_line(b, 0);
+    const int k = fw_kind();
+    int r = 0;
+    while (r < list_len(T_MODS) && mk(r) != k) r++;
+    if (inside(fw_btn(b, 0), x, y)) set_open(0);
+    else if (inside(fw_btn(b, 1), x, y)) set_mini(0);
+    else if (inside(vb, x, y)) { g_sel[T_MODS] = r; list_step(T_MODS, r, x < vb.x + vb.w / 2 ? -1 : 1); }
+    else if (inside(fw_line(b, 1), x, y) && mr_shown(k + 1)) { g_sel[T_MODS] = r + 1; list_step(T_MODS, r + 1, 1); }
+}
+
 int ui_touch(int kind, int64_t id, float x, float y) {
+    if (g_fw_drag && id == g_fw_id && kind) { fw_to(x - g_fw_gx, y - g_fw_gy, 1); if (kind == 2) { g_fw_drag = 0; g_fx |= MFX_TOUCH; } return 1; }
     if (g_kb_del && id == g_kb_del_id && kind == 2) { g_kb_del = 0; gkb_hold(0); return 1; }
     if (g_kb_slide && id == g_kb_cur_id && kind) { if (kind == 1) kb_slide_to(x); else g_kb_slide = 0; return 1; }
     if (g_kb_cur && id == g_kb_cur_id && kind) { if (kind == 1 && gkb_open()) kb_cursor_to(x); if (kind == 2) g_kb_cur = 0; return 1; }
@@ -1303,7 +1449,14 @@ int ui_touch(int kind, int64_t id, float x, float y) {
         if (target == TG_KBB) { const box b = kbb_box(); g_f[i].gx = x - (b.x + b.w / 2); g_f[i].gy = y - (b.y + b.h / 2); }
         if (target == TG_OSD) { const box b = osd_box(); g_f[i].gx = x - b.x; g_f[i].gy = y - b.y; }
         if (target == TG_MENU) {
-            if (g_mini) { g_f[i].list = 3; return 1; }   /* collapsed: only taps on the bar count, on release */
+            if (g_mini) {   /* collapsed: only taps on the bar count, on release; the small window can be moved */
+                const box w = fw_box(0);
+                g_f[i].list = 3;
+                if (fw_kind() >= 0 && inside(w, x, y) && !inside(fw_btn(w, 0), x, y) && !inside(fw_btn(w, 1), x, y) && !inside(fw_line(w, 0), x, y) && !inside(fw_line(w, 1), x, y)) {
+                    g_f[i].list = 4; g_f[i].gx = x - w.x; g_f[i].gy = y - w.y;
+                }
+                return 1;
+            }
             const layout L = lay(g_cw, g_ch, 1.0f);
             if (!inside(L.panel, x, y)) { g_f[i].outside = 1; return 1; }
             for (int t = 0; t < T_N; t++) if (inside(L.tab[t], x, y)) { g_tab = t; return 1; }
@@ -1334,7 +1487,8 @@ int ui_touch(int kind, int64_t id, float x, float y) {
     }
     if (i == UI_FINGERS) return 0;
     g_f[i].x = x; g_f[i].y = y;
-    if (g_f[i].list && g_open && is_list(g_tab)) {
+    if (g_f[i].list == 4) fw_to(x - g_f[i].gx, y - g_f[i].gy, 0);
+    if (g_f[i].list == 1 && g_open && is_list(g_tab)) {
         const layout L = lay(g_cw, g_ch, 1.0f);
         const float rh = (L.content.h - 112 * L.u) / (float)LIST_ROWS, d = (g_f[i].y0 - y) / rh;
         const int n = list_len(g_tab), by = (int)(d < 0 ? d - 0.5f : d + 0.5f);
@@ -1364,14 +1518,15 @@ int ui_touch(int kind, int64_t id, float x, float y) {
     if (kind == 2) {
         const float moved = fabsf(x - g_f[i].x0) + fabsf(y - g_f[i].y0);
         const float tap = 30.0f * (float)(g_cw < g_ch ? g_cw : g_ch) / 1080.0f;
-        if (g_f[i].dragging) g_fx |= MFX_TOUCH;
+        if (g_f[i].dragging || g_f[i].list == 4) g_fx |= MFX_TOUCH;
         else if (g_f[i].target == TG_COG && moved < tap) set_open(1);
         else if (g_f[i].target == TG_KBB && moved < tap) gkb_call();
         else if (g_f[i].target == TG_MENU && g_open && moved < tap) {
             const layout L = lay(g_cw, g_ch, 1.0f);
             if (g_mini || g_f[i].list == 3) {
                 const box b = bar_box(1.0f), vb = bar_value(b);
-                if (g_mini && g_f[i].list == 3) {
+                if (fw_kind() >= 0) { if (g_f[i].list == 3) fw_tap(x, y); }
+                else if (g_mini && g_f[i].list == 3) {
                     if (inside(bar_more(b), x, y)) set_mini(0);
                     else if (inside(vb, x, y) && g_tab == T_MODS) list_step(g_tab, g_sel[g_tab], x < vb.x + vb.w / 2 ? -1 : 1);
                     else if (inside(vb, x, y) && !is_list(g_tab) && g_sel[g_tab] < TAB_LEN[g_tab]) step_item(&TABS[g_tab][g_sel[g_tab]], x < vb.x + vb.w / 2 ? -1 : 1);
@@ -1383,6 +1538,9 @@ int ui_touch(int kind, int64_t id, float x, float y) {
             else if (g_f[i].list == 1) {
                 if (g_f[i].row >= 0 && is_list(g_tab)) {
                     const box vb = list_value(&L, list_box(&L, g_f[i].row - g_top[g_tab]));
+                    const int pk = g_tab == T_MODS ? mk(g_f[i].row) : MR_NAME;
+                    if (is_pick(pk) && !mr_is_save(pk) && inside(list_float(&L, list_box(&L, g_f[i].row - g_top[g_tab])), x, y)) set_mini(1);
+                    else
                     list_step(g_tab, g_f[i].row, inside(vb, x, y) && x < vb.x + vb.w / 2 ? -1 : 1);
                 }
             }
@@ -1943,8 +2101,13 @@ static const char *list_note(void) {
     b[0] = 0;
     if (r >= list_len(g_tab)) return b;
     if (g_tab == T_MODS) {
-        if (mk(r) == MR_NAME) snprintf(b, sizeof b, "Rename the character you are playing. Colors and emojis work too. Save the game to keep it.");
+        if (mk(r) == MR_IMPORT) snprintf(b, sizeof b, "Pick a zip with one or more mods in it, or a mod's folder. New mods show up below, switched off.");
+        else if (mk(r) == MR_NAME) snprintf(b, sizeof b, "Rename the character you are playing. Colors and emojis work too. Save the game to keep it.");
         else if (mk(r) == MR_EYEP) snprintf(b, sizeof b, "%s", EYEP_HINT);
+        else if (mk(r) == MR_SKIN) snprintf(b, sizeof b, "Any color for your character's skin, in the salon only. Right opens the sliders, left is the original.");
+        else if (mk(r) == MR_HAIR) snprintf(b, sizeof b, "Any color for hair and brows, in the salon only. Right opens the sliders, left is the original.");
+        else if (mk(r) == MR_EYE) snprintf(b, sizeof b, "Any color for the eyes, in the salon only. Right opens the sliders, left is the original.");
+        else if (mr_tint(mk(r)) >= 0) snprintf(b, sizeof b, "Writes the color into your character itself. Then save the game as usual. Until it is saved, only you see it.");
         else if (mk(r) == MR_RACE) snprintf(b, sizeof b, "Changes your character's race. Pick one in the salon, then save it: it is written once, into this character only. Its parts stay as they are.");
         else if (mk(r) == MR_RACE_SAVE) snprintf(b, sizeof b, "Writes the race into your character. Then save the game as usual.");
         else if (mk(r) == MR_EYEP_SAVE) snprintf(b, sizeof b, "Writes the eyepatch into your character itself. Then save the game as usual. Until it is saved, only you see it.");
@@ -1975,6 +2138,77 @@ static void name_words(char *b, size_t size) {
         if (k + strlen(u) + 1 > size) break;
         k += (size_t)snprintf(b + k, size - k, "%s", u);
     }
+}
+
+/* a screen with the small window on it, or (whole) with the page along its bottom */
+static void fw_icon(float cx, float cy, float s, int whole, col c) {
+    ring((box){ cx - 20 * s, cy - 14 * s, 40 * s, 28 * s }, 4 * s, 2.5f * s, c);
+    rect(whole ? (box){ cx - 15 * s, cy, 30 * s, 9 * s } : (box){ cx - 1 * s, cy - 9 * s, 16 * s, 12 * s }, 2 * s, c);
+}
+/* the small window's ground and its top line: what it is for, the colour if it has one, the button back to the whole page */
+static void fw_head(box b, const char *title, const char *hex, int rgb, int close) {
+    const float v = fw_unit(), cy = b.y + 40 * v;
+    rect((box){ b.x - 6 * v, b.y - 4 * v, b.w + 12 * v, b.h + 14 * v }, 22 * v, (col){ 0, 0, 0, 0.28f });
+    rect(b, 18 * v, alpha(TH->sheet, 0.97f));
+    ring(b, 18 * v, 2 * v, TH->edge);
+    rect((box){ b.x + 22 * v, cy - 17 * v, 6 * v, 34 * v }, 3 * v, RED);
+    const box q = fw_btn(b, close ? 1 : 0), x = fw_btn(b, 0);
+    rect(q, 12 * v, TH->close_bg);
+    fw_icon(q.x + q.w / 2, q.y + q.h / 2, v, 1, WHITE);
+    if (close) { rect(x, 12 * v, TH->close_bg); text(x.x + x.w / 2, x.y + x.h / 2 - 24 * v, 40 * v, "\xC3\x97", WHITE, 1, 0, 0); }
+    float right = q.x - 14 * v;
+    if (hex) {
+        const box c = { right - 170 * v, cy - 24 * v, 170 * v, 48 * v };
+        const int light = rgb >= 0 && (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1300;
+        rect(c, 10 * v, rgb >= 0 ? (col){ (float)(rgb >> 16 & 255) / 255, (float)(rgb >> 8 & 255) / 255, (float)(rgb & 255) / 255, 1 } : TH->chip);
+        ring(c, 10 * v, 2 * v, GREY);
+        text(c.x + c.w / 2, cy - 16 * v, 27 * v, hex, light ? (col){ 0.05f, 0.05f, 0.055f, 1 } : WHITE, 1, 0.03f, 0);
+        right = c.x - 14 * v;
+    }
+    text_fit(b.x + 42 * v, cy - 19 * v, 32 * v, title, WHITE, 0, 0.05f, 0.5f * v, right - b.x - 42 * v);
+}
+static void fw_foot(box b, const char *pad, const char *touch) {
+    const float v = fw_unit();
+    text_fit(b.x + b.w / 2, b.y + b.h - 38 * v, 20 * v, g_npads ? pad : touch, GREY, 1, 0, 0.5f * v, b.w - 40 * v);
+}
+/* a picker's window: its value, and its Save */
+static void draw_pick(float a) {
+    const int k = fw_kind(), tk = mr_tint(k);
+    const float v = fw_unit();
+    box b = fw_box(0);
+    b.y += (1 - a) * 40 * v;
+    char s[48], h[10];
+    int rgb = -1, can;
+    if (tk >= 0) {
+        rgb = tint_value(tk); can = tint_can_pick();
+        if (can || tint_saved(tk) >= 0) tint_words(rgb, s, sizeof s); else snprintf(s, sizeof s, "Salon only");
+    } else if (k == MR_EYEP) {
+        can = eyepatch_can_pick();
+        const int q = can ? eyepatch_pick() : eyepatch_saved_style();
+        if (q == 17) snprintf(s, sizeof s, "Take off"); else if (q) snprintf(s, sizeof s, "Style %d", q); else snprintf(s, sizeof s, can ? "None" : "Salon only");
+    } else {
+        can = race_can_pick();
+        const int q = race_pick(), cur = race_current();
+        snprintf(s, sizeof s, "%s", q ? race_name(q - 1) : can ? "No change" : cur >= 0 ? race_name(cur) : "Salon only");
+    }
+    if (rgb >= 0) snprintf(h, sizeof h, "#%06X", (unsigned)rgb);
+    fw_head(b, tk >= 0 ? TINT_LABEL[tk] : k == MR_EYEP ? "Eyepatch" : "Race", rgb >= 0 ? h : NULL, rgb, 1);
+    const box vb = fw_line(b, 0), sb = fw_line(b, 1);
+    const int save = mr_shown(k + 1), on_save = mr_is_save(mk(g_sel[T_MODS]));
+    const float ty = vb.y + vb.h / 2;
+    rect(vb, 10 * v, on_save ? TH->chip : TH->row_focus);
+    if (!on_save) ring(vb, 10 * v, 3 * v, RED);
+    if (can) {
+        text(vb.x + 24 * v, ty - 20 * v, 34 * v, "\xE2\x80\xB9", RED, 0, 0.1f, 0);
+        text(vb.x + vb.w - 24 * v, ty - 20 * v, 34 * v, "\xE2\x80\xBA", RED, 2, 0.1f, 0);
+        if (tk >= 0) { text(vb.x + 50 * v, ty - 13 * v, 22 * v, "Original", GREY, 0, 0, 0); text(vb.x + vb.w - 50 * v, ty - 13 * v, 22 * v, "Change", GREY, 2, 0, 0); }
+    }
+    text(vb.x + vb.w / 2, ty - 18 * v, 30 * v, s, can ? WHITE : GREY, 1, 0.05f, 0);
+    const int failed = tk >= 0 ? g_tint_fail[tk] : k == MR_EYEP && g_eyep_fail;
+    rect(sb, 10 * v, save ? RED : TH->chip);
+    if (on_save) ring(sb, 10 * v, 4 * v, WHITE);
+    text(sb.x + sb.w / 2, sb.y + sb.h / 2 - 17 * v, 28 * v, failed ? "Could not save, try again" : save ? "Save to character" : "Nothing to save", save ? (col){ 1, 1, 1, 1 } : DIM, 1, 0.05f, 0);
+    fw_foot(b, "{L1} {R1}: left or right side   {Triangle}: full menu   {Cross}: close", "Drag this window to move it");
 }
 
 static void draw_list(const layout *L) {
@@ -2009,22 +2243,34 @@ static void draw_list(const layout *L) {
         const int focus = r == g_sel[t];
         const char *label, *hint = NULL, *value;
         char note[96];
-        int on = 0, ok = 1, warn = 0, action = 0;
-        if (t == T_MODS && (mk(r) == MR_EYEP_SAVE || mk(r) == MR_RACE_SAVE)) {     /* the Save button: the lower half of its picker's card */
-            const int race = mk(r) == MR_RACE_SAVE;
+        int on = 0, ok = 1, warn = 0, action = 0, dot = -1;
+        if (t == T_MODS && mr_is_save(mk(r))) {     /* the Save button: the lower half of its picker's card */
+            const int race = mk(r) == MR_RACE_SAVE, failed = mk(r) == MR_EYEP_SAVE ? g_eyep_fail : mr_tint(mk(r)) >= 0 && g_tint_fail[clampi(mr_tint(mk(r)), 0, TINT_N - 1)];
             const box vb = list_value(L, rb);
             rect((box){ rb.x, rb.y - 21 * u, rb.w, rb.h + 21 * u }, 12 * u, focus || g_sel[t] == r - 1 ? TH->row_focus : TH->row);
             if (focus) rect((box){ rb.x, rb.y + 14 * u, 6 * u, rb.h - 28 * u }, 3 * u, RED);
-            text_fit(rb.x + 34 * u, rb.y + rb.h / 2 - 12 * u, 22 * u, race ? "Not saved yet: nothing has changed" : g_eyep_fail ? "Could not save on this character" : "Not saved yet: only you see it", TH->warn, 0, 0, 0.5f * u, vb.x - rb.x - 50 * u);
+            text_fit(rb.x + 34 * u, rb.y + rb.h / 2 - 12 * u, 22 * u, race ? "Not saved yet: nothing has changed" : failed ? "Could not save on this character" : "Not saved yet: only you see it", TH->warn, 0, 0, 0.5f * u, vb.x - rb.x - 50 * u);
             rect(vb, 10 * u, TH->action_bg);
             text(vb.x + vb.w / 2, vb.y + vb.h / 2 - 16 * u, 28 * u, "SAVE", WHITE, 1, 0.08f, 3 * u);
             continue;
         }
-        if (t == T_MODS && mk(r) == MR_NAME) {
+        if (t == T_MODS && mk(r) == MR_IMPORT) {
+            label = "Import mods"; value = "IMPORT"; action = 1;
+            hint = "From a zip or a folder on this device";
+        } else if (t == T_MODS && mk(r) == MR_NAME) {
             static char nh[128];
             label = "Character name"; ok = name_can(); value = ok ? "CHANGE" : "-"; action = ok;
             if (ok) name_words(nh, sizeof nh);
             hint = ok ? nh : "Load your character first";
+        } else if (t == T_MODS && mr_tint(mk(r)) >= 0) {
+            const int k = clampi(mr_tint(mk(r)), 0, TINT_N - 1), can = tint_can_pick(), sv = tint_saved(k);
+            static char th[96];
+            label = TINT_LABEL[k]; ok = can; on = can && tint_pick(k) != TINT_NONE;
+            value = tint_words(tint_value(k), note, sizeof note);
+            dot = tint_value(k);
+            if (sv >= 0) snprintf(th, sizeof th, "This character has #%06X saved%s", (unsigned)sv, can ? "" : ". Change it in the salon");
+            else snprintf(th, sizeof th, "%s", can ? "Hex, hue, saturation and brightness. Then save it" : "Can be changed in the salon only");
+            hint = th;
         } else if (t == T_MODS && mk(r) == MR_RACE) {
             const int can = race_can_pick(), p = race_pick(), cur = race_current();
             static char rh[96];
@@ -2063,7 +2309,9 @@ static void draw_list(const layout *L) {
         rect(rb, 12 * u, focus ? TH->row_focus : TH->row);
         if (focus) rect((box){ rb.x, rb.y + 14 * u, 6 * u, rb.h - 28 * u }, 3 * u, RED);
         const box vb = list_value(L, rb);
-        const float w = vb.x - rb.x - 50 * u, ty = rb.y + rb.h / 2 - (hint ? 34 : 17) * u;
+        const int fl = t == T_MODS && is_pick(mk(r));
+        const float w = vb.x - rb.x - (fl ? 134 : 50) * u, ty = rb.y + rb.h / 2 - (hint ? 34 : 17) * u;
+        if (fl) { const box q = list_float(L, rb); rect(q, 10 * u, TH->chip); fw_icon(q.x + q.w / 2, q.y + q.h / 2, u, 0, ok ? WHITE : DIM); }
         text_fit(rb.x + 34 * u, ty, 28 * u, label, !ok ? DIM : focus ? WHITE : TH->label, 0, 0.03f, 0.5f * u, w);
         if (hint) text_fit(rb.x + 34 * u, ty + 38 * u, 20 * u, hint, warn ? TH->warn : GREY, 0, 0, 0.5f * u, w);
         rect(vb, 10 * u, action ? TH->action_bg : on ? TH->tab_on : TH->chip);
@@ -2071,7 +2319,12 @@ static void draw_list(const layout *L) {
             text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", focus ? RED : DIM, 0, 0.1f, 0);
             text(vb.x + vb.w - 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xBA", focus ? RED : DIM, 2, 0.1f, 0);
         }
-        text_fit(vb.x + vb.w / 2, vb.y + vb.h / 2 - 16 * u, 28 * u, value, on || action ? WHITE : GREY, 1, 0.05f, 0, vb.w - 100 * u);
+        if (dot >= 0) {     /* the colour itself, before its number */
+            const float d = 26 * u, x = vb.x + vb.w / 2 - text_w(value, 28 * u, 0) / 2 - d / 2 - 6 * u;
+            rect((box){ x - 2 * u, vb.y + vb.h / 2 - d / 2 - 2 * u, d + 4 * u, d + 4 * u }, d / 2 + 2 * u, WHITE);
+            rect((box){ x, vb.y + vb.h / 2 - d / 2, d, d }, d / 2, (col){ (float)(dot >> 16) / 255, (float)(dot >> 8 & 255) / 255, (float)(dot & 255) / 255, 1 });
+        }
+        text_fit(vb.x + vb.w / 2 + (dot >= 0 ? 18 * u : 0), vb.y + vb.h / 2 - 16 * u, 28 * u, value, on || action ? WHITE : GREY, 1, 0.05f, 0, vb.w - (dot >= 0 ? 136 : 100) * u);
     }
     if (n > LIST_ROWS) {     /* how far down the list */
         const box a = list_box(L, 0), z = list_box(L, LIST_ROWS - 1);
@@ -2101,22 +2354,23 @@ static void draw_bar(float a) {
     const int lst = is_list(g_tab), ok = !lst && g_sel[g_tab] < TAB_LEN[g_tab];
     const item *it = ok ? &TABS[g_tab][g_sel[g_tab]] : NULL;
     const int mrow = g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab) ? g_sel[g_tab] : -1;
-    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_NAME ? "Character name" : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
+    text_fit(b.x + 44 * u, b.y + 22 * u, 30 * u, it ? it->label : mrow < 0 ? TAB_N[g_tab] : mk(mrow) == MR_IMPORT ? "Import mods" : mk(mrow) == MR_NAME ? "Character name" : mk(mrow) == MR_EYEP ? "Eyepatch" : mk(mrow) == MR_EYEP_SAVE ? "Save eyepatch to character" : mk(mrow) == MR_SKIN ? "Skin color" : mk(mrow) == MR_SKIN_SAVE ? "Save skin color to character" : mk(mrow) == MR_HAIR ? "Hair color" : mk(mrow) == MR_HAIR_SAVE ? "Save hair color to character" : mk(mrow) == MR_EYE ? "Eye color" : mk(mrow) == MR_EYE_SAVE ? "Save eye color to character" : mk(mrow) == MR_RACE ? "Race" : mk(mrow) == MR_RACE_SAVE ? "Save race to character" : mods_label(mi(mrow)), WHITE, 0, 0.03f, 0.5f * u, vb.x - b.x - 64 * u);
     text_fit(b.x + 44 * u, b.y + 64 * u, 19 * u, it || mrow >= 0 ? "D-pad: choose and change   {Triangle}: full menu" : "{Triangle}: full menu", GREY, 0, 0, 0.5f * u, vb.x - b.x - 64 * u);
     if (g_tab == T_MODS && g_sel[g_tab] < list_len(g_tab)) {     /* a row of the Mods list: the eyepatch, or a mod's switch */
         const int r = g_sel[g_tab];
         char v[48];
-        if (mk(r) == MR_NAME) snprintf(v, sizeof v, "%s", name_can() ? "CHANGE" : "-");
+        if (mk(r) == MR_IMPORT) snprintf(v, sizeof v, "IMPORT");
+        else if (mk(r) == MR_NAME) snprintf(v, sizeof v, "%s", name_can() ? "CHANGE" : "-");
         else if (mk(r) == MR_RACE) {
             const int can = race_can_pick(), q = race_pick(), cur = race_current();
             snprintf(v, sizeof v, "%s", q ? race_name(q - 1) : can ? "No change" : cur >= 0 ? race_name(cur) : "Salon only");
         }
-        else if (mk(r) == MR_RACE_SAVE) snprintf(v, sizeof v, "SAVE");
+        else if (mr_is_save(mk(r))) snprintf(v, sizeof v, "SAVE");
+        else if (mr_tint(mk(r)) >= 0) { if (tint_can_pick() || tint_saved(mr_tint(mk(r))) >= 0) tint_words(tint_value(mr_tint(mk(r))), v, sizeof v); else snprintf(v, sizeof v, "Salon only"); }
         else if (mk(r) == MR_EYEP) {
             const int can = eyepatch_can_pick(), q = can ? eyepatch_pick() : eyepatch_saved_style();
             if (q == 17) snprintf(v, sizeof v, "Take off"); else if (q) snprintf(v, sizeof v, "Style %d", q); else snprintf(v, sizeof v, can ? "None" : "Salon only");
         }
-        else if (mk(r) == MR_EYEP_SAVE) snprintf(v, sizeof v, "SAVE");
         else snprintf(v, sizeof v, "%s", mods_enabled(mi(r)) ? "On" : "Off");
         rect(vb, 10 * u, TH->chip);
         text(vb.x + 26 * u, vb.y + vb.h / 2 - 17 * u, 30 * u, "\xE2\x80\xB9", RED, 0, 0.1f, 0);
@@ -2144,7 +2398,7 @@ static void draw_panel(float slide) {
     /* collapsed (g_mini): the panel slides out as the bar comes up, and the dimming lifts */
     const float mt = (float)((double)(now_ns() - g_mini_t0) / 1e6);
     const float c = g_mini ? ease(mt / 260.0f) : 1.0f - ease(mt / 220.0f);
-    if (c > 0.001f) draw_bar(c * slide);
+    if (c > 0.001f) { if (fw_kind() >= 0) draw_pick(c * slide); else draw_bar(c * slide); }
     slide *= 1.0f - c;
     if (slide <= 0.001f) return;
     const layout L = lay(g_cw, g_ch, slide);
@@ -2583,19 +2837,37 @@ static void draw_keyboard(void) {
     static gkb_view k;
     gkb_get(&k);
     if (!k.open) return;
-    const kb_lay L = kb_layout();
+    const kb_lay L = kb_layout(k.floating);
     const float v = L.v, top = L.y0 + 560 * v;
     char c8[5];
     if (k.page == GKB_HEX && strlen(k.hex) == 6) k.ink = (int)strtol(k.hex, NULL, 16);   /* the circles show it before Use */
-    if (k.open != 2) kb_text_bar(&k, &L);
-    rect((box){ -4, top, (float)g_cw + 8, (float)g_ch - top + 8 }, 0, alpha(TH->sheet, 1));
-    rect((box){ 0, top, (float)g_cw, 3 * v }, 0, RED);
+    if (k.open != 2 && k.open != 4) kb_text_bar(&k, &L);
+    if (k.floating) {
+        char h[8] = "#______";
+        for (int i = 0; k.hex[i]; i++) h[i + 1] = k.hex[i];
+        fw_head(fw_box(1), k.done, h, strlen(k.hex) == 6 ? (int)strtol(k.hex, NULL, 16) : -1, 0);
+        fw_foot(fw_box(1), "{L1} {R1}: left or right side   {Triangle}: whole page   {Circle}: choose", "Drag this window to move it");
+    } else {
+        rect((box){ -4, top, (float)g_cw + 8, (float)g_ch - top + 8 }, 0, alpha(TH->sheet, 1));
+        rect((box){ 0, top, (float)g_cw, 3 * v }, 0, RED);
+    }
 
     static const char *const TAB_N[GKB_PAGES] = { "ABC", "\uFF21\uFF22\uFF23 wide", "? # 1", "\u221E \u2606", "\u304B\u306A", "\u30AB\u30CA", "Emoji", "Color" };
     int page[GKB_PAGES];
     const int nt = kb_tabs(&k, page);
-    kb_cap(L.m, L.y0 + 604 * v, v, "{L1}");
-    kb_cap((float)g_cw - L.m - text_w("{R1}", 18 * v, 0) - 22 * v, L.y0 + 604 * v, v, "{R1}");
+    if (k.floating) {}
+    else if (k.open == 4) {
+        ctext((float)g_cw / 2, L.y0 + 604 * v, 34 * v, k.done, WHITE, 1);
+        const box b = kb_float_box(&L);
+        rect(b, 10 * v, TH->chip);
+        kb_symbol(b.x + 32 * v, b.y + b.h / 2, 16 * v, BTN_TRIANGLE);
+        fw_icon(b.x + 82 * v, b.y + b.h / 2, v, 0, WHITE);
+        ctext(b.x + 116 * v, b.y + b.h / 2, 26 * v, "Window", WHITE, 0);
+    }
+    else {
+        kb_cap(L.m, L.y0 + 604 * v, v, "{L1}");
+        kb_cap((float)g_cw - L.m - text_w("{R1}", 18 * v, 0) - 22 * v, L.y0 + 604 * v, v, "{R1}");
+    }
     for (int i = 0; i < nt; i++) {
         const box b = kb_tab_box(&L, i, nt);
         const int on = page[i] == k.page || (page[i] == GKB_COLOR && k.page == GKB_HEX);
@@ -2672,7 +2944,10 @@ static void draw_keyboard(void) {
         }
         case GKF_SLIDE: kb_slider(&k, q, &L); break;
         case GKF_DIGIT: ctext(cx, cy, 36 * v, utf8_of(q->cp, c8), WHITE, 1); break;
-        case GKF_BACK: ctext(cx, cy, 30 * v, "Back", WHITE, 1); break;
+        case GKF_BACK:
+            if (k.floating) kb_symbol(cx - 62 * v, cy, 17 * v, BTN_CROSS);
+            ctext(cx, cy, 30 * v, "Back", WHITE, 1);
+            break;
         case GKF_USE: ctext(cx, cy, 30 * v, "Use", strlen(k.hex) == 6 ? (col){ 1, 1, 1, 1 } : (col){ 1, 1, 1, 0.4f }, 1); break;
         case GKF_BUBBLE: {
             const float w = text_w("Bubble", 26 * v, 0) + 46 * v;
@@ -2701,6 +2976,7 @@ static void draw_keyboard(void) {
         }
     }
 
+    if (k.floating) { g_kb_nhint = 0; return; }
     if (k.page == GKB_HEX) {   /* the colour so far, under the sliders: how it looks and its number */
         const gkb_key at = { 0, 0, 3, 0, 6300, 0 };
         const box b = kb_key_box(&L, &at);
@@ -2830,7 +3106,7 @@ void ui_draw(int cw, int ch) {
     draw_osd(u);
     draw_cog(u);
     draw_kbb();
-    if (gkb_open() == 1 || gkb_open() == 3) draw_keyboard();
+    if (gkb_open() == 1 || gkb_open() == 3 || gkb_open() == 4) draw_keyboard();
     if (slide > 0.001f) draw_panel(slide);
     if (multi_prompt_open()) { draw_prompt(); if (gkb_open() == 2) draw_keyboard(); }
     draw_toast(u);

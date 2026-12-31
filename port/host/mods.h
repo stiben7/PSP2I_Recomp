@@ -10,6 +10,8 @@
 
 void mods_init(const char *base);     /* before texpack_open and the first disc file */
 void mods_load_codes(void);           /* after cheats_init */
+void mods_changed(void);              /* the mods folder has new ones (any thread) */
+void mods_frame(void);                /* once a frame, on the thread of the menu */
 int  mods_count(void);
 const char *mods_label(int i);
 const char *mods_hint(int i);

@@ -59,6 +59,15 @@ static int key_entry(uint64_t k) {
     return e >= 0 && texpack_is_index(e) ? e : -1;
 }
 
+/* a copied part's entry now: at a lower Textures level its map may not have been listed yet when it was copied */
+static int rec_entry(rec *r) {
+    if (!r->key && r->hash) {
+        const uint64_t k1 = (uint64_t)r->hash | 1ull << 63, k2 = ((uint64_t)(0x52000000u | (uint32_t)r->ph) << 32) | r->hash;
+        r->key = key_entry(k1) >= 0 ? k1 : key_entry(k2) >= 0 ? k2 : 0;
+    }
+    return key_entry(r->key);
+}
+
 /* the part's key: its data, swizzled the way the GE would read it as a texture of its own */
 static uint32_t g_part_hash;   /* set by part_key: the hash of the part it was last asked about */
 static uint64_t part_key(uint32_t part, int pw, int ph, int bpp) {
@@ -184,12 +193,12 @@ uint8_t *compose_build(uint32_t addr, int w, int h, uint8_t **mask_out, uint64_t
     uint64_t sg = 0xCBF29CE484222325ull;
     int used = 0, valid = 0;
     for (int i = 0; i < s->n; i++) {
-        const rec *r = &s->r[i];
+        rec *r = &s->r[i];
         int same = 1;   /* the sheet must still hold what this part put there */
         for (int y = 0; y < r->h && same; y++) same = !memcmp(cur + (size_t)(r->dy + y) * w + r->dx, r->orig + (size_t)y * r->w, (size_t)r->w);
         if (!same) continue;
         valid++;
-        const int ent = key_entry(r->key);
+        const int ent = rec_entry(r);
         if (ent < 0) continue;
         int pw = 0, ph = 0;
         const uint8_t *p = part_px(ent, &pw, &ph);

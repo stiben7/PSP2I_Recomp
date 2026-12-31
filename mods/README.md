@@ -2,12 +2,14 @@
 
 Folder mods for my Android build of PSP2i. Each folder here is one mod.
 
-## Installing a mod
+The Android app already carries all seven, so there is nothing to install: open the settings (the gear button, or hold **Select + Start**) and switch them on or off in the **Mods** tab, also while playing. Additional PA and Boost Photon Colors start switched on, the others start off.
 
-1. Copy the mod's folder into the `mods` folder inside the game's data folder (the folder that holds `psp2i.ini`).
-2. Start the game, open the settings panel (the gear button, or hold **Select + Start**) and switch the mod on in the **Mods** tab.
+They need this fork's Android build. Some of them switch on code in the app, so the folder alone does nothing on other builds or on a PSP.
 
-Both mods here need this fork's Android build: they switch on code in the app, so the folder alone does nothing on other builds or on a PSP. Both are off until you switch them on, and both can be switched on or off while playing.
+## Adding another mod
+
+* **Import mods** (from 0.6, Android): the first entry in the Mods tab. Pick a zip with one or more mods in it, or a mod's folder. New mods start switched off. A mod you already have is replaced, and the old one is kept in the `mods_replaced` folder. This is new, and I have not tried it on a device yet.
+* **By hand**: copy the mod's folder into the `mods` folder inside the game's data folder (the folder that holds `psp2i.ini`) and start the game again.
 
 ## Additional PA for melee and range
 
@@ -39,7 +41,7 @@ How it works (for other modders) is written at the top of `port/host/extra_pa.c`
 * The clothing shops and the CAST parts shops sell everything they ever sell, whatever the story progress. You still pay for each item.
 * Costumes the shops never sell (mission rewards, drops, downloads) are not added. The other shops keep their story stock.
 
-It changes the game's checks only, not your save. It is off until you switch it on, and it needs a build from after version 0.5.
+It changes the game's checks only, not your save. It is off until you switch it on, and it needs version 0.5 or newer.
 
 ## Unlock Room Items
 
@@ -49,4 +51,16 @@ It changes the game's checks only, not your save. It is off until you switch it 
 * Redecorate on the MySynth menu opens before the Little Wing registration in the story. You still need a remodeling ticket, and it stays closed in multiplayer.
 * Items the shop never sells (mission rewards, downloads) are not added.
 
-It works on its own or together with Unlock Costumes. It changes the game's checks only, not your save. It is off until you switch it on, and it needs a build from after version 0.5.
+It works on its own or together with Unlock Costumes. It changes the game's checks only, not your save. It is off until you switch it on, and it needs version 0.5 or newer.
+
+## Unlock Open Missions
+
+`Unlock-Open-Missions/`: open, extra, trade, challenge and battle missions can be chosen whatever the story progress. Off until you switch it on.
+
+## Unlock Story Missions
+
+`Unlock-Story-Missions/`: every story chapter can be chosen, whatever the story progress. Off until you switch it on.
+
+## Developer Test Missions
+
+`Developer-Test-Missions/`: opens the developers' leftover test missions. They are unfinished, so keep a copy of your save. Off until you switch it on.

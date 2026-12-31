@@ -753,6 +753,64 @@ public class PSP2iActivity extends SDLActivity {
         }
     }
 
+    /* ---- Settings > Mods > Import mods: a zip or a folder with one or more mods in it ---- */
+    private static native void modsChanged();   /* the game looks at its mods folder again (port/host/mods.c) */
+
+    private static String displayName(ContentResolver cr, Uri uri) {
+        try (Cursor c = cr.query(uri, new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception e) {
+        }
+        return "Mod";
+    }
+
+    public static void importMods() {
+        final PSP2iActivity a = sSelf;
+        final String data = dataFolder();
+        if (a == null || data == null || !sImporting.compareAndSet(false, true)) return;
+        final File mods = new File(data, "mods"), backup = new File(data, "mods_replaced"), copy = new File(a.getCacheDir(), "picked_mod.zip");
+        try {
+            final int from = askSource(a, "Import mods", "Pick a zip with one or more mods in it, or a mod's folder.\n\nNew mods start switched off. If you already have one of them, it is replaced and the old one is kept in the mods_replaced folder.");
+            if (from == 0) return;
+            final Uri picked = pick(from == 2);
+            if (picked == null) return;
+            final ModZip.Done done;
+            if (from == 1) {
+                final ContentResolver cr = a.getContentResolver();
+                final String direct = filePath(cr, picked);
+                gameToast("Reading the zip. Keep the game open.");
+                if (direct == null) copyMod(cr, picked, copy);
+                done = ModZip.fromZip(direct != null ? new File(direct) : copy, displayName(cr, picked), mods, backup);
+            } else {
+                final String path = treePath(picked);
+                if (path == null || !new File(path).isDirectory()) {
+                    gameToast("That folder cannot be read directly\nCopy it to this device or an SD card first");
+                    return;
+                }
+                gameToast("Copying the mods. Keep the game open.");
+                done = ModZip.fromFolder(new File(path), mods, backup);
+            }
+            gameToast(ModZip.says(done));
+        } catch (SaveZip.Bad e) {
+            gameToast("Nothing was imported\nWhy: " + e.getMessage());
+        } catch (Exception e) {
+            android.util.Log.w("psp2i", "mod import", e);
+            gameToast("The import did not finish\nCheck the free space in your data folder and try again");
+        } finally {
+            modsChanged();      /* also when it stopped half way: some may be there */
+            copy.delete();
+            sImporting.set(false);
+        }
+    }
+
+    private static void copyMod(ContentResolver cr, Uri from, File to) throws java.io.IOException {
+        try (InputStream in = cr.openInputStream(from); OutputStream o = new FileOutputStream(to)) {
+            if (in == null) throw new java.io.IOException("open");
+            final byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+        }
+    }
+
     /* ---- Settings > Saves ---- */
     private static final java.util.concurrent.atomic.AtomicBoolean sImporting = new java.util.concurrent.atomic.AtomicBoolean();
 

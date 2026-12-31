@@ -421,7 +421,7 @@ say "EBOOT OK: Phantasy Star Portable 2 Infinity (NPJH50332)."
 
 emit_gen() {
     mkdir -p "$SRC/port/gen"
-    (cd "$SRC/port" && "$RECOMP" emit "$EBOOT" gen recomp --hooks hooks.txt --fixes fixes.txt --switches switches.txt --fps30 fps30.txt) ||
+    (cd "$SRC/port" && "$RECOMP" emit "$EBOOT" gen recomp --hooks hooks.txt --fixes fixes.txt --switches switches.txt --fps30 fps30.txt --siteload siteload.txt) ||
         fail "generating the code failed."
     # this fork's hand edits to the generated code (mods, chat, models, DLC names): port/patches/*.patch, in name order.
     # They call the Android host's code, so only the APK gets them.

@@ -11,14 +11,15 @@
 enum { GKB_ABC, GKB_WIDE, GKB_SYM, GKB_SYM2, GKB_KANA, GKB_KATA, GKB_EMOJI, GKB_COLOR, GKB_PAGES,
        GKB_HEX = GKB_PAGES };   /* GKB_COLOR: the last tab; not in Multi Mode's window. GKB_HEX: a colour of the player's own, reached from it */
 enum { GKF_CHAR, GKF_SHIFT, GKF_DEL, GKF_BUBBLE, GKF_SPACE, GKF_LEFT, GKF_RIGHT, GKF_SEND, GKF_NEXT, GKF_PAGE, GKF_CLOSE, GKF_COLOR, GKF_INK, GKF_AT,
-       GKF_RGB, GKF_OWN, GKF_SLIDE, GKF_DIGIT, GKF_BACK, GKF_USE };   /* a colour used before, the page for a new one, and that page's keys */
+       GKF_RGB, GKF_OWN, GKF_SLIDE, GKF_DIGIT, GKF_BACK, GKF_USE, GKF_FLOAT };   /* a colour used before, the page for a new one, and that page's keys */
 
 /* a key's place in the key area: x and w in tenths of the width times 1000 (0..10000), row 0..4 */
 typedef struct { uint16_t cp; uint8_t fn, row; uint16_t x, w; int rgb; } gkb_key;   /* rgb: GKF_INK, GKF_RGB; cp of GKF_SLIDE: 0 hue, 1 saturation, 2 brightness */
 #define GKB_MAX_KEYS 96
 
 typedef struct {   /* one picture's worth */
-    int open;                /* 0 no, 1 the game's text entry, 2 Multi Mode's window, 3 the character's name */
+    int open;                /* 0 no, 1 the game's text entry, 2 Multi Mode's window, 3 the character's name, 4 a colour alone (skin, hair) */
+    int floating;            /* 4: as a small window that can be moved, without the digits */
     int page, npages, shift; /* shift: 0 off, 1 the next letter, 2 locked */
     int sel;
     int chat, bubble;        /* the game's chat: SEND and the speech bubble (0..2); else OK */
@@ -72,6 +73,13 @@ void gkb_call(void);
 /* The character's name, over the room (Mods tab). 0: no character, or something else is being typed. */
 int  gkb_name_open(void);
 int  gkb_name_said(void);        /* once: 1 the name is written, 2 it had nothing to read in it */
+
+/* The colour page alone, for the Mods tab's Skin color and Hair color (tint_mod.h). title: what the colour is for. */
+int  gkb_color_open(const char *title, int rgb);
+void gkb_set_float(int on);      /* that page as a small window, or along the bottom */
+int  gkb_float(void);
+int  gkb_side(void);             /* once: L1 or R1 asked for the window on the left (-1) or right (1) */
+int  gkb_color_said(int *rgb);   /* once: 1 Use, with the colour, 2 Back */
 
 /* The lines a chat message may have (the game: 2). Also called from the game's own sending step, 0x08B83CCC. */
 int  gkb_chat_rows(void);

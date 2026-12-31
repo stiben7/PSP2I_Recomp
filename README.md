@@ -274,6 +274,10 @@ The game started at **6–9 fps** on the Odin. It now holds a **steady 60 fps** 
 * **Screens that are not exactly 60 Hz** (from 0.5, Android): the game now follows the screen's real refresh. My tablet's screen runs at about 57.7 Hz, so two frames a second were thrown away. On such a screen the game runs a little slower (about 4% there).
 * **Every finished frame is shown** (from 0.5, Android): when a scene took too long, about half of the finished frames never reached the screen, and the fps counter did not show it.
 * **Low-end devices** (from 0.5): copies that the next draw paints over are left out, simple surfaces use simpler shaders, and up to 720p the screen hardware enlarges the picture. On my tablet with a Unisoc T606, the first mission at 720p went from 27 to 46-52 fps with all effects off, and 612p holds the screen's full rate. I measured this in one mission only.
+* **120 fps** (from 0.6, Android, experimental): Performance > Frame rate. The game itself steps 120 times a second, not only the picture. It needs a 120 Hz screen and a fast device; on a slower screen the game stays at 60. I compared running, dodging, attacks and menus with 60. Enemies, shops, story scenes and multiplayer are not tested at 120.
+* **Flicker** (from 0.6): an older picture could come up for a moment after a newer one. Fixed.
+* **Freeze on saving** (from 0.6): in a busy lobby the game could run out of its own memory and stop for good at "Overwrite save data?". It now gets more memory when it runs out.
+* **Terrain detail** (from 0.6, experimental): draws fuller maps from a terrain file. That file is not included, and only Raffon Meadow has been tried, so leave it on Simple.
 * **Threads**: the game and draw threads stay on the fast cores, with Android performance hints.
 * Fixed VRAM readback hitches in the city and a fence stall in the control room.
 * Fixed a freeze when skipping the opening movie.
@@ -300,9 +304,12 @@ Same screens with **HD UI** off (left) and on (right), taken on my Odin 2 Portal
 **Card counter crosshair**: it was a fixed low-res picture, now a clean drawing.
 ![Crosshair](docs/android/ui_card_crosshair.jpg)
 
-* **Character name** (after 0.5, Android): the first entry on the Mods page renames the character you are playing, with the on-screen keyboard. It shows at once; save the game to keep it. A name has room for 31 characters.
-* **Coloured names and chat** (names from 0.5, the rest after 0.5, Android): the keyboard's Color page colours the letters you type next. It has the game's own colours, and Custom for any other one, with sliders or a hex code. A colour of the game takes one character of the text, a custom one three.
-* **Longer chat messages** (after 0.5, Android): up to five lines in the speech bubble, about 75 letters, where the game cut them after two lines. Tap or drag in the text to move the cursor.
+* **Character name** (from 0.6, Android): the first entry on the Mods page renames the character you are playing, with the on-screen keyboard. It shows at once; save the game to keep it. A name has room for 31 characters.
+* **Coloured names and chat** (names from 0.5, the rest from 0.6, Android): the keyboard's Color page colours the letters you type next. It has the game's own colours, and Custom for any other one, with sliders or a hex code. A colour of the game takes one character of the text, a custom one three.
+* **Skin, hair and eye color** (from 0.6, Android): any color, by sliders or hex code, on the Mods page. Pick it in the salon, save it to the character, then save the game.
+* **Small window** (from 0.6, Android): the button next to the eyepatch, the colors and the race opens them in a small window, so the character stays in view. Drag it, or press L1 / R1 to put it on the left or right.
+* **Import mods** (from 0.6, Android): the first entry on the Mods page takes a zip or a folder with one or more mods in it. New mods start switched off; a mod you already have is replaced, and the old one is kept in the `mods_replaced` folder. Not tried on a device yet.
+* **Longer chat messages** (from 0.6, Android): up to five lines in the speech bubble, about 75 letters, where the game cut them after two lines. Tap or drag in the text to move the cursor.
 * **New settings panel** drawn in the game's style, with tabs for Graphics, Performance, Controls, Interface, Audio, Cheats and Mods. Open it with the floating gear button or by holding **Select + Start**. Two themes: Classic (PSP2 sky blue) and Infinity (grey and red).
 * **Performance overlay** (Compact or Full: fps and frame time, plus temperature, GPU load, battery and memory) that can be moved, resized and faded.
 * **On-screen touch controls**, hidden automatically while a gamepad is connected, with adjustable opacity and colour.

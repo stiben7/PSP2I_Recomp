@@ -300,7 +300,9 @@ static void hook_load_frame(void (*original)(void)) {
 #define REPEAT_DELAY_AT  0x08EE1FC4u
 #define REPEAT_NEXT_AT   0x08EE1FC8u
 
+static uint32_t g_btn_obj;
 static void hook_input_repeat(void (*original)(void)) {
+    g_btn_obj = psp_cpu.r[5];   /* +4 held, +8 pressed, +12 let go, +16 repeated */
     const uint32_t obj = psp_read32(FPS_OBJECT_PTR);
     const uint32_t fps = obj ? psp_read32(obj + 4) : 0;
     if (fps <= 60) { original(); return; }
@@ -355,7 +357,146 @@ static void hook_period360(void (*original)(void)) {
     else psp_write32(obj + 564, before);
 }
 
+/* The numbers that float up from a hit (damage, EXP ...) count their age in the game's 1/60 s ticks, and at 120 those come
+   two at a time, thirty times a second. They get single ticks, as at 60, and the half tick in between goes into their
+   height and size where they are drawn. */
+static uint32_t g_num_tick;
+static float g_num_frac;
+static double g_num_acc;
+static void number_ticks(void) {
+    g_num_acc += 60.0 / (double)g_applied;
+    g_num_tick = (uint32_t)(g_num_acc + 1e-9);
+    g_num_acc -= g_num_tick;
+    g_num_frac = g_num_acc > 1e-6 ? (float)g_num_acc : 0.0f;
+}
+
 static int g_step1 = -1;
+
+/* Menus at 120. The game's windows (menus, lists, messages) count frames for everything they do: sliding in, blinking,
+   scrolling. All of them are updated by one walk over a tree and drawn by another. While a menu is open the first walk
+   is done 60 times a second, with the game's timing as it is at 60, and the rest of the game goes on at 120. */
+#define FN_WINDOWS_UPDATE 0x089F7A48u
+static int g_menu_mode;
+static uint32_t g_btn_late[3];
+void framerate_set_menu(int on) { g_menu_mode = on != 0; }
+
+/* The panels themselves are played by the clock (step / fps), so they can move at 120: of the step a 60 Hz update gives,
+   each gets half at once and half on the frame in between. A panel that is gone by then has let go of its layout. */
+#define FN_LAYOUT_STEP 0x08AF0560u
+#define TIMING_FPS_F32 0x08EDA554u
+#define LAYOUTS 256
+static struct { uint32_t obj, vt, layout; float step; } g_lay[LAYOUTS];
+static int g_nlay, g_lay_halves;
+
+static void hook_layout_step(void (*original)(void)) {
+    const uint32_t obj = psp_cpu.r[4];
+    if (!g_lay_halves || !obj || g_nlay == LAYOUTS) { original(); return; }
+    g_lay[g_nlay].obj = obj; g_lay[g_nlay].vt = psp_read32(obj); g_lay[g_nlay].layout = psp_read32(obj + 8); g_lay[g_nlay].step = psp_cpu.f[12];
+    if (g_lay[g_nlay].layout) g_nlay++;
+    const float fps = psp_read_f32(TIMING_FPS_F32);
+    psp_write_f32(TIMING_FPS_F32, fps * 2.0f);
+    original();
+    psp_write_f32(TIMING_FPS_F32, fps);
+}
+
+static void layouts_second_half(void) {
+    psp_fn_t step = g_nlay ? psp_lookup(FN_LAYOUT_STEP) : NULL;
+    for (int i = 0; step && i < g_nlay; i++) {
+        if (psp_read32(g_lay[i].obj) != g_lay[i].vt || psp_read32(g_lay[i].obj + 8) != g_lay[i].layout) continue;
+        const psp_cpu_state saved = psp_cpu;
+        psp_cpu.r[4] = g_lay[i].obj;
+        psp_cpu.f[12] = g_lay[i].step;
+        psp_cpu.r[31] = 0;
+        step();
+        psp_cpu = saved;
+    }
+    g_nlay = 0;
+}
+
+/* Some windows do not keep their text: each update puts its letters into the font's queue, and drawing empties it.
+   On a frame without an update the letters of the last one go in again. A letter: 44 bytes, the first word links it. */
+#define FN_LETTER_NEW 0x08AD4574u
+#define FN_LETTER_ADD 0x08AD44ACu
+#define LETTER_WORDS 11
+#define LETTERS 1000   /* what the queue itself holds */
+static struct { uint32_t queue, vt, page, w[LETTER_WORDS]; } g_let[LETTERS];
+static int g_nlet, g_in_windows;
+static uint32_t g_let_frame;
+
+static void hook_letter_add(void (*original)(void)) {
+    const uint32_t q = psp_cpu.r[4], at = psp_cpu.r[5];
+    if (g_in_windows && g_nlet < LETTERS) {
+        g_let[g_nlet].queue = q; g_let[g_nlet].vt = psp_read32(q); g_let[g_nlet].page = psp_cpu.r[6];
+        for (uint32_t i = 0; i < LETTER_WORDS; i++) g_let[g_nlet].w[i] = psp_read32(at + 4 * i);
+        g_nlet++;
+    }
+    original();
+}
+
+static void letters_again(void) {
+    psp_fn_t get = g_nlet ? psp_lookup(FN_LETTER_NEW) : NULL, add = g_nlet ? psp_lookup(FN_LETTER_ADD) : NULL;
+    if (!get || !add || g_let_frame + 1 != g_frame_no) { g_nlet = 0; return; }   /* only the frame right after */
+    const psp_cpu_state saved = psp_cpu;
+    for (int i = 0; i < g_nlet; i++) {
+        const uint32_t q = g_let[i].queue;
+        if (psp_read32(q) != g_let[i].vt) continue;
+        psp_cpu.r[4] = q;
+        psp_cpu.r[31] = 0;
+        get();
+        const uint32_t at = psp_cpu.r[2];
+        if (!at) continue;   /* full */
+        psp_write32(at, 0);
+        for (uint32_t k = 1; k < LETTER_WORDS; k++) psp_write32(at + 4 * k, g_let[i].w[k]);
+        psp_cpu.r[4] = q; psp_cpu.r[5] = at; psp_cpu.r[6] = g_let[i].page;
+        psp_cpu.r[31] = 0;
+        add();
+        if (!psp_read32(at)) psp_write32(q + 36 + 4 * g_let[i].page, at);
+    }
+    psp_cpu = saved;
+    g_nlet = 0;
+}
+
+static void hook_windows_update(void (*original)(void)) {
+    static int depth;
+    if (depth || !g_menu_mode || !g_ticks_ours) {   /* inside the walk, or the frame is not one of our short ones */
+        if (!depth) g_btn_late[0] = g_btn_late[1] = g_btn_late[2] = 0, g_nlay = 0;
+        original();
+        return;
+    }
+    if (!g_num_tick) {   /* not this frame: what the buttons did is kept for the next one */
+        if (g_btn_obj) for (int i = 0; i < 3; i++) g_btn_late[i] |= psp_read32(g_btn_obj + 8 + 4 * (uint32_t)i);
+        layouts_second_half();
+        letters_again();
+        return;
+    }
+    static uint32_t at60[8]; static int have;
+    uint32_t keep[8], btn[3] = {0, 0, 0};
+    for (uint32_t i = 0; i < 8; i++) keep[i] = psp_read32(TIMING_STATE + 4 * i);
+    if (!have) {
+        psp_fn_t fill = psp_lookup(FN_TIMING_FILL);
+        if (!fill) { original(); return; }
+        const psp_cpu_state saved = psp_cpu;
+        psp_cpu.r[4] = TIMING_STATE;
+        psp_cpu.r[5] = 60;
+        psp_cpu.r[31] = 0;
+        fill();
+        psp_cpu = saved;
+        for (uint32_t i = 0; i < 8; i++) at60[i] = psp_read32(TIMING_STATE + 4 * i);
+        have = 1;
+    }
+    for (uint32_t i = 2; i < 8; i++) psp_write32(TIMING_STATE + 4 * i, at60[i]);
+    if (g_btn_obj) for (uint32_t i = 0; i < 3; i++) { btn[i] = psp_read32(g_btn_obj + 8 + 4 * i); psp_write32(g_btn_obj + 8 + 4 * i, btn[i] | g_btn_late[i]); }
+    const int applied = g_applied; const uint32_t ticks = g_ticks_now;
+    g_applied = 60; g_ticks_now = 2; g_ticks_ours = 0;
+    if (g_let_frame != g_frame_no) { g_nlay = 0; g_nlet = 0; g_let_frame = g_frame_no; }   /* the walk can come twice a frame */
+    depth = g_in_windows = 1; g_lay_halves = g_num_frac == 0.0f && applied == 120;
+    original();
+    depth = g_in_windows = 0; g_lay_halves = 0;
+    g_applied = applied; g_ticks_now = ticks; g_ticks_ours = 1;
+    for (uint32_t i = 2; i < 8; i++) psp_write32(TIMING_STATE + 4 * i, keep[i]);
+    if (g_btn_obj) for (uint32_t i = 0; i < 3; i++) if (psp_read32(g_btn_obj + 8 + 4 * i) == (btn[i] | g_btn_late[i])) psp_write32(g_btn_obj + 8 + 4 * i, btn[i]);
+    g_btn_late[0] = g_btn_late[1] = g_btn_late[2] = 0;
+}
 static double g_tick1_acc;
 static void pace_ticks(void) {
     if (g_step1 < 0) {
@@ -370,9 +511,11 @@ static void pace_ticks(void) {
         }
         g_tick_acc = 0;
         g_ticks_now = 2;
+        g_num_acc = 0; g_num_frac = 0;
         return;
     }
     g_ticks_ours = 1;
+    number_ticks();
     g_tick_acc += 60.0 / (double)g_applied;
     uint32_t ticks = 0;
     if (g_tick_acc >= 2.0 - 1e-9) { ticks = 2; g_tick_acc -= 2.0; }
@@ -495,6 +638,7 @@ static void hook_frame(void (*original)(void)) {
     effect_step();
 }
 
+unsigned framerate_frames(void) { return g_frame_no; }
 unsigned long long framerate_late_frames(void) { return g_late_frames; }
 
 void framerate_init(int fps) {
@@ -505,6 +649,9 @@ void framerate_init(int fps) {
     psp_hook_set(FN_FRAME, hook_frame);
     for (size_t i = 0; i < sizeof LOGIC_30HZ / sizeof LOGIC_30HZ[0]; i++) psp_hook_set(LOGIC_30HZ[i], hook_30hz);
     psp_hook_set(FN_INPUT_REPEAT, hook_input_repeat);
+    psp_hook_set(FN_WINDOWS_UPDATE, hook_windows_update);
+    psp_hook_set(FN_LAYOUT_STEP, hook_layout_step);
+    psp_hook_set(FN_LETTER_ADD, hook_letter_add);
     psp_hook_set(FN_PALETTE_UPDATE, hook_palette_update);
     psp_hook_set(FN_HAZARD_UPDATE, hook_hazard_update);
     for (size_t i = 0; i < sizeof SHOT_UPDATES / sizeof SHOT_UPDATES[0]; i++) psp_hook_set(SHOT_UPDATES[i], hook_hazard_update);
@@ -603,6 +750,18 @@ void psp_fps30_end(void) {
 }
 
 float psp_site_read_f32(uint32_t site, uint32_t addr) {
+    if (site >= 0x089B4000u && site < 0x089B6000u) {
+        const float v = psp_read_f32(addr), f = g_ticks_ours ? g_num_frac : 0.0f;
+        if (f == 0.0f) return v;
+        const int32_t len = (int32_t)psp_cpu.r[4];   /* the stage's length in ticks */
+        switch (site) {
+        case 0x089B42FCu: case 0x089B4324u: case 0x089B4370u: return v - f * psp_read_f32(0x08DFEFC0u);   /* the height: so much a tick */
+        case 0x089B42ECu: return len > 0 ? v - 2.0f * f / (float)len : v;      /* it pops up: shrinking to its size */
+        case 0x089B4360u: if (len > 0) psp_cpu.f[12] -= f / (float)len; return v;   /* it goes away */
+        case 0x089B5E04u: if (psp_cpu.f[2] < psp_cpu.f[5]) psp_cpu.f[2] += f; return v;   /* the other kind: its age, as a number */
+        default: return v;
+        }
+    }
     if (g_sites_on) switch (site) {
     case 0x08A8AF74u: return 0.0f;
     case 0x08D0884Cu: case 0x08D08A30u: return (float)g_whole4;
@@ -614,6 +773,6 @@ float psp_site_read_f32(uint32_t site, uint32_t addr) {
 }
 
 uint32_t psp_site_read32(uint32_t site, uint32_t addr) {
-    (void)site;
+    if (g_ticks_ours && (site == 0x089B40A0u || site == 0x089B5B54u)) return g_num_tick;
     return psp_read32(addr);
 }

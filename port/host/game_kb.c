@@ -10,6 +10,7 @@
 
 #include "multi.h"
 #include "name_mod.h"
+#include "tint_mod.h"
 #include "psprecomp/cpu.h"
 #include "psprecomp/dispatch.h"
 #include "psprecomp/hle.h"
@@ -222,6 +223,13 @@ static void build(gkb_view *v) {
             else if (g_own[i / 4 - 1] >= 0) add(v, i / 4, &x, 2500, GKF_RGB, 0)->rgb = g_own[i / 4 - 1];
         }
     }
+    if (v->page == GKB_HEX && v->floating) {
+        for (int row = 0; row < 3; row++) { x = 0; add(v, row, &x, 10000, GKF_SLIDE, (uint16_t)row); }
+        x = 0;
+        add(v, 3, &x, 4000, GKF_BACK, 0);   /* the smaller one: down from a slider goes to Use */
+        add(v, 3, &x, 6000, GKF_USE, 0);
+        return;
+    }
     if (v->page == GKB_HEX) {
         static const char DIG[] = "789A456B123C0FED";
         for (int row = 0; row < 4; row++) {
@@ -273,7 +281,9 @@ static int step(const gkb_view *v, int dx, int dy) {
         }
         return best;
     }
-    const int row = (k->row + dy + 5) % 5, mid = k->x + k->w / 2;
+    int row = k->row;
+    for (int any = 0; !any; ) { row = (row + dy + 5) % 5; for (int i = 0; i < v->nkeys; i++) any |= v->key[i].row == row; }
+    const int mid = k->x + k->w / 2;
     for (int i = 0; i < v->nkeys; i++) {
         const gkb_key *o = &v->key[i];
         if (o->row != row) continue;
@@ -299,6 +309,12 @@ static void set_page(gkb_view *v, int page) {   /* the chosen place stays */
 }
 
 static int g_ink_back;   /* the page the colours were opened from */
+static int g_coloring, g_color0, g_color_said, g_color_is;   /* the colour page alone: 1 open; the colour it starts from; what gkb_color_said hands out */
+static const char *g_color_title;
+static int g_float, g_side;
+void gkb_set_float(int on) { g_float = on != 0; }
+int gkb_float(void) { return g_float; }
+int gkb_side(void) { const int s = g_side; g_side = 0; return s; }
 static void start(int open) {
     memset(&g_v, 0, sizeof g_v);
     g_v.open = open;
@@ -322,7 +338,17 @@ typedef struct { int what, ch; } multi_act;
 
 static multi_act act(int fn, int cp) {
     multi_act m = { M_NONE, 0 };
-    const int two = g_v.open == 2;
+    const int two = g_v.open == 2, alone = g_v.open == 4;
+    if (alone && (fn == GKF_PAGE || fn == GKF_AT || fn == GKF_LEFT || fn == GKF_RIGHT)) return m;
+    if (fn == GKF_FLOAT) {
+        if (!alone) return m;
+        const gkb_key was = g_v.key[g_v.sel];
+        g_v.floating = g_float = !g_float;
+        build(&g_v);
+        g_v.sel = 0;
+        for (int i = 0; i < g_v.nkeys; i++) if (g_v.key[i].fn == was.fn && g_v.key[i].cp == was.cp) g_v.sel = i;
+        return m;
+    }
     if (g_v.page == GKB_HEX) {   /* there the usual buttons serve the colour */
         if (fn == GKF_SEND) fn = GKF_USE;
         else if (fn == GKF_CLOSE || fn == GKF_COLOR || fn == GKF_BUBBLE) fn = GKF_BACK;
@@ -346,10 +372,13 @@ static multi_act act(int fn, int cp) {
         hsv_from_hex(&g_v);
         break;
     }
-    case GKF_BACK:   set_page(&g_v, GKB_COLOR); break;
+    case GKF_BACK:
+        if (alone) { g_coloring = 0; g_color_said = 2; break; }
+        set_page(&g_v, GKB_COLOR); break;
     case GKF_USE:
         if (strlen(g_v.hex) != 6) break;
         cp = (int)strtol(g_v.hex, NULL, 16);
+        if (alone) { g_coloring = 0; g_color_is = cp; g_color_said = 1; break; }
         own_add(cp);
         /* fall through */
     case GKF_RGB:
@@ -702,6 +731,14 @@ int gkb_name_open(void) {
 }
 int gkb_name_said(void) { const int s = g_said; g_said = 0; return s; }
 
+int gkb_color_open(const char *title, int rgb) {
+    if (g_v.open || g_coloring || !g_ui || g_no_font || !tint_can_pick()) return 0;
+    g_color_title = title; g_color0 = rgb & 0xFFFFFF; g_color_said = 0;
+    g_coloring = 1;
+    return 1;
+}
+int gkb_color_said(int *rgb) { const int s = g_color_said; g_color_said = 0; if (s == 1) *rgb = g_color_is; return s; }
+
 static int name_max(void) { return has_ink(g_name, g_nlen) ? INK_MAX : NAME_MAX_LEN; }
 static void name_put(uint16_t c) {
     if (g_nlen >= name_max()) return;
@@ -766,13 +803,27 @@ int gkb_frame(uint32_t pad, int l2, int r2, int covered) {
     SDL_LockSpinlock(&g_lock);
     if (g_seen > 0) g_seen--;
     if (g_naming && (two || !name_can())) g_naming = 0;   /* no character any more */
-    const int want = two ? 2 : g_naming ? 3 : g_on && !g_closed && g_seen > 0 ? 1 : 0;
+    if (g_coloring && (two || !tint_can_pick())) { g_coloring = 0; g_color_said = 2; }   /* out of the salon */
+    const int want = two ? 2 : g_naming ? 3 : g_coloring ? 4 : g_on && !g_closed && g_seen > 0 ? 1 : 0;
     if (want == 2) {
         const int last = p->mode == JP_PASSWORD;
         if (g_v.open != 2) { start(2); g_v.last_field = last; g_v.done = p->mode == JP_HOST ? "Host" : last ? "OK" : "Join"; build(&g_v); }
     } else if (want == 3) {
         if (g_v.open != 3) { start(3); g_v.done = "OK"; }
-    } else if ((!want || g_v.open == 3) && g_v.open) {
+    } else if (want == 4) {
+        if (g_v.open != 4) {
+            start(4);
+            g_v.done = g_color_title;
+            g_v.floating = g_float;
+            g_v.page = GKB_HEX;
+            g_v.hsv[1] = 100;
+            hex_set(&g_v, g_color0);
+            hsv_from_hex(&g_v);
+            build(&g_v);
+            g_v.sel = 0;   /* the first slider */
+        }
+    } else if ((!want || g_v.open == 3 || g_v.open == 4) && g_v.open) {
+        if (g_v.open != 1) g_v.nkeys = 0;   /* nothing for the chat to take up again */
         g_v.open = 0;
         g_nq = 0;
         g_wait = ~0u;
@@ -803,13 +854,17 @@ int gkb_frame(uint32_t pad, int l2, int r2, int covered) {
     }
     if (press & P_LEFT) g_v.sel = step(&g_v, -1, 0);
     if (press & P_RIGHT) g_v.sel = step(&g_v, 1, 0);
+    if (g_v.open == 4) {   /* no other pages: they move the small window */
+        if (g_v.floating && press & (P_L | P_R)) g_side = press & P_L ? -1 : 1;
+        press &= ~(uint32_t)(P_L | P_R);
+    }
     if (press & P_L) set_page(&g_v, g_v.open == 2 && g_v.page == GKB_SYM ? GKB_ABC : g_v.page - 1);
     if (press & P_R) set_page(&g_v, g_v.page == GKB_COLOR ? GKB_ABC : g_v.page + 1);
     if (press & P_L2) act(GKF_SHIFT, 0);
     if (press & P_CIRCLE) m = act(g_v.key[g_v.sel].fn, key_value(&g_v.key[g_v.sel]));
     else if (press & P_CROSS) m = act(GKF_CLOSE, 0);
     else if (press & P_SQUARE) m = act(GKF_DEL, 0);
-    else if (press & P_TRIANGLE) m = act(g_v.chat ? GKF_BUBBLE : GKF_COLOR, 0);
+    else if (press & P_TRIANGLE) m = act(g_v.open == 4 ? GKF_FLOAT : g_v.chat ? GKF_BUBBLE : GKF_COLOR, 0);
     else if (press & P_R2) m = act(two ? GKF_NEXT : GKF_SPACE, 0);
     else if (press & P_START) m = act(GKF_SEND, 0);
     if (g_v.open == 3) name_step();
@@ -834,11 +889,12 @@ void gkb_fn(int fn, int value) {
 }
 
 int gkb_type(int ch) {
-    if (g_v.open != 1 && g_v.open != 3) return 0;
+    if (g_v.open != 1 && g_v.open != 3 && g_v.open != 4) return 0;
     SDL_LockSpinlock(&g_lock);
     if (ch == '\r') act(GKF_SEND, 0);
     else if (ch == 27) act(GKF_CLOSE, 0);
     else if (ch == '\b') act(GKF_DEL, 0);
+    else if (g_v.open == 4 && (ch == '\t' || ch == 3 || ch == 4)) {}   /* no other pages */
     else if (ch == '\t' || ch == 4) set_page(&g_v, g_v.page == GKB_COLOR ? GKB_ABC : g_v.page + 1);
     else if (ch == 3) set_page(&g_v, g_v.page - 1);
     else if (ch == 5) act(GKF_LEFT, 0);

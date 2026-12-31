@@ -11,6 +11,7 @@
  * with a head sheet that holds the picture of the player's face (compose.c knows what each sheet was built from:
  * needs HD UI), and whose model is the player's ear part, are the player's. */
 #include "eyepatch.h"
+#include "tint_mod.h"
 #include <psprecomp/mem.h>
 #include <psprecomp/cpu.h>
 #include <math.h>
@@ -109,8 +110,9 @@ static int who_find(const uint32_t *v) {
 /* twice a second: who is being played. A change of face, hair or ears with the same clothes is the salon, and the
    style follows the character; anything else is another character. */
 /* Where the style lives in the character: the last byte of the look block (the six parts and the colours that
-   follow them, 0x60 bytes at record + 8). The block ends in two "none" entries, FF FF 00 00; the last byte of the
-   second one is 0 in every character and default look seen. Only written when the entry looks exactly like that. */
+   follow them, 0x60 bytes at record + 8). The block ends in two "none" entries, FF FF 00 00, which also hold the skin
+   and hair colours of tint_mod.c; the last byte of the second one is 0 in every character and default look seen. Only
+   written when the two entries look as they should. */
 #define REC_STYLE 0x67u
 static uint32_t rec_addr(void) {
     const uint32_t blk = psp_read32(0x08ED5010u);
@@ -121,7 +123,7 @@ static uint32_t rec_addr(void) {
 static int ear_is_patch(uint32_t ear) { const uint32_t n = (ear >> 8) & 0xFFFu; return n >= 0x15Eu && n <= 0x16Du; }
 static int rec_style(void) {      /* -1: this record does not look as expected, leave it alone */
     const uint32_t rec = rec_addr();
-    if (!rec || psp_read8(rec + 0x64u) != 0xFF || psp_read8(rec + 0x65u) != 0xFF || psp_read8(rec + 0x66u) != 0) return -1;
+    if (!rec || !look_tail_ok_at(rec + 8u)) return -1;
     const unsigned b = psp_read8(rec + REC_STYLE);
     return b <= 16 ? (int)b : -1;
 }
@@ -139,14 +141,14 @@ static int look_copies(uint32_t rec, int style, const char *why) {
     const uint32_t LO = 0x08800000u, N = 0x01800000u;
     const uint8_t *ram = (const uint8_t *)psp_mem_ptr(LO, N);
     if (!ram || rec < LO + 8u || rec + 0x68u > LO + N) return 0;
-    uint8_t key[0x5C];
+    uint8_t key[0x58];
     memcpy(key, ram + (rec + 8u - LO), sizeof key);
     int n = 0;
     char said[400]; size_t sl = 0; said[0] = 0;
     for (uint32_t o = 0; o + 0x60u <= N; o += 4) {
-        if (memcmp(ram + o, key, 8) || memcmp(ram + o, key, sizeof key)) continue;
+        if (memcmp(ram + o, key, 8) || !look_same(ram + o, key)) continue;
         const uint8_t *e = ram + o + 0x5Cu;
-        if (e[0] != 0xFF || e[1] != 0xFF || e[2] != 0 || e[3] > 16) continue;
+        if (!look_tail_ok(e - 4)) continue;
         if (sl + 24 < sizeof said) sl += (size_t)snprintf(said + sl, sizeof said - sl, " %08X had %u,", LO + o, e[3]);
         if (e[3] != (uint8_t)style) psp_write8(LO + o + 0x5Fu, (uint8_t)style);
         n++;

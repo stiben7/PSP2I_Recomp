@@ -83,16 +83,37 @@ static uint64_t g_nsaved, g_nskipped_dump;
 
 static uint32_t slot_of(uint64_t k) { k ^= k >> 29; k *= 0xBF58476D1CE4E5B9ull; k ^= k >> 32; return (uint32_t)k & (TP_SLOTS - 1); }
 
+static uint32_t *g_phash;   /* open hash of path indices + 1: tens of thousands of images are listed */
+static uint32_t g_phash_n;
+static uint32_t path_hash(const char *p) {
+    uint32_t h = 2166136261u;
+    while (*p) h = (h ^ (unsigned char)*p++) * 16777619u;
+    return h ^ h >> 15;
+}
 static int path_index(const char *p) {
-    for (int i = 0; i < g_npath; i++) if (!strcmp(g_path[i], p)) return i;
+    if ((uint32_t)g_npath * 2 >= g_phash_n) {
+        const uint32_t n = g_phash_n ? g_phash_n * 2 : 4096;
+        uint32_t *t = (uint32_t *)calloc(n, sizeof *t);
+        if (!t) return -1;
+        for (int i = 0; i < g_npath; i++) {
+            uint32_t s = path_hash(g_path[i]) & (n - 1);
+            while (t[s]) s = (s + 1) & (n - 1);
+            t[s] = (uint32_t)i + 1;
+        }
+        free(g_phash); g_phash = t; g_phash_n = n;
+    }
+    uint32_t s = path_hash(p) & (g_phash_n - 1);
+    for (; g_phash[s]; s = (s + 1) & (g_phash_n - 1)) if (!strcmp(g_path[g_phash[s] - 1], p)) return (int)g_phash[s] - 1;
     if (g_npath == g_cap) {
-        g_cap = g_cap ? g_cap * 2 : 1024;
-        char **n = (char **)realloc(g_path, (size_t)g_cap * sizeof *n);
+        const int cap = g_cap ? g_cap * 2 : 1024;
+        char **n = (char **)realloc(g_path, (size_t)cap * sizeof *n);
         if (!n) return -1;
-        g_path = n;
+        g_path = n; g_cap = cap;
     }
     g_path[g_npath] = strdup(p);
-    return g_path[g_npath] ? g_npath++ : -1;
+    if (!g_path[g_npath]) return -1;
+    g_phash[s] = (uint32_t)g_npath + 1;
+    return g_npath++;
 }
 
 /* Keys whose middle word is 0x52000RRR ("R", rows) match a paletted texture by the hash of its first RRR

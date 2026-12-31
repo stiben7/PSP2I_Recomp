@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,8 @@ typedef struct {
     char tex[1200], codes[1200], files[1200], boost[1200];   /* "" if it has none */
     int on, at_start, pack, pa_element;   /* pa_element: photon_arts=element in mod.ini */
     int extra_pa;                         /* extra_photon_arts=on in mod.ini (port/host/extra_pa.c) */
+    int replaced;                         /* a newer version came in while its disc files were in use */
+    int64_t id;                           /* the date of its folder: another one means it was replaced */
 } mod;
 static mod g_mod[MAX_MODS];
 static int g_n;
@@ -102,7 +105,8 @@ static int redirect(const char *guest, char *host, size_t cap) {
     else if (!strncasecmp(p, "umd0:", 5)) p += 5;
     else return 0;
     while (*p == '/') p++;
-    for (int i = 0; i < g_nfile; i++) if (!strcasecmp(g_file[i].guest, p)) { snprintf(host, cap, "%s", g_file[i].host); return 1; }
+    for (int i = 0; i < g_nfile; i++) if (!strcasecmp(g_file[i].guest, p) && exists(g_file[i].host)) {   /* gone when the mod was just replaced: the disc's own */
+         snprintf(host, cap, "%s", g_file[i].host); return 1; }
     return 0;
 }
 
@@ -181,6 +185,28 @@ static void builtin_mods(void) {
     if (first) { FILE *f = fopen(mark, "w"); if (f) { fputs("The built-in mods were switched on once; the Mods tab decides from now on.\n", f); fclose(f); } }
 }
 
+static void read_mod(mod *m, const char *dir) {   /* what its folder holds; the caller sets what is on */
+    char p[1300], q[1400];
+    snprintf(p, sizeof p, "%s/%s", g_root, dir);
+    memset(m, 0, sizeof *m);
+    m->pack = -1;
+    struct stat st;
+    if (!stat(p, &st)) m->id = (int64_t)st.st_mtime;
+    snprintf(m->dir, sizeof m->dir, "%s", dir);
+    snprintf(m->name, sizeof m->name, "%.95s", dir);
+    snprintf(q, sizeof q, "%s/textures.ini", p);
+    if (exists(q)) snprintf(m->tex, sizeof m->tex, "%.1199s", p);
+    else { snprintf(q, sizeof q, "%s/textures/textures.ini", p); if (exists(q)) snprintf(m->tex, sizeof m->tex, "%.1100s/textures", p); }
+    snprintf(q, sizeof q, "%s/files", p);
+    if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", q);
+    else { snprintf(q, sizeof q, "%s/PSP_GAME", p); if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", p); }
+    snprintf(q, sizeof q, "%s/boost.txt", p);
+    if (exists(q)) snprintf(m->boost, sizeof m->boost, "%.1199s", q);
+    static const char *const CODES[] = { "cheats.ini", "NPJH50332.ini" };
+    for (int k = 0; k < 2 && !m->codes[0]; k++) { snprintf(q, sizeof q, "%s/%s", p, CODES[k]); if (exists(q)) snprintf(m->codes, sizeof m->codes, "%.1199s", q); }
+    read_about(m);
+}
+
 void mods_init(const char *base) {
     snprintf(g_root, sizeof g_root, "%s/mods", base);
     mkdir(g_root, 0777);
@@ -190,26 +216,11 @@ void mods_init(const char *base) {
     if (!d) return;
     for (struct dirent *e; (e = readdir(d)) && g_n < MAX_MODS;) {
         if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof g_mod[0].dir) continue;
-        char p[1300], q[1400];
+        char p[1300];
         snprintf(p, sizeof p, "%s/%s", g_root, e->d_name);
         struct stat st;
         if (stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
-        mod *m = &g_mod[g_n++];
-        memset(m, 0, sizeof *m);
-        m->pack = -1;
-        snprintf(m->dir, sizeof m->dir, "%s", e->d_name);
-        snprintf(m->name, sizeof m->name, "%.95s", e->d_name);
-        snprintf(q, sizeof q, "%s/textures.ini", p);
-        if (exists(q)) snprintf(m->tex, sizeof m->tex, "%.1199s", p);
-        else { snprintf(q, sizeof q, "%s/textures/textures.ini", p); if (exists(q)) snprintf(m->tex, sizeof m->tex, "%.1100s/textures", p); }
-        snprintf(q, sizeof q, "%s/files", p);
-        if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", q);
-        else { snprintf(q, sizeof q, "%s/PSP_GAME", p); if (exists(q)) snprintf(m->files, sizeof m->files, "%.1199s", p); }
-        snprintf(q, sizeof q, "%s/boost.txt", p);
-        if (exists(q)) snprintf(m->boost, sizeof m->boost, "%.1199s", q);
-        static const char *const CODES[] = { "cheats.ini", "NPJH50332.ini" };
-        for (int k = 0; k < 2 && !m->codes[0]; k++) { snprintf(q, sizeof q, "%s/%s", p, CODES[k]); if (exists(q)) snprintf(m->codes, sizeof m->codes, "%.1199s", q); }
-        read_about(m);
+        read_mod(&g_mod[g_n++], e->d_name);
     }
     closedir(d);
     qsort(g_mod, (size_t)g_n, sizeof *g_mod, by_name);
@@ -237,11 +248,49 @@ void mods_load_codes(void) {
     }
 }
 
+/* The folder changed while the game runs (Import mods). New mods go to the end of the list, switched off, so that
+   nothing in use moves; the next start sorts them in. A replaced one stays as it was, on or off. */
+static atomic_int g_changed;
+void mods_changed(void) { atomic_store(&g_changed, 1); }   /* any thread */
+void mods_frame(void) {
+    if (!atomic_exchange(&g_changed, 0)) return;
+    DIR *d = opendir(g_root);
+    if (!d) return;
+    int n = 0, redo = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof g_mod[0].dir) continue;
+        char p[1300];
+        snprintf(p, sizeof p, "%s/%s", g_root, e->d_name);
+        struct stat st;
+        if (stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
+        int i = 0;
+        while (i < g_n && strcmp(g_mod[i].dir, e->d_name)) i++;
+        if (i < g_n && g_mod[i].id == (int64_t)st.st_mtime) continue;
+        if (i == g_n && g_n >= MAX_MODS) continue;
+        static mod m;
+        read_mod(&m, e->d_name);
+        if (i < g_n) {
+            const mod *o = &g_mod[i];
+            m.on = o->on; m.at_start = o->at_start;
+            m.replaced = o->replaced || (o->on && (o->files[0] || m.files[0]));
+            cheats_pack_enable(o->pack, 0);
+            redo |= o->on;
+        }
+        if (m.codes[0]) { m.pack = cheats_pack_load(m.codes); cheats_pack_enable(m.pack, m.on); }
+        g_mod[i] = m;
+        if (i == g_n) g_n++;
+        n++;
+        fprintf(stderr, "mods: %s (%s) came in while playing%s\n", m.dir, m.hint, m.on ? ", on" : "");
+    }
+    closedir(d);
+    if (n && redo) { textures(); colours(); combat(); gl_ge_reload_pack(); }
+}
+
 int mods_count(void) { return g_n; }
 const char *mods_label(int i) { return g_mod[i].name; }
 const char *mods_hint(int i) { return g_mod[i].hint; }
 int mods_enabled(int i) { return g_mod[i].on; }
-int mods_restart(int i) { return g_mod[i].files[0] && g_mod[i].on != g_mod[i].at_start; }
+int mods_restart(int i) { return g_mod[i].replaced || (g_mod[i].files[0] && g_mod[i].on != g_mod[i].at_start); }
 void mods_set(int i, int on) {
     mod *m = &g_mod[i];
     if (m->on == (on != 0)) return;

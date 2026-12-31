@@ -14,7 +14,7 @@ The game's code is C that `allegrexrecomp` generates from your decrypted `EBOOT.
 1. Generate `port/gen` once (the same step as for Windows):
 
    ```
-   psprecomp/build/tools/allegrexrecomp/Release/allegrexrecomp.exe emit EBOOT.BIN port/gen recomp --hooks port/hooks.txt --fixes port/fixes.txt
+   psprecomp/build/tools/allegrexrecomp/Release/allegrexrecomp.exe emit EBOOT.BIN port/gen recomp --hooks port/hooks.txt --fixes port/fixes.txt --switches port/switches.txt --fps30 port/fps30.txt --siteload port/siteload.txt
    ```
 
 2. Build. You need JDK 17 and the Android SDK; Android Studio provides both. Open `port/android` in Android Studio, or from a shell:

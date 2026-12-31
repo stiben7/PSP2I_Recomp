@@ -3364,6 +3364,7 @@ int main(int argc, char **argv) {
 #endif
     framerate_set_tests(g_test_ticks, g_test_logic);
     camera_init(menu_rs_speed(&g_menu));
+    { extern void pool_init(void); pool_init(); }
     camera_set_speed_y(menu_rs_speed_y(&g_menu));
 
     gamelog_init(dir);
